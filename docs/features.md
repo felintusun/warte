@@ -88,10 +88,14 @@ Cursor CLI sessions, a leading `!` is sent as ordinary text.
   command and up to 16 KiB of output to your next prompt.
 
 When you paste an image with `Ctrl+V`, Warte strips its metadata and scales it to at most 2,576 px
-on the long edge and 4,784 visual tokens. Animated images send only their first frame. On Linux,
-Warte decodes images in a separate helper process that has no network or filesystem access. On
-Windows, the helper process is not sandboxed yet, and the window reads pasted clipboard pixels
-directly.
+on the long edge and 4,784 visual tokens. Animated images send only their first frame. On Linux and
+Windows, Warte decodes images in a separate helper process that has no network access and cannot
+read your files. On Windows, the window itself still reads the image that you paste from the
+clipboard.
+
+The Windows helper runs in an AppContainer. Windows keeps the container's profile, which is named
+`Warte.ImageDecoder`, after the first image is decoded. You can delete the profile at any time, and
+Warte creates it again when it needs it.
 
 When a turn stops because you hit a usage limit, the daemon retries automatically 30 seconds after
 the limit resets, or within 60 seconds after the computer wakes from sleep. Sessions waiting for a

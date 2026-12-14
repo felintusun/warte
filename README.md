@@ -56,7 +56,6 @@ and [docs/remote.md](docs/remote.md) for remote access from a browser or Android
 ## Limits
 
 - Switching to the terminal window of another session only works under niri.
-- On Windows image decoding isn't sandboxed.
 - No `@` file mentions yet. Images can be pasted, not dropped.
 - opencode doesn't report usage.
 
