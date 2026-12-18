@@ -154,9 +154,7 @@ What changed in each release of Warte, newest first.
 - Say a wrong folder or mode on the command line as clap says the rest
 - Run CI's tests with nothing open but the standard streams
 - Send a prompt given while the folder's trust is read once it is found trusted
-- AUR: Warte 0.1.0's checksum
 - Continue a session from the command line in the folder it was started in
-- AUR: Warte 0.1.0's checksum, for the tag on d7d822b
 - A short README that shows the window, with the details in docs/
 - Keep what only Linux has apart, so the window can also build for a browser
 - A browser demo: the window in a page, with Claude played by a script
@@ -168,8 +166,6 @@ What changed in each release of Warte, newest first.
 - Show how to sign in, where Claude Code behind a pipe can't
 - Let cargo deny pass pin-utils, unmaintained, until Slint moves past it
 - Run the ast-grep rules on src/, and keep what they find
-- Warte 0.1.1
-- AUR: Warte 0.1.1's checksum, for the tag on 9ecd847
 - Colour code blocks by their language, in the look's colours
 - Merge main into code-highlighting
 - Merge pull request #2 from barafael/code-highlighting
