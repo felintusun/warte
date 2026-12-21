@@ -1,0 +1,32 @@
+id: no-silent-serde-fallback
+valid:
+  - |
+    fn encode(x: &Payload) -> Result<serde_json::Value, serde_json::Error> {
+        serde_json::to_value(x)
+    }
+  - |
+    fn encode_logged(x: &Payload, raw: &serde_json::Value) -> serde_json::Value {
+        serde_json::to_value(x).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not encode");
+            raw.clone()
+        })
+    }
+  - |
+    mod tests {
+        fn sample(x: &Payload) -> serde_json::Value {
+            serde_json::to_value(x).unwrap_or(serde_json::Value::Null)
+        }
+    }
+invalid:
+  - |
+    fn bad_null(x: &Payload) -> serde_json::Value {
+        serde_json::to_value(x).unwrap_or(serde_json::Value::Null)
+    }
+  - |
+    fn bad_else(x: &Payload) -> serde_json::Value {
+        serde_json::to_value(x).unwrap_or_else(|_| serde_json::Value::Null)
+    }
+  - |
+    fn bad_default(x: &Payload) -> serde_json::Value {
+        serde_json::to_value(x).unwrap_or_default()
+    }

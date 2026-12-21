@@ -27,3 +27,13 @@ invalid:
         if !std::fs::metadata(path)?.is_file() { return Err(std::io::Error::other("no")); }
         File::open(path)
     }
+  - |
+    fn racy_exists(path: &Path) -> std::io::Result<String> {
+        if !path.exists() { return Err(std::io::Error::other("no")); }
+        fs::read_to_string(path)
+    }
+  - |
+    fn racy_is_file(path: &Path) -> std::io::Result<Vec<u8>> {
+        if !path.is_file() { return Err(std::io::Error::other("no")); }
+        std::fs::read(path)
+    }

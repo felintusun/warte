@@ -10,14 +10,22 @@ rule:
   all:
     - has:
         stopBy: end
-        pattern: std::fs::metadata($P)
+        any:
+          - pattern: std::fs::read_to_string($P)
+          - pattern: fs::read_to_string($P)
+          - pattern: std::fs::read($P)
+          - pattern: fs::read($P)
+          - pattern: std::fs::File::open($P)
+          - pattern: fs::File::open($P)
+          - pattern: File::open($P)
     - has:
         stopBy: end
         any:
-          - pattern: std::fs::read_to_string($P)
-          - pattern: std::fs::read($P)
-          - pattern: std::fs::File::open($P)
-          - pattern: File::open($P)
+          - pattern: std::fs::metadata($P)
+          - pattern: fs::metadata($P)
+          - pattern: $P.metadata()
+          - pattern: $P.is_file()
+          - pattern: $P.exists()
     - not:
         inside:
           stopBy: end

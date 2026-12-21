@@ -1,0 +1,20 @@
+id: no-silent-serde-fallback
+language: Rust
+severity: error
+message: "Don't turn a serde_json::to_value failure into a fallback value: return the Result or keep the typed value"
+note: "Turning serialization errors into Value::Null or a default hides broken wire payloads. Return the Result instead; tests are excluded."
+files:
+  - "**/src/**"
+rule:
+  all:
+    - any:
+        - pattern: serde_json::to_value($$$).unwrap_or($$$)
+        - pattern: serde_json::to_value($$$).unwrap_or_default()
+        - pattern: serde_json::to_value($$$).unwrap_or_else(|_| $$$)
+    - not:
+        inside:
+          stopBy: end
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'

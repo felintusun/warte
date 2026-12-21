@@ -1,5 +1,41 @@
 id: no-metadata-then-read-toctou
 snapshots:
+  "fn racy_exists(path: &Path) -> std::io::Result<String> {\n    if !path.exists() { return Err(std::io::Error::other(\"no\")); }\n    fs::read_to_string(path)\n}\n":
+    labels:
+    - source: |-
+        fn racy_exists(path: &Path) -> std::io::Result<String> {
+            if !path.exists() { return Err(std::io::Error::other("no")); }
+            fs::read_to_string(path)
+        }
+      style: primary
+      start: 0
+      end: 154
+    - source: fs::read_to_string(path)
+      style: secondary
+      start: 128
+      end: 152
+    - source: path.exists()
+      style: secondary
+      start: 65
+      end: 78
+  "fn racy_is_file(path: &Path) -> std::io::Result<Vec<u8>> {\n    if !path.is_file() { return Err(std::io::Error::other(\"no\")); }\n    std::fs::read(path)\n}\n":
+    labels:
+    - source: |-
+        fn racy_is_file(path: &Path) -> std::io::Result<Vec<u8>> {
+            if !path.is_file() { return Err(std::io::Error::other("no")); }
+            std::fs::read(path)
+        }
+      style: primary
+      start: 0
+      end: 152
+    - source: std::fs::read(path)
+      style: secondary
+      start: 131
+      end: 150
+    - source: path.is_file()
+      style: secondary
+      start: 67
+      end: 81
   "fn racy_open(path: &Path) -> std::io::Result<File> {\n    if !std::fs::metadata(path)?.is_file() { return Err(std::io::Error::other(\"no\")); }\n    File::open(path)\n}\n":
     labels:
     - source: |-
@@ -10,14 +46,14 @@ snapshots:
       style: primary
       start: 0
       end: 163
-    - source: std::fs::metadata(path)
-      style: secondary
-      start: 61
-      end: 84
     - source: File::open(path)
       style: secondary
       start: 145
       end: 161
+    - source: std::fs::metadata(path)
+      style: secondary
+      start: 61
+      end: 84
   "fn racy_read(path: &Path) -> std::io::Result<String> {\n    let meta = std::fs::metadata(path)?;\n    if meta.len() > 1024 { return Err(std::io::Error::other(\"big\")); }\n    std::fs::read_to_string(path)\n}\n":
     labels:
     - source: |-
@@ -29,11 +65,11 @@ snapshots:
       style: primary
       start: 0
       end: 202
-    - source: std::fs::metadata(path)
-      style: secondary
-      start: 70
-      end: 93
     - source: std::fs::read_to_string(path)
       style: secondary
       start: 171
       end: 200
+    - source: std::fs::metadata(path)
+      style: secondary
+      start: 70
+      end: 93
