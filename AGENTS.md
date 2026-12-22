@@ -1,7 +1,9 @@
 # Working on Warte as an agent
 
 Claude Code and agy both read this file. Anything decided about how Warte works goes here or in
-docs/, never only in one agent's own memory: the other agent can't see it there.
+`docs/`, never only in one agent's own memory: the other agent can't see it there. `docs/design/`
+holds unbuilt proposals only; once built, fold what still matters for users into `docs/features.md`
+or `docs/remote.md` and remove the design doc so stale specs don't mislead future work.
 
 ## Checks
 
@@ -10,6 +12,16 @@ docs/, never only in one agent's own memory: the other agent can't see it there.
   that package's tests, one line per finding, and stops at the first stage that fails. A change to
   `warte-core` needs the loops of `warte-host` and `warten` too. `just scan` runs the rules
   alone, without a build.
+- **Once it works, review your diff one level deeper before handing in:**
+  - Which assumptions in adjacent code did this change shift (transient to retained, one root to
+    two, always-pinned to evicted, decode-once to on-demand)?
+  - Should any new invariant live on a boundary type once (private fields, fallible constructor or
+    validated `Deserialize`, witness type carrying authorization or bounds) rather than as checks
+    at callsites?
+  - Are caches, queues, and background work bounded and cancelled when the session or server
+    changes, and do UI overlays and views (`Lightbox`, web, Android) reset with them?
+  - Do `#[cfg]` branches (Linux, macOS, Windows, wasm) hold the same guarantee rather than silently
+    weakening on fallbacks?
 - **Before you hand in:** `just lint` and `just test` must pass; `just lint-wasm` too after a
   change to `warte-core` or `warten`.
 - **The rules** are in `lint/rules/`, each with its reason. Fix the code; never add `#[allow]`,

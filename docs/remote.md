@@ -19,7 +19,7 @@ asks for.
 To reach wartend from other machines, see the comments in `wartend.service`. `wartend --demo`
 serves the page to anyone, with a script in place of Claude Code, on a demo project.
 
-## Over Bluetooth (Linux or Windows host, Windows window)
+## Over Bluetooth (Linux and Windows)
 
 When two machines aren't on the same Wi-Fi, `wartend` on Linux or Windows can also accept windows
 over Bluetooth Classic RFCOMM, with the same pinned TLS certificate and the same devices inside
