@@ -117,6 +117,19 @@ impl ClaudeHome {
     fn projects(&self) -> PathBuf {
         self.dir.join("projects")
     }
+
+    /// Returns Claude Code's own folder for the project in `cwd`: its transcripts, and its
+    /// memory in `memory/`. Returns `None` if `cwd` is empty.
+    pub fn project_folder(&self, cwd: &Path) -> Option<PathBuf> {
+        let name = project_name(cwd);
+        (!name.is_empty()).then(|| self.projects().join(name))
+    }
+
+    /// Returns Claude Code's `memory/` folder for the project in `cwd`, or `None` if `cwd` is
+    /// empty.
+    pub fn project_memory(&self, cwd: &Path) -> Option<PathBuf> {
+        self.project_folder(cwd).map(|dir| dir.join("memory"))
+    }
 }
 
 /// `~/.claude.json` runs to hundreds of kilobytes; anything far larger isn't that file.

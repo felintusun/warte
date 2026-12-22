@@ -446,7 +446,16 @@ fn read_for(
             Answer::Saved(saved)
         }
         Read::Doctor => Answer::Doctor(doctor(reach)),
-        Read::MarkdownFile { root, path } => Answer::MarkdownFile(read_markdown_file(&root, &path)),
+        Read::MarkdownFile { root, path } => {
+            let roots = match reach {
+                Reach::Everything => MarkdownRoots::Local {
+                    project: &root,
+                    claude_memory: home.project_memory(&root),
+                },
+                Reach::Projects(_) => MarkdownRoots::ProjectOnly(&root),
+            };
+            Answer::MarkdownFile(read_markdown_file(&roots, &path))
+        }
     })
 }
 
@@ -486,10 +495,61 @@ fn doctor(reach: &Reach) -> ipc::Doctor {
 
 const MAX_MARKDOWN_BYTES: u64 = 512 * 1024;
 
-fn read_markdown_file(root: &Path, path: &Path) -> Result<String, String> {
-    super::confined::ConfinedFile::open_markdown(root, path)
+/// Which folders a Markdown preview read may open files from, determined by the caller's
+/// [`Reach`].
+enum MarkdownRoots<'a> {
+    /// Paired remote device: strictly inside the offered project folder.
+    ProjectOnly(&'a Path),
+    /// Local window: inside the project folder, or Claude Code's `memory/` folder for that
+    /// project when the requested path lexically lives there (never reached via a symlink inside
+    /// the project).
+    Local {
+        project: &'a Path,
+        claude_memory: Option<PathBuf>,
+    },
+}
+
+/// Reads a Markdown file strictly inside the roots authorized by `roots`.
+fn read_markdown_file(
+    roots: &MarkdownRoots<'_>,
+    path: &Path,
+) -> Result<String, ipc::MarkdownUnread> {
+    use super::confined::{ConfineError, ConfinedFile};
+
+    let (target_root, is_memory) = match roots {
+        MarkdownRoots::ProjectOnly(project) => (*project, false),
+        MarkdownRoots::Local {
+            project,
+            claude_memory,
+        } => match claude_memory.as_deref() {
+            Some(memory) if path.is_absolute() && lexically_under(path, memory) => (memory, true),
+            Some(_) | None => (*project, false),
+        },
+    };
+    match ConfinedFile::open_markdown(target_root, path)
         .and_then(|file| file.read_utf8(MAX_MARKDOWN_BYTES))
-        .map_err(|error| error.to_string())
+    {
+        Ok(text) => Ok(text),
+        Err(ConfineError::Escapes { named, .. }) => Err(ipc::MarkdownUnread::Outside(named)),
+        // A project Claude Code never ran in has no memory folder of its own.
+        Err(ConfineError::Io { source, .. })
+            if is_memory && source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Err(ipc::MarkdownUnread::Outside(path.to_path_buf()))
+        }
+        Err(error) => Err(ipc::MarkdownUnread::Failed(error.to_string())),
+    }
+}
+
+/// Returns whether `path` starts with `folder` (comparing either as given or against `folder`'s
+/// canonicalized form when `folder` exists), without following symlinks in `path`.
+fn lexically_under(path: &Path, folder: &Path) -> bool {
+    if path.starts_with(folder) {
+        return true;
+    }
+    std::fs::canonicalize(folder).ok().is_some_and(|canon| {
+        path.starts_with(dunce::simplified(&canon)) || path.starts_with(&canon)
+    })
 }
 
 fn merge_live(mut live: Vec<LiveSession>, external: &[ExternalSession]) -> Vec<LiveSession> {
@@ -768,13 +828,54 @@ mod tests {
         std::os::unix::fs::symlink(project.join("docs/notes.md"), project.join("here.md"))
             .expect("linked");
 
-        let read = |path: &str| read_markdown_file(&project, Path::new(path));
+        let home = ClaudeHome::moved_to(dir.join("claude"));
+        let memory = home.project_memory(&project).expect("memory dir");
+        std::fs::create_dir_all(&memory).expect("memory folder");
+        std::fs::write(memory.join("MEMORY.md"), "# Memory\n").expect("written");
+        // A symlink inside the project pointing to Claude memory must NOT bypass ProjectOnly or
+        // Local confinement.
+        std::os::unix::fs::symlink(memory.join("MEMORY.md"), project.join("sneaky.md"))
+            .expect("linked");
+
+        let local = MarkdownRoots::Local {
+            project: &project,
+            claude_memory: Some(memory.clone()),
+        };
+        let remote = MarkdownRoots::ProjectOnly(&project);
+        let read = |path: &str| read_markdown_file(&local, Path::new(path));
         assert_eq!(read("docs/notes.md").as_deref(), Ok("# Notes\n"));
         assert_eq!(read("./here.md").as_deref(), Ok("# Notes\n"));
-        assert!(read("leak.md").is_err_and(|why| why.contains("leads out")));
+        assert_eq!(
+            read_markdown_file(&local, &memory.join("MEMORY.md")).as_deref(),
+            Ok("# Memory\n")
+        );
+        assert!(matches!(
+            read("leak.md"),
+            Err(ipc::MarkdownUnread::Outside(_))
+        ));
+        assert!(matches!(
+            read("sneaky.md"),
+            Err(ipc::MarkdownUnread::Outside(_))
+        ));
+        assert!(matches!(
+            read_markdown_file(&remote, &project.join("sneaky.md")),
+            Err(ipc::MarkdownUnread::Outside(_))
+        ));
+        assert!(matches!(
+            read_markdown_file(&remote, &memory.join("MEMORY.md")),
+            Err(ipc::MarkdownUnread::Outside(_))
+        ));
+        // Non-existent path outside root reports Outside rather than leaking an existence oracle.
+        assert!(matches!(
+            read_markdown_file(&local, &dir.join("missing.md")),
+            Err(ipc::MarkdownUnread::Outside(_))
+        ));
         assert!(read("up/project/docs/notes.md").is_ok());
         std::fs::write(dir.join("outside.md"), "# Out\n").expect("written");
-        assert!(read("up/outside.md").is_err_and(|why| why.contains("leads out")));
+        assert!(matches!(
+            read("up/outside.md"),
+            Err(ipc::MarkdownUnread::Outside(_))
+        ));
         std::fs::remove_dir_all(&dir).expect("cleaned up");
     }
 
@@ -788,10 +889,11 @@ mod tests {
         let fifo = project.join("notes.md");
         mknodat(CWD, &fifo, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).expect("a fifo");
 
-        assert!(
-            read_markdown_file(&project, Path::new("notes.md"))
-                .is_err_and(|why| why.contains("not a regular file"))
-        );
+        let roots = MarkdownRoots::ProjectOnly(&project);
+        assert!(matches!(
+            read_markdown_file(&roots, Path::new("notes.md")),
+            Err(ipc::MarkdownUnread::Failed(why)) if why.contains("not a regular file")
+        ));
         std::fs::remove_dir_all(&project).expect("cleaned up");
     }
 
@@ -849,6 +951,51 @@ mod tests {
         assert_eq!(
             ids,
             [(new_ext_id, Backend::Opencode), (local_id, Backend::Agy),]
+        );
+        std::fs::remove_dir_all(&dir).expect("scratch cleaned");
+    }
+
+    #[test]
+    fn a_sessions_memory_opens_and_a_file_elsewhere_is_outside() {
+        let dir = std::env::temp_dir().join(format!("warte-memory-{}", std::process::id()));
+        let home = ClaudeHome::moved_to(dir.join("claude"));
+        let project = dir.join("project");
+        let memory = home.project_memory(&project).expect("memory dir");
+        let elsewhere = dir.join("elsewhere");
+        for folder in [&project, &memory, &elsewhere] {
+            std::fs::create_dir_all(folder).expect("scratch folders");
+        }
+        std::fs::write(project.join("notes.md"), "# Notes").expect("a note");
+        std::fs::write(memory.join("decision.md"), "# Kept").expect("a memory");
+        std::fs::write(elsewhere.join("other.md"), "# Other").expect("another file");
+
+        let local = MarkdownRoots::Local {
+            project: &project,
+            claude_memory: Some(memory.clone()),
+        };
+        assert_eq!(
+            read_markdown_file(&local, Path::new("notes.md")),
+            Ok("# Notes".to_owned())
+        );
+        assert_eq!(
+            read_markdown_file(&local, &memory.join("decision.md")),
+            Ok("# Kept".to_owned()),
+            "Claude Code's memory for the project is the session's own"
+        );
+        assert_eq!(
+            read_markdown_file(&local, &elsewhere.join("other.md")),
+            Err(ipc::MarkdownUnread::Outside(elsewhere.join("other.md")))
+        );
+        let other_project = dir.join("other-project");
+        std::fs::create_dir_all(&other_project).expect("another project");
+        let other_local = MarkdownRoots::Local {
+            project: &other_project,
+            claude_memory: home.project_memory(&other_project),
+        };
+        assert_eq!(
+            read_markdown_file(&other_local, &memory.join("decision.md")),
+            Err(ipc::MarkdownUnread::Outside(memory.join("decision.md"))),
+            "another project's memory isn't this session's"
         );
         std::fs::remove_dir_all(&dir).expect("scratch cleaned");
     }
