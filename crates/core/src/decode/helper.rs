@@ -22,9 +22,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-    Decoded, Job, MAX_ANSWER_BYTES, MAX_INPUT_BYTES, MAX_SENT_BYTES, MAX_SHOWN_ANSWER_BYTES,
-    MAX_SIDE_PX, Picture, Pixels, Refusal, SENT_LONG_EDGE_PX, SHOWN_SIDE_PX, Shown,
-    THUMBNAIL_SIDE_PX, decoded, shown,
+    BoundedImageBytes, Decoded, Job, LIGHTBOX_SIDE_PX, MAX_ANSWER_BYTES, MAX_INPUT_BYTES,
+    MAX_LIGHTBOX_ANSWER_BYTES, MAX_SENT_BYTES, MAX_SHOWN_ANSWER_BYTES, MAX_SIDE_PX, Picture,
+    Pixels, Refusal, SENT_LONG_EDGE_PX, SHOWN_SIDE_PX, Shown, THUMBNAIL_SIDE_PX, decoded, shown,
+    shown_large,
 };
 
 /// How long a decode may take, and the helper's own processor time.
@@ -61,10 +62,16 @@ pub async fn decode(bytes: &[u8]) -> Result<Picture, Error> {
     checked(&answer)
 }
 
-/// Has the helper decode `bytes`, to show.
-pub async fn show(bytes: &[u8]) -> Result<Pixels, Error> {
-    let answer = exchange(Job::Show, bytes).await?;
-    checked_shown(&answer)
+/// Has the helper decode `bytes`, to show inline (up to [`SHOWN_SIDE_PX`]).
+pub async fn show(bytes: &BoundedImageBytes) -> Result<Pixels, Error> {
+    let answer = exchange(Job::Show, bytes.as_bytes()).await?;
+    checked_shown(&answer, SHOWN_SIDE_PX, MAX_SHOWN_ANSWER_BYTES)
+}
+
+/// Has the helper decode `bytes`, to show enlarged in the lightbox (up to [`LIGHTBOX_SIDE_PX`]).
+pub async fn show_large(bytes: &BoundedImageBytes) -> Result<Pixels, Error> {
+    let answer = exchange(Job::ShowLarge, bytes.as_bytes()).await?;
+    checked_shown(&answer, LIGHTBOX_SIDE_PX, MAX_LIGHTBOX_ANSWER_BYTES)
 }
 
 /// Runs the helper on `bytes` for `job` and returns its whole answer.
@@ -75,6 +82,7 @@ async fn exchange(job: Job, bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let max_answer_bytes = match job {
         Job::Send => MAX_ANSWER_BYTES,
         Job::Show => MAX_SHOWN_ANSWER_BYTES,
+        Job::ShowLarge => MAX_LIGHTBOX_ANSWER_BYTES,
     };
     let mut command = platform::command(job)?;
     let mut child = command
@@ -135,22 +143,26 @@ fn checked(answer: &[u8]) -> Result<Picture, Error> {
         Decoded::Refused(refusal) => return Err(refusal.into()),
     };
     let thumbnail = &picture.thumbnail;
-    let fits = picture.width_px <= SENT_LONG_EDGE_PX
-        && picture.height_px <= SENT_LONG_EDGE_PX
-        && thumbnail.width_px <= THUMBNAIL_SIDE_PX
-        && thumbnail.height_px <= THUMBNAIL_SIDE_PX
+    let fits = (1..=SENT_LONG_EDGE_PX).contains(&picture.width_px)
+        && (1..=SENT_LONG_EDGE_PX).contains(&picture.height_px)
+        && thumbnail.width_px() <= THUMBNAIL_SIDE_PX
+        && thumbnail.height_px() <= THUMBNAIL_SIDE_PX
         && !picture.bytes.is_empty()
         && picture.bytes.len() <= MAX_SENT_BYTES;
-    if thumbnail.is_whole() && fits {
+    if fits {
         Ok(picture)
     } else {
         Err(Error::Malformed)
     }
 }
 
-/// Reads the helper's answer to show, as [`checked`] reads one to send.
-fn checked_shown(answer: &[u8]) -> Result<Pixels, Error> {
-    if answer.len() > MAX_SHOWN_ANSWER_BYTES {
+/// Reads the helper's answer to show, verifying its dimensions fit `max_side_px`.
+fn checked_shown(
+    answer: &[u8],
+    max_side_px: u32,
+    max_answer_bytes: usize,
+) -> Result<Pixels, Error> {
+    if answer.len() > max_answer_bytes {
         return Err(Error::TooMuch);
     }
     let (shown, rest) = postcard::take_from_bytes::<Shown>(answer).map_err(Error::Unreadable)?;
@@ -161,9 +173,8 @@ fn checked_shown(answer: &[u8]) -> Result<Pixels, Error> {
         Shown::Image(pixels) => pixels,
         Shown::Refused(refusal) => return Err(refusal.into()),
     };
-    let fits = (1..=SHOWN_SIDE_PX).contains(&pixels.width_px)
-        && (1..=SHOWN_SIDE_PX).contains(&pixels.height_px);
-    if pixels.is_whole() && fits {
+    let fits = pixels.width_px() <= max_side_px && pixels.height_px() <= max_side_px;
+    if fits {
         Ok(pixels)
     } else {
         Err(Error::Malformed)
@@ -189,18 +200,24 @@ pub fn run(job: Job) -> ExitCode {
     {
         return ExitCode::FAILURE;
     }
-    let refused = (bytes.len() > MAX_INPUT_BYTES).then_some(Refusal::TooManyBytes);
+    let bounded = BoundedImageBytes::from_bytes(bytes);
     let encoded = match job {
-        Job::Send => postcard::to_stdvec(&match refused
-            .map_or_else(|| decoded(&bytes, MAX_SIDE_PX), Err)
+        Job::Send => postcard::to_stdvec(&match bounded
+            .and_then(|bytes| decoded(bytes.as_bytes(), MAX_SIDE_PX))
         {
             Ok(picture) => Decoded::Image(picture),
             Err(refusal) => Decoded::Refused(refusal),
         }),
-        Job::Show => postcard::to_stdvec(&match refused.map_or_else(|| shown(&bytes), Err) {
+        Job::Show => postcard::to_stdvec(&match bounded.and_then(|bytes| shown(&bytes)) {
             Ok(pixels) => Shown::Image(pixels),
             Err(refusal) => Shown::Refused(refusal),
         }),
+        Job::ShowLarge => {
+            postcard::to_stdvec(&match bounded.and_then(|bytes| shown_large(&bytes)) {
+                Ok(pixels) => Shown::Image(pixels),
+                Err(refusal) => Shown::Refused(refusal),
+            })
+        }
     };
     let Ok(encoded) = encoded else {
         return ExitCode::FAILURE;
@@ -250,15 +267,19 @@ mod tests {
         assert_eq!(width, height);
     }
 
+    fn bounded_png(width: u32, height: u32) -> BoundedImageBytes {
+        BoundedImageBytes::from_bytes(png(width, height)).expect("small png fits")
+    }
+
     #[test]
     fn a_png_comes_back_scaled_with_its_thumbnail() {
         let picture = decoded(&png(3000, 1000), MAX_SIDE_PX).expect("decodes");
         assert_eq!(picture.media_type, MediaType::Png);
         assert_eq!((picture.width_px, picture.height_px), (2576, 858));
-        assert_eq!(picture.thumbnail.width_px, THUMBNAIL_SIDE_PX);
+        assert_eq!(picture.thumbnail.width_px(), THUMBNAIL_SIDE_PX);
         assert_eq!(
-            picture.thumbnail.rgba.len(),
-            usize::try_from(picture.thumbnail.width_px * picture.thumbnail.height_px * 4)
+            picture.thumbnail.byte_len(),
+            usize::try_from(picture.thumbnail.width_px() * picture.thumbnail.height_px() * 4)
                 .expect("fits")
         );
         assert!(checked(&postcard::to_stdvec(&Decoded::Image(picture)).expect("encodes")).is_ok());
@@ -266,41 +287,89 @@ mod tests {
 
     #[test]
     fn an_image_to_show_fits_its_room_and_its_answer_is_checked() {
-        let large = shown(&png(3000, 1000)).expect("decodes");
-        assert_eq!((large.width_px, large.height_px), (SHOWN_SIDE_PX, 320));
-        assert!(large.is_whole());
-        let small = shown(&png(40, 20)).expect("decodes");
-        assert_eq!((small.width_px, small.height_px), (40, 20));
-        assert_eq!(small.rgba.get(..4), Some([0, 0, 128, 255].as_slice()));
+        // Wire-crafted broken answers: truncated rgba, oversized width, zero size, and u64
+        // multiplication overflow (0x8000_0000 * 0x8000_0000 * 4 == 0 mod 2^64).
+        #[derive(serde::Serialize)]
+        enum WireShown {
+            Image {
+                width_px: u32,
+                height_px: u32,
+                rgba: Vec<u8>,
+            },
+        }
+        let large = shown(&bounded_png(3000, 1000)).expect("decodes");
+        assert_eq!((large.width_px(), large.height_px()), (SHOWN_SIDE_PX, 320));
+        let lightbox = shown_large(&bounded_png(3000, 1000)).expect("decodes large");
+        assert_eq!(
+            (lightbox.width_px(), lightbox.height_px()),
+            (LIGHTBOX_SIDE_PX, 853)
+        );
+        let small = shown(&bounded_png(40, 20)).expect("decodes");
+        assert_eq!((small.width_px(), small.height_px()), (40, 20));
+        assert_eq!(small.rgba().get(..4), Some([0, 0, 128, 255].as_slice()));
         let answer = |shown: &Shown| postcard::to_stdvec(shown).expect("encodes");
         assert_eq!(
-            checked_shown(&answer(&Shown::Image(small.clone()))).expect("taken"),
+            checked_shown(
+                &answer(&Shown::Image(small.clone())),
+                SHOWN_SIDE_PX,
+                MAX_SHOWN_ANSWER_BYTES
+            )
+            .expect("taken"),
             small
         );
         assert!(matches!(
-            checked_shown(&answer(&Shown::Refused(Refusal::UnknownFormat))),
+            checked_shown(
+                &answer(&Shown::Refused(Refusal::UnknownFormat)),
+                SHOWN_SIDE_PX,
+                MAX_SHOWN_ANSWER_BYTES
+            ),
             Err(Error::Refused(Refusal::UnknownFormat))
         ));
-        let mut short = small;
-        short.rgba.pop();
-        let wide = Pixels {
+        let mut short_rgba = small.rgba().to_vec();
+        short_rgba.pop();
+        let wide = WireShown::Image {
             width_px: SHOWN_SIDE_PX + 1,
             height_px: 1,
             rgba: vec![0; 4 * (SHOWN_SIDE_PX as usize + 1)],
         };
-        let empty = Pixels {
-            width_px: 0,
-            height_px: 0,
-            rgba: Vec::new(),
-        };
-        for broken in [short, wide, empty] {
+        assert!(matches!(
+            checked_shown(
+                &postcard::to_stdvec(&wide).expect("encodes"),
+                SHOWN_SIDE_PX,
+                MAX_SHOWN_ANSWER_BYTES
+            ),
+            Err(Error::Malformed)
+        ));
+        let invalid_cases = [
+            WireShown::Image {
+                width_px: small.width_px(),
+                height_px: small.height_px(),
+                rgba: short_rgba,
+            },
+            WireShown::Image {
+                width_px: 0,
+                height_px: 0,
+                rgba: Vec::new(),
+            },
+            WireShown::Image {
+                width_px: 0x8000_0000,
+                height_px: 0x8000_0000,
+                rgba: Vec::new(),
+            },
+        ];
+        for broken in invalid_cases {
+            let wire = postcard::to_stdvec(&broken).expect("encodes");
             assert!(matches!(
-                checked_shown(&answer(&Shown::Image(broken))),
-                Err(Error::Malformed)
+                checked_shown(&wire, SHOWN_SIDE_PX, MAX_SHOWN_ANSWER_BYTES),
+                Err(Error::Unreadable(_))
             ));
         }
         assert!(matches!(
-            checked_shown(&vec![0; MAX_SHOWN_ANSWER_BYTES + 1]),
+            checked_shown(
+                &vec![0; MAX_SHOWN_ANSWER_BYTES + 1],
+                SHOWN_SIDE_PX,
+                MAX_SHOWN_ANSWER_BYTES
+            ),
             Err(Error::TooMuch)
         ));
     }
@@ -320,20 +389,21 @@ mod tests {
             DynamicImage::ImageRgba8(source.clone())
                 .write_to(&mut bytes, format)
                 .expect("encodes");
-            let bytes = bytes.into_inner();
-            let picture = decoded(&bytes, MAX_SIDE_PX).expect("decodes");
+            let bytes = BoundedImageBytes::from_bytes(bytes.into_inner()).expect("fits");
+            let picture = decoded(bytes.as_bytes(), MAX_SIDE_PX).expect("decodes");
             assert_eq!(picture.media_type, MediaType::Png, "{format:?}");
             assert_eq!((picture.width_px, picture.height_px), (30, 20));
             let shown = shown(&bytes).expect("decodes");
-            assert_eq!((shown.width_px, shown.height_px), (30, 20));
+            assert_eq!((shown.width_px(), shown.height_px()), (30, 20));
         }
         // The WebP is lossless: the pixels sent are the pixels it held.
         let mut webp = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(source.clone())
             .write_to(&mut webp, ImageFormat::WebP)
             .expect("encodes");
-        let shown = shown(webp.get_ref()).expect("decodes");
-        assert_eq!(shown.rgba, source.into_raw());
+        let webp = BoundedImageBytes::from_bytes(webp.into_inner()).expect("fits");
+        let shown = shown(&webp).expect("decodes");
+        assert_eq!(shown.rgba(), source.into_raw().as_slice());
     }
 
     #[test]
@@ -358,14 +428,10 @@ mod tests {
     #[test]
     fn an_answer_that_doesnt_hold_together_is_refused() {
         let picture = decoded(&png(40, 20), MAX_SIDE_PX).expect("decodes");
-        let mut short = picture.clone();
-        short.thumbnail.rgba.pop();
         let mut wide = picture.clone();
         wide.width_px = SENT_LONG_EDGE_PX + 1;
-        for broken in [short, wide] {
-            let answer = postcard::to_stdvec(&Decoded::Image(broken)).expect("encodes");
-            assert!(matches!(checked(&answer), Err(Error::Malformed)));
-        }
+        let answer = postcard::to_stdvec(&Decoded::Image(wide)).expect("encodes");
+        assert!(matches!(checked(&answer), Err(Error::Malformed)));
         let mut trailing = postcard::to_stdvec(&Decoded::Image(picture)).expect("encodes");
         trailing.push(0);
         assert!(matches!(checked(&trailing), Err(Error::Malformed)));

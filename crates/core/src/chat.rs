@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use crate::call::{AcpCall, AcpStatus, Call};
-use crate::decode::Picture;
+use crate::decode::{BoundedImageBytes, Picture};
 use crate::external::wire::{
     ApiMessage, CommandState, ContentBlock, Delta, MessageOrigin, ReceivedImage, StreamEvent,
     System, ToolName, TranscriptLine, UserContent, UserMessage,
@@ -39,26 +39,70 @@ pub struct Tool {
 }
 
 /// An image in the conversation, known by its content: the same image twice is one image. The
-/// key is a 64-bit hash of the bytes, so two different images share one only if their hashes
-/// collide.
+/// key is the first 128 bits of the SHA-256 of the raw image bytes, formatted as 32 lowercase
+/// hex digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct ImageKey(u64);
+pub struct ImageKey([u8; 16]);
 
-impl ImageKey {
-    fn of(bytes: &[u8]) -> Self {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        Self(hasher.finish())
+/// Why text isn't an [`ImageKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid image key")]
+pub struct NotAnImageKey;
+
+impl std::fmt::Display for ImageKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for byte in self.0 {
+            write!(formatter, "{byte:02x}")?;
+        }
+        Ok(())
     }
 }
 
-/// An image's bytes, to be decoded for showing: as a message holds them, or as the composer
-/// sent them (already decoded and encoded again once).
+impl std::str::FromStr for ImageKey {
+    type Err = NotAnImageKey;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let bytes = text.as_bytes();
+        if bytes.len() != 32 || !bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(NotAnImageKey);
+        }
+        let mut out = [0u8; 16];
+        for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            let hi = hex_nibble(pair[0]).ok_or(NotAnImageKey)?;
+            let lo = hex_nibble(pair[1]).ok_or(NotAnImageKey)?;
+            *slot = (hi << 4) | lo;
+        }
+        Ok(Self(out))
+    }
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+impl ImageKey {
+    fn of(bytes: &[u8]) -> Self {
+        use sha2::{Digest as _, Sha256};
+        let digest = Sha256::digest(bytes);
+        let mut key = [0u8; 16];
+        if let Some(prefix) = digest.get(..16) {
+            key.copy_from_slice(prefix);
+        }
+        Self(key)
+    }
+}
+
+/// An image's bytes as a message carried them, bounded to [`crate::decode::MAX_INPUT_BYTES`]
+/// before leaving [`Chat`].
 #[derive(Debug, Clone)]
 pub enum ImageBytes {
-    Base64(String),
-    Sent(Vec<u8>),
+    Valid(BoundedImageBytes),
+    /// Refused on entry (oversized or invalid base64); shown as failed without keeping bytes.
+    Invalid(String),
 }
 
 /// A command the user ran with `!`, as Claude Code ran it, and what it printed.
@@ -777,9 +821,14 @@ impl Chat {
     /// Adds the images you sent from the composer, each a row of its own.
     pub fn user_images(&mut self, pictures: &[Picture]) {
         for picture in pictures {
-            let key = ImageKey::of(&picture.bytes);
-            self.new_images
-                .push((key, ImageBytes::Sent(picture.bytes.clone())));
+            let (key, bytes) = match BoundedImageBytes::from_bytes(picture.bytes.clone()) {
+                Ok(bounded) => (ImageKey::of(bounded.as_bytes()), ImageBytes::Valid(bounded)),
+                Err(refusal) => (
+                    ImageKey::of(&picture.bytes),
+                    ImageBytes::Invalid(refusal.to_string()),
+                ),
+            };
+            self.new_images.push((key, bytes));
             self.push(Body::Image(key), false);
         }
     }
@@ -1372,10 +1421,13 @@ impl Chat {
 /// Returns an image a message holds, if it holds its bytes rather than, say, a link.
 fn received(source: Option<&ReceivedImage>) -> Option<(ImageKey, ImageBytes)> {
     match source? {
-        ReceivedImage::Base64 { data } => Some((
-            ImageKey::of(data.as_bytes()),
-            ImageBytes::Base64(data.clone()),
-        )),
+        ReceivedImage::Base64 { data } => Some(match BoundedImageBytes::from_base64(data) {
+            Ok(bounded) => (ImageKey::of(bounded.as_bytes()), ImageBytes::Valid(bounded)),
+            Err(error) => (
+                ImageKey::of(data.as_bytes()),
+                ImageBytes::Invalid(error.to_string()),
+            ),
+        }),
         ReceivedImage::Other => None,
     }
 }
@@ -2042,8 +2094,8 @@ mod tests {
         .map(|line| serde_json::from_value(line).expect("a transcript line"))
         .collect();
         let mut chat = Chat::from_transcript(&lines);
-        let sent = ImageKey::of(b"QUJD");
-        let read = ImageKey::of(b"REVG");
+        let sent = ImageKey::of(b"ABC");
+        let read = ImageKey::of(b"DEF");
         let bodies: Vec<String> = chat
             .entries
             .iter()
@@ -2091,6 +2143,23 @@ mod tests {
         );
         chat.image_shown(read);
         assert_eq!(chat.take_changes(), [Change::Updated(2)]);
+    }
+
+    #[test]
+    fn image_key_round_trips_as_hex_text() {
+        let key = ImageKey::of(b"screenshot");
+        let text = key.to_string();
+        assert_eq!(text.len(), 32);
+        assert_eq!(text.parse::<ImageKey>().expect("valid key"), key);
+        assert!("not-hex".parse::<ImageKey>().is_err());
+        assert!("".parse::<ImageKey>().is_err());
+        assert!(
+            format!("+{}", text.get(1..).unwrap_or_default())
+                .parse::<ImageKey>()
+                .is_err()
+        );
+        assert!(text.to_uppercase().parse::<ImageKey>().is_err());
+        assert!(format!("{text}0").parse::<ImageKey>().is_err());
     }
 
     #[test]

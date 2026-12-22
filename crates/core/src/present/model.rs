@@ -385,7 +385,7 @@ pub struct MdBlock {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShownImage {
     pub state: ImageState,
-    pub image: Image,
+    pub key: String,
     pub width_px: i32,
     pub height_px: i32,
     pub note: String,

@@ -338,9 +338,12 @@ prompt, as in the terminal.
   4,784 visual tokens. Their metadata is removed.
 - **In the conversation:** images you sent show in your messages. Images a tool returned to Claude,
   such as a file it read or a screenshot, show in that tool's card, so you see what Claude saw. An
-  image that can't be shown says why.
+  image that can't be shown says why. The window keeps only the most recently shown images decoded
+  in memory and decodes older ones again when you scroll back to them; clicking an image opens it
+  in the lightbox at higher resolution until you close it.
 - **Decoding:** on Linux the window never decodes an image itself. A separate process does
-  (`warten --decode-image` for pasting, `warten --show-image` for showing). Before it reads a byte,
+  (`warten --decode-image` for pasting, `warten --show-image` and `warten --show-image-large` for
+  showing). Before it reads a byte,
   that process locks itself down: it can reach no file, socket or other process, it can't run new
   code, and its memory and time are limited. A crafted image can take over only that process.
   On Windows that process isn't locked down yet, and the window reads a pasted image's pixels

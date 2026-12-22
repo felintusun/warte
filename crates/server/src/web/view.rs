@@ -101,6 +101,12 @@ impl View {
             page.session = None;
             page.unencrypted = unencrypted;
         }
+        let mut entries = self.entries;
+        entries.set(Vec::new());
+        let mut images = self.images;
+        for (_, url) in images.write().drain() {
+            let_go(&url);
+        }
         let mut draft = self.draft;
         draft.set(String::new());
     }
@@ -409,7 +415,11 @@ pub fn data_url(pixels: &Pixels) -> Option<String> {
 
 /// Encodes `pixels` as a PNG file's bytes.
 fn png(pixels: &Pixels) -> Option<Vec<u8>> {
-    let image = image::RgbaImage::from_raw(pixels.width_px, pixels.height_px, pixels.rgba.clone())?;
+    let image = image::RgbaImage::from_raw(
+        pixels.width_px(),
+        pixels.height_px(),
+        pixels.rgba().to_vec(),
+    )?;
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(png.into_inner())
@@ -447,10 +457,9 @@ fn let_go(url: &str) {
 fn let_go(_url: &str) {}
 
 /// Returns an image of the presentation model as a URL to show; empty for none, or none yet.
-pub fn image_url(image: &Image, images: &HashMap<ImageKey, String>) -> String {
+pub fn image_url(image: &Image) -> String {
     match image {
         Image::None => String::new(),
-        Image::Key(key) => images.get(key).cloned().unwrap_or_default(),
         Image::Pixels(pixels) => data_url(pixels).unwrap_or_default(),
     }
 }

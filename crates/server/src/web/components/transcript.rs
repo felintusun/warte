@@ -3,6 +3,7 @@
 
 use dioxus::prelude::*;
 use warte_core::app::Action;
+use warte_core::chat::ImageKey;
 use warte_core::present::Styled;
 use warte_core::present::model::{
     BlockKind, CjkChars, DeliveryState, DiffKind, DiffLine, Entry, EntryKind, GroupRole,
@@ -12,7 +13,6 @@ use warte_core::present::model::{
 use crate::web::View;
 use crate::web::platform::copy;
 use crate::web::text::{self, Block, Text};
-use crate::web::view::image_url;
 use crate::web::widgets::{Icon, IconButton, Lucide};
 
 /// The scrolling list's id, by which the page finds it to scroll it.
@@ -778,7 +778,12 @@ fn DiffRow(line: DiffLine) -> Element {
 fn ImageView(shown: ShownImage, #[props(default)] origin: String) -> Element {
     let view = use_context::<View>();
     let url = match shown.state {
-        ImageState::Shown => image_url(&shown.image, &view.images.read()),
+        ImageState::Shown => shown
+            .key
+            .parse::<ImageKey>()
+            .ok()
+            .and_then(|key| view.images.read().get(&key).cloned())
+            .unwrap_or_default(),
         ImageState::Pending | ImageState::Failed => String::new(),
     };
     if shown.state == ImageState::Failed {

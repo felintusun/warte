@@ -311,6 +311,7 @@ async fn keep(opener: Opener, first: Windows, asked: async_channel::Receiver<Ask
                             slot._watching = None;
                             window.global::<generated::Preferences>().set_open(false);
                             window.global::<generated::Nav>().set_needs_you_open(false);
+                            window.global::<generated::Lightbox>().invoke_close();
                             match attach(&opener, lines, window, connected, begin, windows) {
                                 Ok(replaced) => *slot = replaced,
                                 Err(error) => {

@@ -2,12 +2,14 @@
 //! callbacks made the app's actions.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
 
 use slint::{
     ComponentHandle, Model, ModelExt, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
     VecModel,
 };
 
+use crate::app::{Action, Event};
 use crate::chat::ImageKey;
 use crate::colourist::{
     self, Coloured, ColouredBlock, ColouredDiff, Colourist, DiffJob, Order, Orders, Place,
@@ -19,16 +21,18 @@ use crate::present::model as present;
 use crate::present::{Appearance, Command, EntriesChange, Frontend, Image, Look, Menu, Styled};
 
 mod callbacks;
+mod images;
 mod model;
 
 pub(crate) use callbacks::wire;
+use images::{Access, ImageCache};
 
-/// What the presentation model's values are drawn with: the conversation's decoded images,
-/// and code's colours, which a thread of their own makes (`colourist`). Code not coloured yet
-/// is shown plain.
+/// What the presentation model's values are drawn with: the conversation's cached decoded
+/// images, and code's colours, which a thread of their own makes (`colourist`). Code not
+/// coloured yet is shown plain.
 pub(crate) struct Drawing {
-    /// The images decoded so far.
-    images: HashMap<ImageKey, slint::Image>,
+    /// Decoded images kept up to [`images::BUDGET_BYTES`], least recently asked for going first.
+    images: ImageCache,
     /// Where code is sent to be coloured.
     orders: Orders,
     /// Counts the sets of rows and colours; a new session or new colours make a new one, and
@@ -46,7 +50,7 @@ pub(crate) struct Drawing {
 impl Drawing {
     fn new(orders: Orders) -> Self {
         Self {
-            images: HashMap::new(),
+            images: ImageCache::new(),
             orders,
             generation: 0,
             coloured: HashMap::new(),
@@ -286,10 +290,9 @@ impl ToSlint for Styled {
 
 impl ToSlint for Image {
     type Slint = slint::Image;
-    fn to_slint(&self, images: &Drawing) -> slint::Image {
+    fn to_slint(&self, _images: &Drawing) -> slint::Image {
         match self {
             Self::None => slint::Image::default(),
-            Self::Key(key) => images.images.get(key).cloned().unwrap_or_default(),
             Self::Pixels(pixels) => slint_image(pixels).unwrap_or_default(),
         }
     }
@@ -355,6 +358,12 @@ impl<T: ToSlint> ToVecSlint<T> for [T] {
 pub(crate) struct SlintFrontend {
     window: AppWindow,
     drawing: Drawing,
+    /// Where `Transcript.image-of` asks the app to decode a dropped image again.
+    events: async_channel::Sender<Event>,
+    /// Bounded telemetry of what `Transcript.image-of` hit or missed, drained into
+    /// `drawing.images` before eviction; excess samples under idle scroll are dropped.
+    image_access_tx: mpsc::SyncSender<Access>,
+    image_access_rx: mpsc::Receiver<Access>,
     /// The thread that colours code, which wakes the window when code is coloured.
     colourist: Colourist,
     /// The transcript's rows: the model the list filters, and what the rows show.
@@ -404,11 +413,15 @@ impl SlintFrontend {
         let (orders, colourist) = colourist::spawn(
             &window.global::<slint_ui::Theme>().get_syntax(),
             diagram_palette_of(&window),
-            events,
+            events.clone(),
         );
-        Self {
+        let (image_access_tx, image_access_rx) = mpsc::sync_channel(512);
+        let mut frontend = Self {
             window,
             drawing: Drawing::new(orders),
+            events,
+            image_access_tx,
+            image_access_rx,
             colourist,
             entries,
             shown: Vec::new(),
@@ -421,7 +434,49 @@ impl SlintFrontend {
             desk,
             #[cfg(not(target_arch = "wasm32"))]
             windows,
+        };
+        frontend.publish_images();
+        frontend
+    }
+
+    fn drain_image_accesses(&mut self) {
+        while let Ok(access) = self.image_access_rx.try_recv() {
+            self.drawing.images.record(access);
         }
+    }
+
+    /// Hands `Transcript.image-of` the cached pictures and bumps `Transcript.images-shown` so
+    /// visible rows ask again. Replacing the callback drops handles to evicted pictures.
+    fn publish_images(&mut self) {
+        let snapshot = self.drawing.images.snapshot();
+        let accesses = self.image_access_tx.clone();
+        let events = self.events.clone();
+        let transcript = self.window.global::<slint_ui::Transcript>();
+        transcript.on_image_of(move |key, shown| {
+            let Ok(key) = key.parse::<ImageKey>() else {
+                return slint::Image::default();
+            };
+            if let Some(image) = snapshot.cached.get(&key) {
+                if accesses.try_send(Access::Hit { key, shown }).is_err() {
+                    tracing::debug!("the image access channel is full or closed");
+                }
+                return image.clone();
+            }
+            if accesses.try_send(Access::Miss { key, shown }).is_err() {
+                tracing::debug!("the image access channel is full or closed");
+            }
+            if !snapshot.in_flight.contains(&key)
+                && events
+                    .try_send(Event::Action(Action::ImageWanted(key)))
+                    .is_err()
+            {
+                tracing::debug!("an image request after the app stopped");
+            }
+            slint::Image::default()
+        });
+        let next = transcript.get_images_shown().wrapping_add(1);
+        transcript.set_images_shown(next);
+        self.drawing.images.note_published(next);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -714,8 +769,11 @@ impl Frontend for SlintFrontend {
     }
 
     fn entries(&mut self, change: EntriesChange) {
+        self.drain_image_accesses();
         match change {
             EntriesChange::Reset(entries) => {
+                // Close any lightbox from the previous session so its image does not stay pinned.
+                self.window.global::<slint_ui::Lightbox>().invoke_close();
                 // Shown plain at once, coloured as the thread gets to it.
                 self.drawing.renew();
                 let rows: Vec<slint_ui::Entry> = entries
@@ -736,13 +794,45 @@ impl Frontend for SlintFrontend {
     }
 
     fn show_image(&mut self, key: ImageKey, shown: Result<&Pixels, String>) {
-        if let Ok(Some(image)) = shown.map(slint_image) {
-            self.drawing.images.insert(key, image);
+        self.drain_image_accesses();
+        match shown {
+            Ok(pixels) => {
+                if let Some(image) = slint_image(pixels) {
+                    self.drawing.images.insert(key, image, pixels.byte_len());
+                    self.publish_images();
+                }
+            }
+            Err(_) => {
+                self.drawing.images.mark_failed(key);
+            }
+        }
+    }
+
+    fn enlarge_image(&mut self, key: ImageKey, pixels: &Pixels) {
+        self.drain_image_accesses();
+        let lightbox = self.window.global::<slint_ui::Lightbox>();
+        if lightbox.get_open()
+            && lightbox.get_image_key().as_str() == key.to_string()
+            && let Some(image) = slint_image(pixels)
+        {
+            lightbox.set_image(image);
         }
     }
 
     fn keep_images(&mut self, shown: &HashSet<ImageKey>) {
-        self.drawing.images.retain(|key, _| shown.contains(key));
+        self.drain_image_accesses();
+        let lightbox = self.window.global::<slint_ui::Lightbox>();
+        let keep_lightbox = lightbox
+            .get_image_key()
+            .as_str()
+            .parse::<ImageKey>()
+            .is_ok_and(|key| shown.contains(&key));
+        if lightbox.get_open() && !keep_lightbox {
+            lightbox.invoke_close();
+        }
+        if self.drawing.images.keep(shown) {
+            self.publish_images();
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -929,14 +1019,14 @@ fn set_monospace(family: &str) {
     }
 }
 
-/// Makes a Slint image of `pixels`; `None` for pixels that don't add up.
+/// Makes a Slint image of validated `pixels`.
 fn slint_image(pixels: &Pixels) -> Option<slint::Image> {
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(pixels.width_px, pixels.height_px);
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(pixels.width_px(), pixels.height_px());
     let bytes = buffer.make_mut_bytes();
-    if bytes.len() != pixels.rgba.len() {
+    if bytes.len() != pixels.byte_len() {
         return None;
     }
-    bytes.copy_from_slice(&pixels.rgba);
+    bytes.copy_from_slice(pixels.rgba());
     Some(slint::Image::from_rgba8(buffer))
 }
 

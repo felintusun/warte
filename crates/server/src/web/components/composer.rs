@@ -474,14 +474,7 @@ pub fn Composer() -> Element {
             .map(|chip| chip.thumbnail.clone())
             .collect::<Vec<Image>>()
     });
-    let thumbnails = use_memo(move || {
-        let images = view.images.read();
-        chips
-            .read()
-            .iter()
-            .map(|thumbnail| image_url(thumbnail, &images))
-            .collect::<Vec<String>>()
-    });
+    let thumbnails = use_memo(move || chips.read().iter().map(image_url).collect::<Vec<String>>());
 
     let session = view.session.read();
     let composer = view.composer.read();

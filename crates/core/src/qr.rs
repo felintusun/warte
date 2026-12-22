@@ -45,11 +45,7 @@ pub fn encode(text: &str) -> Option<Pixels> {
         }
     }
 
-    Some(Pixels {
-        width_px: dim_u32,
-        height_px: dim_u32,
-        rgba,
-    })
+    Pixels::try_new(dim_u32, dim_u32, rgba).ok()
 }
 
 #[cfg(test)]
@@ -61,15 +57,18 @@ mod tests {
         assert!(encode("").is_none());
         let url = "https://kibou:7878/#join=dff1d5cf1a975557897bcaf257a3a84a&fingerprint=121de57069748d4b280c7f465fb330e5a52eedcdf667e97ec18d608505593b1d";
         let pixels = encode(url).expect("join url encodes");
-        assert_eq!(pixels.width_px, pixels.height_px);
-        assert!(pixels.width_px >= 160);
+        assert_eq!(pixels.width_px(), pixels.height_px());
+        assert!(pixels.width_px() >= 160);
         assert_eq!(
-            pixels.rgba.len(),
-            usize::try_from(pixels.width_px * pixels.height_px * 4).expect("size fits")
+            pixels.byte_len(),
+            usize::try_from(pixels.width_px() * pixels.height_px() * 4).expect("size fits")
         );
         // Top-left corner is in the quiet zone (opaque white).
-        assert_eq!(pixels.rgba.get(0..4), Some([255, 255, 255, 255].as_slice()));
+        assert_eq!(
+            pixels.rgba().get(0..4),
+            Some([255, 255, 255, 255].as_slice())
+        );
         // Contains black modules.
-        assert!(pixels.rgba.as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
+        assert!(pixels.rgba().as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
     }
 }

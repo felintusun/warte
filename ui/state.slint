@@ -254,6 +254,14 @@ export global Transcript {
     in property <int> scroll-to-end-serial;
     // Bumped when a session's transcript is shown: it goes to the end, hidden until it settles.
     in property <int> opened-serial;
+    // Bumped as decoded images enter or leave the cache, so visible rows ask again.
+    in property <int> images-shown;
+    // The decoded picture for `key`, or empty if it was dropped from the cache (which asks
+    // for it again); the second argument is `images-shown` so bindings re-evaluate when the
+    // cache changes.
+    pure callback image-of(string, int) -> image;
+    // Asks for a higher-resolution decode of `key` to upgrade the open lightbox.
+    callback enlarge-image(string);
     // The newest of the user's messages, pinned above the conversation while it is out of
     // view: its place in the conversation (-1 before the first), its place in the list of
     // rows shown, and its text on one line.
@@ -762,9 +770,21 @@ export global TextSelection {
 export global Lightbox {
     in-out property <bool> open;
     in-out property <image> image;
+    // Key of the inline conversation image shown, for upgrading to lightbox resolution; empty
+    // for diagrams.
+    in-out property <string> image-key;
     in-out property <string> title;
     in-out property <float> zoom: 1.0;
+    property <image> empty;
     public function show(img: image, label: string) {
+        self.image-key = "";
+        self.image = img;
+        self.title = label;
+        self.zoom = 1.0;
+        self.open = true;
+    }
+    public function show-image(key: string, img: image, label: string) {
+        self.image-key = key;
         self.image = img;
         self.title = label;
         self.zoom = 1.0;
@@ -772,5 +792,8 @@ export global Lightbox {
     }
     public function close() {
         self.open = false;
+        self.image = self.empty;
+        self.image-key = "";
+        self.title = "";
     }
 }

@@ -48,7 +48,8 @@ export enum ImageState { pending, shown, failed }
 
 export struct ShownImage {
     state: ImageState,
-    image: image,
+    // The image's key, for `Transcript.image-of`.
+    key: string,
     // Its pixels, for its shape.
     width-px: int,
     height-px: int,

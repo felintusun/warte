@@ -9,12 +9,12 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 
 use crate::agent::{Agent, Output};
-use crate::chat::{Change, Chat, ImageKey};
+use crate::chat::{Change, Chat, ImageBytes, ImageKey};
 use crate::decode::{Picture, Pixels};
 use crate::editor;
 use crate::external::wire::{self, ControlRequest, ToolName, TranscriptLine};
 use crate::folder::Folder;
-use crate::ids::{PromptId, RequestId, SessionId};
+use crate::ids::{PromptId, RequestId, SessionGen, SessionId};
 use crate::ipc::{
     self, Act, ActFailure, ActId, CreateProjectError, Generation, Hosted, Local, LocalAct,
     LocalRead, PasteFailure, Pasted, ProjectOverview, Read, Target, ToDaemon, Watched,
@@ -150,8 +150,15 @@ pub enum Event {
     },
     /// An image of the conversation, decoded in the confined helper to show, or why it isn't.
     ImageShown {
+        generation: SessionGen,
         key: ImageKey,
         shown: Result<Pixels, images::ShowError>,
+    },
+    /// An image of the conversation decoded at lightbox resolution.
+    ImageEnlarged {
+        generation: SessionGen,
+        key: ImageKey,
+        pixels: Pixels,
     },
     /// Code was coloured on its own thread and is ready to draw (`Command::DrawColouredCode`).
     CodeColoured,
@@ -644,6 +651,10 @@ pub enum Action {
     ChooseAppearance(settings::Appearance),
     /// Colours the code again, after the look or the desktop's dark or light changed.
     RecolourCode,
+    /// Decodes an image of the conversation again after the window dropped its pixels.
+    ImageWanted(ImageKey),
+    /// Decodes an image of the conversation at lightbox resolution when enlarged.
+    ImageEnlarge(ImageKey),
     /// Sets the key that sends the draft.
     SendWith(settings::SendKey),
     /// Sets how messages from other sessions come in.
@@ -2013,11 +2024,26 @@ impl<F: Frontend> App<F> {
                 installed,
                 error,
             } => self.speech_model_changed(model, installed, error.as_deref()),
-            Event::ImageShown { key, shown } => {
-                if self.images.wanted(key) {
-                    self.view
-                        .show_image(key, shown.as_ref().map_err(ToString::to_string));
+            Event::ImageShown {
+                generation,
+                key,
+                shown,
+            } => {
+                if generation == self.images.generation()
+                    && self
+                        .view
+                        .show_image(key, shown.as_ref().map_err(ToString::to_string))
+                {
                     self.chat.image_shown(key);
+                }
+            }
+            Event::ImageEnlarged {
+                generation,
+                key,
+                pixels,
+            } => {
+                if generation == self.images.generation() {
+                    self.view.enlarge_image(key, &pixels);
                 }
             }
             Event::Pasted { request, pasted } => {
@@ -2425,6 +2451,20 @@ impl<F: Frontend> App<F> {
                 self.chat.touch_all();
                 self.redraw.side = true;
             }
+            Action::ImageWanted(key) => {
+                if !self.images.want(key)
+                    && self
+                        .view
+                        .show_image(key, Err("the window's image decoder is gone".to_owned()))
+                {
+                    self.chat.image_shown(key);
+                }
+            }
+            Action::ImageEnlarge(key) => {
+                if !self.images.enlarge(key) {
+                    tracing::debug!(%key, "lightbox enlarge after the image decoder stopped");
+                }
+            }
             Action::SendWith(key) => {
                 self.view.set_send_key(key);
                 self.change_settings(settings::Change::SendWith(key));
@@ -2561,15 +2601,27 @@ impl<F: Frontend> App<F> {
         }
         self.attention_for = asking;
         let changes = self.chat.take_changes();
-        if changes.contains(&Change::Reset) {
-            let shown = self.chat.image_keys();
-            self.images.keep(&shown);
-            self.view.keep_images(&shown);
+        let reset = changes.contains(&Change::Reset);
+        let kept_images = reset.then(|| self.chat.image_keys());
+        if let Some(shown) = &kept_images {
+            self.images.keep(shown);
         }
         for (key, bytes) in self.chat.take_images() {
-            if !self.images.ask(key, bytes) {
-                self.view
-                    .show_image(key, Err("the window's image decoder is gone".to_owned()));
+            match bytes {
+                ImageBytes::Valid(bounded) => {
+                    if !self.images.ask(key, bounded)
+                        && self
+                            .view
+                            .show_image(key, Err("the window's image decoder is gone".to_owned()))
+                    {
+                        self.chat.image_shown(key);
+                    }
+                }
+                ImageBytes::Invalid(reason) => {
+                    if self.view.show_image(key, Err(reason)) {
+                        self.chat.image_shown(key);
+                    }
+                }
             }
         }
         // Streamed text adds no message and folds no run.
@@ -2586,6 +2638,11 @@ impl<F: Frontend> App<F> {
             redraw.runs,
             editable_queue,
         );
+        // Drop evicted frontend image handles *after* EntriesChange::Reset unmounts old rows, so
+        // bumping `Transcript.images-shown` does not re-query the old session's rows.
+        if let Some(shown) = &kept_images {
+            self.view.keep_images(shown);
+        }
         if restructured {
             self.view.render_pinned(&self.chat);
         }

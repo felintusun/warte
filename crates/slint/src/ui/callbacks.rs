@@ -685,6 +685,14 @@ pub(crate) fn wire(window: &AppWindow, events: &Sender<Event>) {
     transcript.on_preview_entry(actions.on_index(Action::PreviewEntry));
     transcript.on_speak_entry(actions.on_index(Action::SpeakEntry));
     transcript.on_stop_speaking(actions.on(|| Action::StopSpeaking));
+    transcript.on_enlarge_image({
+        let actions = actions.clone();
+        move |key| {
+            if let Ok(key) = key.as_str().parse::<warte_core::chat::ImageKey>() {
+                actions.send(Action::ImageEnlarge(key));
+            }
+        }
+    });
 
     let preview = window.global::<MarkdownPreview>();
     preview.on_close(actions.on(|| Action::CloseMarkdownPreview));

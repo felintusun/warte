@@ -295,26 +295,37 @@ impl<F: Frontend> Presenter<F> {
         };
     }
 
-    /// Shows image `key`'s pixels, or why it can't be shown.
-    pub fn show_image(&mut self, key: ImageKey, shown: Result<&Pixels, String>) {
+    /// Shows image `key`'s pixels, or why it can't be shown. Returns whether the row's metadata
+    /// changed (a new image, or one whose state changed).
+    pub fn show_image(&mut self, key: ImageKey, shown: Result<&Pixels, String>) -> bool {
         let row = match &shown {
-            Ok(pixels) if pixels.is_whole() => ShownImage {
+            Ok(pixels) => ShownImage {
                 state: ImageState::Shown,
-                image: Image::Key(key),
-                width_px: i32::try_from(pixels.width_px).unwrap_or(i32::MAX),
-                height_px: i32::try_from(pixels.height_px).unwrap_or(i32::MAX),
+                key: key.to_string(),
+                width_px: i32::try_from(pixels.width_px()).unwrap_or(i32::MAX),
+                height_px: i32::try_from(pixels.height_px()).unwrap_or(i32::MAX),
                 note: String::new(),
             },
-            Ok(_) => failed_image("its pixels don't add up".to_owned()),
             Err(why) => failed_image(why.clone()),
         };
-        self.images.insert(key, row);
+        let changed = self.images.get(&key) != Some(&row);
+        if changed {
+            self.images.insert(key, row);
+        }
         self.frontend.show_image(key, shown);
+        changed
     }
 
-    /// Keeps only the images in `shown`, after the conversation was replaced.
+    /// Upgrades the open lightbox to `pixels` if it is still showing `key`.
+    pub fn enlarge_image(&mut self, key: ImageKey, pixels: &Pixels) {
+        self.frontend.enlarge_image(key, pixels);
+    }
+
+    /// Keeps only the shown images in `shown`, after the conversation was replaced; failed images
+    /// are dropped so a fresh session retries cleanly.
     pub fn keep_images(&mut self, shown: &HashSet<ImageKey>) {
-        self.images.retain(|key, _| shown.contains(key));
+        self.images
+            .retain(|key, row| row.state == ImageState::Shown && shown.contains(key));
         self.frontend.keep_images(shown);
     }
 
@@ -980,7 +991,6 @@ impl<F: Frontend> Presenter<F> {
     pub fn render_attached(&mut self, attached: &[Picture]) {
         self.composer.images = attached
             .iter()
-            .filter(|picture| picture.thumbnail.is_whole())
             .map(|picture| ImageChip {
                 thumbnail: Image::Pixels(picture.thumbnail.clone()),
                 caption: format!("{}×{}", picture.width_px, picture.height_px),
@@ -2106,6 +2116,7 @@ mod tests {
         nav: Option<model::Nav>,
         nav_pushes: usize,
         commands: Vec<Command>,
+        shown_images: Vec<ImageKey>,
     }
 
     impl Frontend for NavSpy {
@@ -2131,7 +2142,9 @@ mod tests {
         ) {
         }
         fn machines(&mut self, _old: Option<&model::Machines>, _: &model::Machines) {}
-        fn show_image(&mut self, _: ImageKey, _: Result<&Pixels, String>) {}
+        fn show_image(&mut self, key: ImageKey, _: Result<&Pixels, String>) {
+            self.shown_images.push(key);
+        }
         fn keep_images(&mut self, _: &HashSet<ImageKey>) {}
         fn command(&mut self, command: Command) {
             self.commands.push(command);
@@ -2312,5 +2325,22 @@ mod tests {
 
         presenter.set_installed(&[]);
         assert!(presenter.sessions.new_programs.is_empty());
+    }
+
+    #[test]
+    fn redecoded_image_delivers_pixels_without_marking_row_changed() {
+        let mut presenter = Presenter::new(NavSpy::default(), false);
+        let key = "0000000000000000000000000000002a"
+            .parse::<ImageKey>()
+            .expect("valid image key");
+        let pixels = Pixels::try_new(2, 1, vec![0; 8]).expect("valid pixels");
+
+        assert!(presenter.show_image(key, Ok(&pixels)));
+        assert!(!presenter.show_image(key, Ok(&pixels)));
+        assert_eq!(presenter.frontend.shown_images, [key, key]);
+        let shown = presenter.images.get(&key).expect("image metadata kept");
+        assert_eq!(shown.key, "0000000000000000000000000000002a");
+        assert_eq!(shown.width_px, 2);
+        assert_eq!(shown.height_px, 1);
     }
 }

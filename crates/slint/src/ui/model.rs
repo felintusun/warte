@@ -543,7 +543,7 @@ impl ToSlint for present::ShownImage {
     fn to_slint(&self, images: &Drawing) -> Self::Slint {
         slint_ui::ShownImage {
             state: self.state.to_slint(images),
-            image: self.image.to_slint(images),
+            key: self.key.to_slint(images),
             width_px: self.width_px.to_slint(images),
             height_px: self.height_px.to_slint(images),
             note: self.note.to_slint(images),

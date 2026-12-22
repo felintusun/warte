@@ -315,14 +315,16 @@ component ImageView inherits HorizontalLayout {
     property <length> shown-width: min(root.room, 480px, root.shown.width-px * 1phx);
     alignment: start;
     if root.shown.state == ImageState.shown: Rectangle {
+        property <image> picture: Transcript.image-of(root.shown.key, Transcript.images-shown);
         width: root.shown-width;
         height: root.shown-width * root.shown.height-px / max(1, root.shown.width-px);
         border-radius: Theme.radius-m;
+        background: self.picture.width > 0 ? transparent : Theme.surface;
         clip: true;
         Image {
             width: parent.width;
             height: parent.height;
-            source: root.shown.image;
+            source: parent.picture;
             accessible-role: image;
             accessible-label: (root.origin == "" ? "Image" : "Image from " + root.origin)
                 + ", \{root.shown.width-px} × \{root.shown.height-px} pixels";
@@ -330,10 +332,14 @@ component ImageView inherits HorizontalLayout {
         TouchArea {
             mouse-cursor: pointer;
             clicked => {
-                Lightbox.show(
-                    root.shown.image,
-                    root.origin == "" ? "Image" : root.origin,
-                );
+                if parent.picture.width > 0 {
+                    Lightbox.show-image(
+                        root.shown.key,
+                        parent.picture,
+                        root.origin == "" ? "Image" : root.origin,
+                    );
+                    Transcript.enlarge-image(root.shown.key);
+                }
             }
         }
     }

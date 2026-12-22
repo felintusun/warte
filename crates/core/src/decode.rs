@@ -2,7 +2,11 @@
 //! confines itself before it reads a byte; its answer is untrusted like the image, and checked.
 
 use std::io::Cursor;
+use std::num::NonZeroU32;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
@@ -12,10 +16,16 @@ use crate::external::wire::MediaType;
 #[cfg(not(target_arch = "wasm32"))]
 mod helper;
 #[cfg(not(target_arch = "wasm32"))]
-pub use helper::{Error, decode, run, show};
+pub use helper::{Error, decode, run, show, show_large};
 
 /// The most bytes taken to decode.
 pub const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+/// Longest base64 text that can decode to [`MAX_INPUT_BYTES`]. Checked before decoding base64 so
+/// oversized strings never allocate.
+pub const MAX_BASE64_BYTES: usize = MAX_INPUT_BYTES.div_ceil(3) * 4;
+/// Quality used when a pasted image is encoded as JPEG (higher than the `image` crate's default
+/// 75 so screenshots stay sharp).
+const JPEG_QUALITY: u8 = 88;
 /// The longest side decoded: Anthropic's vision docs, "The maximum dimensions for each image
 /// are 8000x8000 px". Larger is refused from its header, before its pixels are allocated.
 const MAX_SIDE_PX: u32 = 8000;
@@ -42,8 +52,12 @@ pub const THUMBNAIL_SIDE_PX: u32 = 192;
 /// The longest side of an image shown in the conversation: twice the 480 px it takes there at
 /// most, for a display scaled 2×.
 pub const SHOWN_SIDE_PX: u32 = 960;
-/// The most the helper may answer when asked to show.
+/// The longest side of an image enlarged in the lightbox, decoded on demand and dropped on close.
+pub const LIGHTBOX_SIDE_PX: u32 = 2560;
+/// The most the helper may answer when asked to show inline.
 const MAX_SHOWN_ANSWER_BYTES: usize = 4 * (SHOWN_SIDE_PX as usize).pow(2) + 1024;
+/// The most the helper may answer when asked to show enlarged in the lightbox.
+const MAX_LIGHTBOX_ANSWER_BYTES: usize = 4 * (LIGHTBOX_SIDE_PX as usize).pow(2) + 1024;
 /// The most the helper may answer, and so the most a pasted image comes to in the window.
 pub const MAX_ANSWER_BYTES: usize = MAX_SENT_BYTES + 1024 * 1024;
 
@@ -70,6 +84,9 @@ pub enum Job {
     /// To show in the conversation: pixels, at most [`SHOWN_SIDE_PX`] on a side ([`Shown`]).
     #[strum(serialize = "--show-image")]
     Show,
+    /// To show enlarged in the lightbox: pixels, at most [`LIGHTBOX_SIDE_PX`] on a side ([`Shown`]).
+    #[strum(serialize = "--show-image-large")]
+    ShowLarge,
 }
 
 /// What the helper answers when asked to send.
@@ -99,20 +116,143 @@ pub struct Picture {
     pub thumbnail: Pixels,
 }
 
-/// Pixels, four bytes each (red, green, blue, alpha), row by row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Why encoded image input was refused before decoding.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InputError {
+    #[error("more than {MAX_INPUT_BYTES} bytes")]
+    TooManyBytes,
+    #[error("its bytes aren't base64: {0}")]
+    NotBase64(#[from] base64::DecodeError),
+}
+
+/// Encoded image bytes guaranteed to be at most [`MAX_INPUT_BYTES`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedImageBytes(Vec<u8>);
+
+impl BoundedImageBytes {
+    /// Checks `bytes` is at most [`MAX_INPUT_BYTES`] before holding it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::TooManyBytes`] if `bytes` exceeds [`MAX_INPUT_BYTES`].
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, Refusal> {
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(Refusal::TooManyBytes);
+        }
+        Ok(Self(bytes))
+    }
+
+    /// Checks `text`'s length against [`MAX_BASE64_BYTES`] before decoding base64 into bounded
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InputError::TooManyBytes`] if the encoded or decoded bytes exceed the limit, or
+    /// [`InputError::NotBase64`] if `text` is not valid base64.
+    pub fn from_base64(text: &str) -> Result<Self, InputError> {
+        if text.len() > MAX_BASE64_BYTES {
+            return Err(InputError::TooManyBytes);
+        }
+        let bytes = BASE64.decode(text)?;
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(InputError::TooManyBytes);
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Why a raw pixel buffer could not form a valid [`Pixels`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("its pixels don't add up")]
+pub struct InvalidPixels;
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawPixels {
+    width_px: u32,
+    height_px: u32,
+    rgba: Vec<u8>,
+}
+
+/// Validated RGBA pixels, four bytes each (red, green, blue, alpha), row by row.
+///
+/// Dimensions are guaranteed to lie in `1..=MAX_SIDE_PX` and `rgba.len()` is guaranteed to equal
+/// `width_px * height_px * 4` without overflow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Pixels {
-    pub width_px: u32,
-    pub height_px: u32,
-    pub rgba: Vec<u8>,
+    width_px: NonZeroU32,
+    height_px: NonZeroU32,
+    rgba: Vec<u8>,
+}
+
+impl<'de> Deserialize<'de> for Pixels {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawPixels::deserialize(deserializer)?;
+        Self::try_new(raw.width_px, raw.height_px, raw.rgba).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Pixels {
-    /// Returns whether there are four bytes for each pixel.
-    pub fn is_whole(&self) -> bool {
-        let pixels = u64::from(self.width_px) * u64::from(self.height_px);
-        u64::try_from(self.rgba.len()).ok() == Some(pixels * 4)
+    /// Builds validated [`Pixels`], refusing zero or oversized dimensions or a mismatched buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidPixels`] if either side is zero or exceeds [`MAX_SIDE_PX`], or if
+    /// `rgba.len() != width_px * height_px * 4`.
+    pub fn try_new(width_px: u32, height_px: u32, rgba: Vec<u8>) -> Result<Self, InvalidPixels> {
+        let Some(width_px) = NonZeroU32::new(width_px).filter(|w| w.get() <= MAX_SIDE_PX) else {
+            return Err(InvalidPixels);
+        };
+        let Some(height_px) = NonZeroU32::new(height_px).filter(|h| h.get() <= MAX_SIDE_PX) else {
+            return Err(InvalidPixels);
+        };
+        let expected = usize::try_from(width_px.get())
+            .ok()
+            .and_then(|w| {
+                usize::try_from(height_px.get())
+                    .ok()
+                    .and_then(|h| w.checked_mul(h))
+            })
+            .and_then(|pixels| pixels.checked_mul(4));
+        if expected != Some(rgba.len()) {
+            return Err(InvalidPixels);
+        }
+        Ok(Self {
+            width_px,
+            height_px,
+            rgba,
+        })
+    }
+
+    pub fn width_px(&self) -> u32 {
+        self.width_px.get()
+    }
+
+    pub fn height_px(&self) -> u32 {
+        self.height_px.get()
+    }
+
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.rgba.len()
     }
 }
 
@@ -146,16 +286,14 @@ fn decoded(bytes: &[u8], max_side_px: u32) -> Result<Picture, Refusal> {
         .thumbnail(THUMBNAIL_SIDE_PX, THUMBNAIL_SIDE_PX)
         .to_rgba8();
     let (media_type, bytes) = encoded(&sent, came_as)?;
+    let thumbnail = Pixels::try_new(thumbnail.width(), thumbnail.height(), thumbnail.into_raw())
+        .map_err(|InvalidPixels| Refusal::TooLarge)?;
     Ok(Picture {
         media_type,
         bytes,
         width_px,
         height_px,
-        thumbnail: Pixels {
-            width_px: thumbnail.width(),
-            height_px: thumbnail.height(),
-            rgba: thumbnail.into_raw(),
-        },
+        thumbnail,
     })
 }
 
@@ -166,27 +304,41 @@ fn decoded(bytes: &[u8], max_side_px: u32) -> Result<Picture, Refusal> {
 ///
 /// Refuses an image too large, not a PNG, JPEG, GIF or WebP, or that doesn't decode.
 pub fn to_send(bytes: &[u8]) -> Result<Picture, Refusal> {
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(Refusal::TooManyBytes);
-    }
-    decoded(bytes, MAX_SIDE_PX)
+    let bounded = BoundedImageBytes::from_bytes(bytes.to_vec())?;
+    decoded(bounded.as_bytes(), MAX_SIDE_PX)
 }
 
-/// Decodes an image's bytes to show, scaled down to fit [`SHOWN_SIDE_PX`], as the helper does.
-/// The browser demo calls it in the page.
-pub fn shown(bytes: &[u8]) -> Result<Pixels, Refusal> {
-    let (image, _came_as) = read(bytes, MAX_SIDE_PX)?;
-    let image = if image.width().max(image.height()) > SHOWN_SIDE_PX {
-        image.resize(SHOWN_SIDE_PX, SHOWN_SIDE_PX, FilterType::Triangle)
+/// Decodes bounded image bytes to show inline, scaled down to fit [`SHOWN_SIDE_PX`] with
+/// Lanczos3 resampling.
+///
+/// # Errors
+///
+/// Refuses an image that is too large, an unknown format, or undecodable.
+pub fn shown(bytes: &BoundedImageBytes) -> Result<Pixels, Refusal> {
+    shown_at(bytes, SHOWN_SIDE_PX)
+}
+
+/// Decodes bounded image bytes to show enlarged in the lightbox, scaled down to fit
+/// [`LIGHTBOX_SIDE_PX`] with Lanczos3 resampling.
+///
+/// # Errors
+///
+/// Refuses an image that is too large, an unknown format, or undecodable.
+pub fn shown_large(bytes: &BoundedImageBytes) -> Result<Pixels, Refusal> {
+    shown_at(bytes, LIGHTBOX_SIDE_PX)
+}
+
+/// Decodes bounded image bytes scaled down to fit `max_side_px` on its longest side.
+fn shown_at(bytes: &BoundedImageBytes, max_side_px: u32) -> Result<Pixels, Refusal> {
+    let (image, _came_as) = read(bytes.as_bytes(), MAX_SIDE_PX)?;
+    let image = if image.width().max(image.height()) > max_side_px {
+        image.resize(max_side_px, max_side_px, FilterType::Lanczos3)
     } else {
         image
     };
     let rgba = image.to_rgba8();
-    Ok(Pixels {
-        width_px: rgba.width(),
-        height_px: rgba.height(),
-        rgba: rgba.into_raw(),
-    })
+    Pixels::try_new(rgba.width(), rgba.height(), rgba.into_raw())
+        .map_err(|InvalidPixels| Refusal::TooLarge)
 }
 
 /// Reads an image from its bytes, within the limits on its size and on what decoding takes,
@@ -230,7 +382,8 @@ fn encoded(image: &DynamicImage, came_as: MediaType) -> Result<(MediaType, Vec<u
             MediaType::Png => image.write_to(&mut bytes, ImageFormat::Png),
             // JPEG has no alpha.
             MediaType::Jpeg => {
-                DynamicImage::ImageRgb8(image.to_rgb8()).write_to(&mut bytes, ImageFormat::Jpeg)
+                let rgb = image.to_rgb8();
+                JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY).encode_image(&rgb)
             }
         };
         written.map_err(|error| Refusal::Unencodable(error.to_string()))?;

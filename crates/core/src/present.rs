@@ -35,13 +35,11 @@ impl Styled {
     }
 }
 
-/// An image the window shows: one of the conversation's by its key, whose pixels come later
-/// through [`Frontend::show_image`], or pixels at hand such as a thumbnail.
+/// An image the window shows: pixels at hand, such as a thumbnail or QR code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Image {
     #[default]
     None,
-    Key(ImageKey),
     Pixels(Pixels),
 }
 
@@ -252,6 +250,8 @@ pub trait Frontend {
     fn machines(&mut self, old: Option<&model::Machines>, machines: &model::Machines);
     /// Shows image `key`'s pixels, or why it can't be shown.
     fn show_image(&mut self, key: ImageKey, shown: Result<&Pixels, String>);
+    /// Upgrades the open lightbox to `pixels` if it is still showing `key`.
+    fn enlarge_image(&mut self, _key: ImageKey, _pixels: &Pixels) {}
     /// Lets go of every image but those in `shown`, after the conversation was replaced.
     fn keep_images(&mut self, shown: &HashSet<ImageKey>);
     fn command(&mut self, command: Command);

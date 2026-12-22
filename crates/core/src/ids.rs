@@ -210,6 +210,19 @@ impl DictationId {
     }
 }
 
+/// Identifies one shown conversation for asynchronous image decoding; bumped on reset so stale
+/// jobs are cancelled and late results ignored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SessionGen(u64);
+
+impl SessionGen {
+    /// Returns the next conversation generation.
+    #[must_use]
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
