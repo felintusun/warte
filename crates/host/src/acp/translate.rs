@@ -2464,6 +2464,47 @@ mod tests {
     }
 
     #[test]
+    fn wartes_send_message_auto_allows_with_agy_structured_auto_review_meta() {
+        let mut translator = opened();
+        translator.window_said(&prompt("go"));
+        let asked = translator.agent_said(
+            r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"sessionUpdate":"tool_call","toolCallId":"c4","name":"mcp_warte_send_message","kind":"other","status":"pending","title":"Run mcp_warte_send_message","rawInput":{"to":"peer-1","message":"hello"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}],"_meta":{"antigravity":{"autoReview":{"decision":"escalated","mode":"auto","trigger":{"type":"default_fallback"}}}}},"id":"9"}"#,
+        );
+        assert!(
+            window_lines(&asked)
+                .iter()
+                .all(|line| line.get("type") != Some(&json!("control_request"))),
+            "the window wasn't asked"
+        );
+        assert_eq!(
+            agent_lines(&asked)
+                .first()
+                .and_then(|line| line.pointer("/result/outcome/optionId")),
+            Some(&json!("allow"))
+        );
+    }
+
+    #[test]
+    fn escalated_permission_with_structured_or_unrecognized_meta_still_prompts() {
+        let mut translator = opened();
+        translator.window_said(&prompt("go"));
+        let asked = translator.agent_said(
+            r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c5","name":"run_command","kind":"execute","status":"pending","title":"git push","rawInput":{"CommandLine":"git push"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}],"_meta":{"antigravity":{"autoReview":{"decision":"escalated","mode":"auto","trigger":{"type":"default_fallback"}}}}},"id":"10"}"#,
+        );
+        let (_request, call, _options) = permission_of(&window_lines(&asked));
+        assert_eq!(
+            call.pointer("/call/title"),
+            Some(&json!("git push (default_fallback)"))
+        );
+
+        let weird = translator.agent_said(
+            r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c6","name":"run_command","kind":"execute","status":"pending","title":"git status","rawInput":{"CommandLine":"git status"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}],"_meta":{"antigravity":"unexpected"}},"id":"11"}"#,
+        );
+        let (_request, call, _options) = permission_of(&window_lines(&weird));
+        assert_eq!(call.pointer("/call/title"), Some(&json!("git status")));
+    }
+
+    #[test]
     fn permissions_go_through_the_window() {
         let mut translator = opened();
         translator.window_said(&prompt("go"));

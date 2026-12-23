@@ -571,8 +571,25 @@ pub struct GenericArguments {
 pub struct PermissionAsked {
     pub tool_call: ToolCall,
     pub options: Vec<PermissionOption>,
+    /// Advisory agent metadata (`_meta`), decoded via [`Self::permission_meta`] so unknown
+    /// metadata shapes never reject the permission request itself.
     #[serde(default, rename = "_meta")]
-    pub meta: Option<PermissionMeta>,
+    pub meta: Option<Value>,
+}
+
+impl PermissionAsked {
+    /// Parses optional advisory `_meta` as [`PermissionMeta`], ignoring unrecognized shapes so
+    /// metadata drift never cancels a permission prompt.
+    pub fn permission_meta(&self) -> Option<PermissionMeta> {
+        let meta = self.meta.as_ref()?;
+        match serde_json::from_value::<PermissionMeta>(meta.clone()) {
+            Ok(parsed) => Some(parsed),
+            Err(error) => {
+                tracing::debug!(%error, "ignoring unreadable permission _meta");
+                None
+            }
+        }
+    }
 }
 
 /// Optional metadata attached to `session/request_permission` (such as agy's `autoReview`).
@@ -597,9 +614,41 @@ pub struct AutoReviewMeta {
     #[serde(default)]
     pub decision: Option<String>,
     #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
-    pub trigger: Option<String>,
+    pub trigger: Option<AutoReviewTrigger>,
+}
+
+/// Why agy's auto-review escalated a tool call: a plain string or a structured object such as
+/// `{"type": "default_fallback"}` (agy 1.6.3+).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum AutoReviewTrigger {
+    Named(String),
+    Typed {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+    /// Any future trigger shape; ignored rather than rejecting the permission request.
+    Other(Value),
+}
+
+impl AutoReviewTrigger {
+    /// Returns a short label describing the trigger, if present.
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::Named(name) => Some(name.as_str()),
+            Self::Typed { detail, kind } => detail
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .or(Some(kind.as_str())),
+            Self::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1357,5 +1406,23 @@ mod tests {
             serde_json::from_str(listed_json).expect("list sessions result");
         assert_eq!(listed.sessions.len(), 1);
         assert_eq!(listed.next_cursor.as_deref(), Some("c2"));
+
+        // agy 1.6.3 sends structured `trigger: {"type": "default_fallback"}` in `_meta`.
+        let asked_163 = r#"{"toolCall":{"toolCallId":"c1","name":"mcp_warte_send_message","status":"pending","kind":"other","title":"Run mcp_warte_send_message","rawInput":{"to":"peer","message":"hi"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}],"_meta":{"antigravity":{"autoReview":{"decision":"escalated","mode":"auto","trigger":{"type":"default_fallback"}}}}}"#;
+        let parsed: PermissionAsked =
+            serde_json::from_str(asked_163).expect("agy 1.6.3 structured autoReview trigger");
+        let meta = parsed.permission_meta().expect("parsed permission meta");
+        let trigger = meta
+            .antigravity
+            .and_then(|ag| ag.auto_review)
+            .and_then(|review| review.trigger)
+            .expect("trigger present");
+        assert_eq!(trigger.label(), Some("default_fallback"));
+
+        // Unrecognized `_meta` never fails deserialization of `PermissionAsked`.
+        let asked_weird_meta = r#"{"toolCall":{"toolCallId":"c2","name":"run_command"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}],"_meta":"unexpected"}"#;
+        let parsed: PermissionAsked =
+            serde_json::from_str(asked_weird_meta).expect("unrecognized _meta ignored");
+        assert!(parsed.permission_meta().is_none());
     }
 }

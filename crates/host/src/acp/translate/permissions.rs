@@ -161,19 +161,23 @@ impl Translator {
             Some(Entry::Kept(_)) | None => drawn(self.agent, &asked.tool_call),
         };
         let auto_review_note = asked
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.antigravity.as_ref())
-            .and_then(|ag| ag.auto_review.as_ref())
+            .permission_meta()
+            .and_then(|meta| meta.antigravity)
+            .and_then(|ag| ag.auto_review)
             .and_then(|review| {
                 review
                     .reason
                     .as_deref()
-                    .or(review.trigger.as_deref())
+                    .or_else(|| {
+                        review
+                            .trigger
+                            .as_ref()
+                            .and_then(acp::AutoReviewTrigger::label)
+                    })
                     .map(str::trim)
                     .filter(|note| !note.is_empty())
-            })
-            .map(str::to_owned);
+                    .map(str::to_owned)
+            });
         let (name, input) = match drawn {
             Call::Named { name, input } => (name, input),
             // Asked about as the agent asks: the call, and the agent's choices.
