@@ -135,9 +135,11 @@ component NeedsYouPopover inherits Rectangle {
             spacing: Theme.space-m;
             HorizontalLayout {
                 spacing: Theme.space-s;
+                // The heron looks back to you.
                 Icon {
-                    source: @image-url("@lucide/hand.svg");
+                    source: @image-url("../assets/heron-looking-back.svg");
                     tint: Theme.warning-text;
+                    width: 24px;
                     y: (parent.height - self.height) / 2;
                 }
                 Title {
@@ -2042,7 +2044,7 @@ component EditArea inherits Rectangle {
             }
             IconButton {
                 icon: !Preferences.stt-enabled
-                    ? @image-url("@lucide/mic-off.svg")
+                    ? @image-url("@lucide/mic.svg")
                     : (Composer.dictation == DictationState.recording
                         ? @image-url("@lucide/square.svg")
                         : (Composer.dictation == DictationState.transcribing
@@ -2076,13 +2078,13 @@ component EditArea inherits Rectangle {
                 clicked => { Composer.toggle-shell(); }
             }
             IconButton {
-                icon: Composer.size == ComposerSize.tall ? @image-url("@lucide/minimize-2.svg") : @image-url("@lucide/maximize-2.svg");
+                icon: Composer.size == ComposerSize.tall ? @image-url("@lucide/chevrons-down-up.svg") : @image-url("@lucide/chevrons-up-down.svg");
                 label: Composer.size == ComposerSize.tall ? "Smaller" : "Taller";
                 tint: Theme.text-faint;
                 clicked => { root.toggle(ComposerSize.tall); }
             }
             IconButton {
-                icon: Composer.size == ComposerSize.full ? @image-url("@lucide/shrink.svg") : @image-url("@lucide/expand.svg");
+                icon: Composer.size == ComposerSize.full ? @image-url("@lucide/minimize.svg") : @image-url("@lucide/maximize.svg");
                 label: Composer.size == ComposerSize.full ? "Show the conversation" : "Full height";
                 tint: Theme.text-faint;
                 clicked => { root.toggle(ComposerSize.full); }
