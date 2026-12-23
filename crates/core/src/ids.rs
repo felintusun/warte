@@ -1,6 +1,8 @@
 //! The ids Warte gives every program's sessions, calls, messages and requests in the same terms,
 //! whichever program they come from.
 
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 
 /// A session, as Claude Code names its transcript (`<id>.jsonl`) and takes it in `--resume`: a
@@ -223,9 +225,85 @@ impl SessionGen {
     }
 }
 
+/// Identifies an open session pane within one window, never reused after the pane closes.
+/// Formatted with a `pane-` prefix when crossing a frontend boundary so it cannot be confused
+/// with a list index or a session UUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PaneId(NonZeroU64);
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotAPaneId {
+    #[error("{0:?} isn't a pane id")]
+    MissingPrefix(String),
+    #[error("{text:?} isn't a pane id")]
+    InvalidNumber {
+        text: String,
+        #[source]
+        source: std::num::ParseIntError,
+    },
+}
+
+impl PaneId {
+    /// The first pane a window opens.
+    pub const FIRST: Self = Self(NonZeroU64::MIN);
+
+    /// Returns the next pane id in sequence.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self.0.checked_add(1) {
+            Some(next) => Self(next),
+            None => Self::FIRST,
+        }
+    }
+}
+
+impl std::fmt::Display for PaneId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pane-{}", self.0)
+    }
+}
+
+impl std::str::FromStr for PaneId {
+    type Err = NotAPaneId;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let number = text
+            .strip_prefix("pane-")
+            .ok_or_else(|| NotAPaneId::MissingPrefix(text.to_owned()))?;
+        let raw = number
+            .parse::<NonZeroU64>()
+            .map_err(|source| NotAPaneId::InvalidNumber {
+                text: text.to_owned(),
+                source,
+            })?;
+        Ok(Self(raw))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_id_formats_and_parses_with_prefix() {
+        let first = PaneId::FIRST;
+        let second = first.next();
+        assert_eq!(first.to_string(), "pane-1");
+        assert_eq!(second.to_string(), "pane-2");
+        assert_eq!("pane-1".parse::<PaneId>().expect("valid"), first);
+        assert_eq!("pane-2".parse::<PaneId>().expect("valid"), second);
+        for bad in [
+            "",
+            "1",
+            "pane-0",
+            "pane--1",
+            "pane-abc",
+            "col-1",
+            "550e8400-e29b-41d4-a716-446655440000",
+        ] {
+            assert!(bad.parse::<PaneId>().is_err(), "accepted {bad:?}");
+        }
+    }
 
     #[test]
     fn request_id_rejects_empty_and_blank_strings() {

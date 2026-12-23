@@ -2,7 +2,7 @@
 //! and the switcher between sessions.
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::WindowAction;
 use warte_core::present::model::{LiveState, Program, ProjectCard, SwitcherItem, WaitingItem};
 
 use super::sessions::{FolderRow, LiveDot, SessionRows};
@@ -58,7 +58,7 @@ pub struct DialogOpen(pub Signal<Option<Dialog>>);
 impl DialogOpen {
     /// Opens the dialog of folders, the recent ones asked for anew.
     pub fn open_folder(self, view: View) {
-        view.act(Action::ListProjects);
+        view.act(WindowAction::ListProjects);
         let mut shown = self.0;
         shown.set(Some(Dialog::OpenFolder));
     }
@@ -230,7 +230,7 @@ pub fn Dialogs() -> Element {
                 title: delete_title,
                 program: delete_program,
                 onclose: move |()| {
-                    view.act(Action::CancelDeleteSession);
+                    view.act(WindowAction::CancelDeleteSession);
                     super::panels::back_home(view);
                 },
             }
@@ -291,7 +291,7 @@ fn Card(card: ProjectCard) -> Element {
                     r#type: "button",
                     "aria-label": "Open project {card.name}",
                     title: "{card.path}",
-                    onclick: move |_| view.act(Action::EnterProject(path.clone().into())),
+                    onclick: move |_| view.act(WindowAction::EnterProject(path.clone().into())),
                     span { class: "card-texts",
                         span { class: "card-name trimmed", "{card.name}" }
                         span { class: "caption trimmed", "{card.shown}" }
@@ -313,7 +313,7 @@ fn Card(card: ProjectCard) -> Element {
                     r#type: "button",
                     "aria-label": "Remove {card.name} from Warte (keeps files on disk)",
                     title: "Remove {card.name} from Warte (keeps files on disk)",
-                    onclick: move |_| view.act(Action::RemoveProject(remove_path.clone().into())),
+                    onclick: move |_| view.act(WindowAction::RemoveProject(remove_path.clone().into())),
                     Icon { icon: Lucide::FolderX, class: "small" }
                 }
             }
@@ -416,7 +416,7 @@ fn NewProject(onclose: EventHandler<()>) -> Element {
     use_bumped(|page| page.project_created, move || onclose.call(()));
     let submit = move || {
         if !name().is_empty() && !parent().is_empty() {
-            view.act(Action::CreateProject {
+            view.act(WindowAction::CreateProject {
                 parent: parent(),
                 name: name(),
             });
@@ -427,7 +427,7 @@ fn NewProject(onclose: EventHandler<()>) -> Element {
     let problem = use_memo(move || view.nav.read().new_project_error.clone());
     let clear_problem = move || {
         if !problem.peek().is_empty() {
-            view.act(Action::ClearNewProjectError);
+            view.act(WindowAction::ClearNewProjectError);
         }
     };
     // Enter in either field makes it: not one that takes an input method's candidate.
@@ -516,14 +516,14 @@ fn OpenFolder(onclose: EventHandler<()>) -> Element {
                         // An Enter that takes an input method's candidate isn't the path's.
                         onkeydown: move |event| {
                             if event.key() == Key::Enter && !event.is_composing() {
-                                view.act(Action::OpenProject(path()));
+                                view.act(WindowAction::OpenProject(path()));
                             }
                         },
                     }
                     Button {
                         primary: true,
                         disabled: path().trim().is_empty(),
-                        onclick: move |_| view.act(Action::OpenProject(path())),
+                        onclick: move |_| view.act(WindowAction::OpenProject(path())),
                         "Open"
                     }
                 }
@@ -667,7 +667,7 @@ fn CleanUp(onclose: EventHandler<()>) -> Element {
                 Program::Opencode => warte_core::provider::Backend::Opencode,
                 Program::Cursor => warte_core::provider::Backend::Cursor,
             };
-            view.act(Action::CleanUpSessions(backend));
+            view.act(WindowAction::CleanUpSessions(backend));
         }
     };
     let count = choices.len();
@@ -740,7 +740,7 @@ fn DeleteSession(title: String, program: String, onclose: EventHandler<()>) -> E
                     Button {
                         danger: true,
                         onclick: move |_| {
-                            view.act(Action::ConfirmDeleteSession);
+                            view.act(WindowAction::ConfirmDeleteSession);
                             super::panels::back_home(view);
                         },
                         "Delete"
@@ -795,7 +795,7 @@ pub fn ProjectPage() -> Element {
                 PageFilter {
                     filtered: Filtered::Sessions,
                     wide: true,
-                    oninput: move |typed| view.act(Action::FilterSessions(typed)),
+                    oninput: move |typed| view.act(WindowAction::FilterSessions(typed)),
                 }
                 if !delete_problem.read().is_empty() {
                     p { class: "page-error", "{delete_problem}" }

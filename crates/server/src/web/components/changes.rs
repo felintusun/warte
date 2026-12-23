@@ -1,7 +1,7 @@
 //! What the session changed in its folder, in place of the conversation (`ui/changes.slint`).
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::PaneAction;
 use warte_core::changes::{Layout, Scope};
 use warte_core::present::model::{
     ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, ChangedFile, DiffRow,
@@ -69,7 +69,7 @@ pub fn ChangesPanel() -> Element {
                 IconButton {
                     icon: Lucide::X,
                     label: "Back to the conversation (Esc)",
-                    onclick: move |_| view.act(Action::CloseChanges),
+                    onclick: move |_| view.pane(PaneAction::CloseChanges),
                 }
             }
             if !changes.note.is_empty() {
@@ -95,7 +95,7 @@ pub fn ChangesPanel() -> Element {
                 div { class: "changes-foot",
                     Button {
                         primary: true,
-                        onclick: move |_| view.act(Action::SendLineComments),
+                        onclick: move |_| view.pane(PaneAction::SendLineComments),
                         "{send}"
                     }
                 }
@@ -118,7 +118,7 @@ fn ScopeButton(scope: ChangeScope, chosen: ChangeScope, children: Element) -> El
             class: "changes-scope",
             r#type: "button",
             "aria-pressed": "{scope == chosen}",
-            onclick: move |_| view.act(Action::ChangesScope(asked)),
+            onclick: move |_| view.pane(PaneAction::ChangesScope(asked)),
             {children}
         }
     }
@@ -137,7 +137,7 @@ fn LayoutButton(layout: ChangeLayout, chosen: ChangeLayout, children: Element) -
             class: "changes-scope",
             r#type: "button",
             "aria-pressed": "{layout == chosen}",
-            onclick: move |_| view.act(Action::ChangesLayout(asked)),
+            onclick: move |_| view.pane(PaneAction::ChangesLayout(asked)),
             {children}
         }
     }
@@ -173,7 +173,7 @@ fn FileRow(file: ChangedFile, index: usize) -> Element {
             "aria-label": "{file.path}",
             "aria-description": "{who}, +{file.added} −{file.removed}{reviewed}",
             title: "{file.path}",
-            onclick: move |_| view.act(Action::SelectChangedFile(index)),
+            onclick: move |_| view.pane(PaneAction::SelectChangedFile(index)),
             span { class: "changes-file-kind",
                 Icon { icon, class: "small" }
             }
@@ -227,7 +227,7 @@ fn DiffPane() -> Element {
                         r#type: "button",
                         "aria-label": "{mark_label}",
                         "aria-pressed": "{changes.file_review == ChangeReview::Reviewed}",
-                        onclick: move |_| view.act(Action::ToggleReviewed),
+                        onclick: move |_| view.pane(PaneAction::ToggleReviewed),
                         if changes.file_review == ChangeReview::Reviewed {
                             Icon { icon: Lucide::Check }
                         }
@@ -277,7 +277,7 @@ fn Row(row: DiffRow, index: usize) -> Element {
                     icon: Lucide::MessageSquarePlus,
                     class: if row.comment.is_empty() { "tiny changes-comment-button" } else { "tiny changes-comment-button commented" },
                     label,
-                    onclick: move |_| view.act(Action::EditLineComment(index)),
+                    onclick: move |_| view.pane(PaneAction::EditLineComment(index)),
                 }
             }
         }
@@ -288,8 +288,8 @@ fn Row(row: DiffRow, index: usize) -> Element {
                 text: row.comment,
                 label: "Comment on line {line}",
                 placeholder: "Your comment on this line",
-                onsave: move |text| view.act(Action::SetLineComment(index, text)),
-                oncancel: move |()| view.act(Action::CancelLineComment),
+                onsave: move |text| view.pane(PaneAction::SetLineComment(index, text)),
+                oncancel: move |()| view.pane(PaneAction::CancelLineComment),
             }
         } else if !row.comment.is_empty() {
             div { class: "plan-comment changes-comment",
@@ -300,7 +300,7 @@ fn Row(row: DiffRow, index: usize) -> Element {
                 IconButton {
                     icon: Lucide::X,
                     label: "Remove the comment",
-                    onclick: move |_| view.act(Action::SetLineComment(index, String::new())),
+                    onclick: move |_| view.pane(PaneAction::SetLineComment(index, String::new())),
                 }
             }
         }

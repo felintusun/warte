@@ -491,6 +491,16 @@ impl ToSlint for present::CjkChars {
             main: self.main.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.language != self.language {
+            row.language = self.language.sync(&old.language, row.language, images);
+        }
+        if old.main != self.main {
+            row.main = self.main.sync(&old.main, row.main, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::TableRow {
@@ -501,8 +511,10 @@ impl ToSlint for present::TableRow {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.cells = resync(&shown.cells, &old.cells, &self.cells, images).unwrap_or(shown.cells);
+        let mut row = shown;
+        if old.cells != self.cells {
+            row.cells = self.cells.sync(&old.cells, row.cells, images);
+        }
         row
     }
 }
@@ -523,18 +535,34 @@ impl ToSlint for present::MdBlock {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        if keeps_colours(old, self, images) {
-            row.body = shown.body;
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
         }
-        row.rows = resync(&shown.rows, &old.rows, &self.rows, images).unwrap_or(shown.rows);
-        row.column_stretch = resync(
-            &shown.column_stretch,
-            &old.column_stretch,
-            &self.column_stretch,
-            images,
-        )
-        .unwrap_or(shown.column_stretch);
+        if !keeps_colours(old, self, images) {
+            row.body = md_body(self, images);
+        }
+        if old.cjk != self.cjk {
+            row.cjk = self.cjk.sync(&old.cjk, row.cjk, images);
+        }
+        if old.lang != self.lang {
+            row.lang = self.lang.sync(&old.lang, row.lang, images);
+        }
+        if old.level != self.level {
+            row.level = self.level.sync(&old.level, row.level, images);
+        }
+        if old.raw != self.raw {
+            row.raw = self.raw.sync(&old.raw, row.raw, images);
+        }
+        if old.rows != self.rows {
+            row.rows = self.rows.sync(&old.rows, row.rows, images);
+        }
+        if old.column_stretch != self.column_stretch {
+            row.column_stretch =
+                self.column_stretch
+                    .sync(&old.column_stretch, row.column_stretch, images);
+        }
+        row.diagram = md_diagram(self, images);
         row
     }
 }
@@ -549,6 +577,25 @@ impl ToSlint for present::ShownImage {
             height_px: self.height_px.to_slint(images),
             note: self.note.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.key != self.key {
+            row.key = self.key.sync(&old.key, row.key, images);
+        }
+        if old.width_px != self.width_px {
+            row.width_px = self.width_px.sync(&old.width_px, row.width_px, images);
+        }
+        if old.height_px != self.height_px {
+            row.height_px = self.height_px.sync(&old.height_px, row.height_px, images);
+        }
+        if old.note != self.note {
+            row.note = self.note.sync(&old.note, row.note, images);
+        }
+        row
     }
 }
 
@@ -567,6 +614,41 @@ impl ToSlint for present::QueuedItem {
             edit_text: self.edit_text.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.id != self.id {
+            row.id = self.id.sync(&old.id, row.id, images);
+        }
+        if old.text != self.text {
+            row.text = self.text.sync(&old.text, row.text, images);
+        }
+        if old.images != self.images {
+            row.images = self.images.sync(&old.images, row.images, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.can_edit != self.can_edit {
+            row.can_edit = self.can_edit.sync(&old.can_edit, row.can_edit, images);
+        }
+        if old.can_cancel != self.can_cancel {
+            row.can_cancel = self
+                .can_cancel
+                .sync(&old.can_cancel, row.can_cancel, images);
+        }
+        if old.can_restore != self.can_restore {
+            row.can_restore = self
+                .can_restore
+                .sync(&old.can_restore, row.can_restore, images);
+        }
+        if old.editing != self.editing {
+            row.editing = self.editing.sync(&old.editing, row.editing, images);
+        }
+        if old.edit_text != self.edit_text {
+            row.edit_text = self.edit_text.sync(&old.edit_text, row.edit_text, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::DiffLine {
@@ -576,6 +658,16 @@ impl ToSlint for present::DiffLine {
             kind: self.kind.to_slint(images),
             text: self.text.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.text != self.text {
+            row.text = self.text.sync(&old.text, row.text, images);
+        }
+        row
     }
 }
 
@@ -613,12 +705,112 @@ impl ToSlint for present::Entry {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.blocks =
-            resync(&shown.blocks, &old.blocks, &self.blocks, images).unwrap_or(shown.blocks);
-        row.diff = resync(&shown.diff, &old.diff, &self.diff, images).unwrap_or(shown.diff);
-        row.images =
-            resync(&shown.images, &old.images, &self.images, images).unwrap_or(shown.images);
+        let mut row = shown;
+        if old.index != self.index {
+            row.index = self.index.sync(&old.index, row.index, images);
+        }
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.body != self.body {
+            row.body = self.body.sync(&old.body, row.body, images);
+        }
+        if old.sender != self.sender {
+            row.sender = self.sender.sync(&old.sender, row.sender, images);
+        }
+        if old.cjk != self.cjk {
+            row.cjk = self.cjk.sync(&old.cjk, row.cjk, images);
+        }
+        if old.blocks != self.blocks {
+            row.blocks = self.blocks.sync(&old.blocks, row.blocks, images);
+        }
+        if old.tool_title != self.tool_title {
+            row.tool_title = self
+                .tool_title
+                .sync(&old.tool_title, row.tool_title, images);
+        }
+        if old.tool_summary != self.tool_summary {
+            row.tool_summary = self
+                .tool_summary
+                .sync(&old.tool_summary, row.tool_summary, images);
+        }
+        if old.tool_summary_prose != self.tool_summary_prose {
+            row.tool_summary_prose = self.tool_summary_prose.sync(
+                &old.tool_summary_prose,
+                row.tool_summary_prose,
+                images,
+            );
+        }
+        if old.tool_state != self.tool_state {
+            row.tool_state = self
+                .tool_state
+                .sync(&old.tool_state, row.tool_state, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.has_detail != self.has_detail {
+            row.has_detail = self
+                .has_detail
+                .sync(&old.has_detail, row.has_detail, images);
+        }
+        if old.output != self.output {
+            row.output = self.output.sync(&old.output, row.output, images);
+        }
+        if old.has_output != self.has_output {
+            row.has_output = self
+                .has_output
+                .sync(&old.has_output, row.has_output, images);
+        }
+        if old.output_note != self.output_note {
+            row.output_note = self
+                .output_note
+                .sync(&old.output_note, row.output_note, images);
+        }
+        if old.diff != self.diff {
+            row.diff = self.diff.sync(&old.diff, row.diff, images);
+        }
+        if old.images != self.images {
+            row.images = self.images.sync(&old.images, row.images, images);
+        }
+        if old.expanded != self.expanded {
+            row.expanded = self.expanded.sync(&old.expanded, row.expanded, images);
+        }
+        if old.nested != self.nested {
+            row.nested = self.nested.sync(&old.nested, row.nested, images);
+        }
+        if old.group != self.group {
+            row.group = self.group.sync(&old.group, row.group, images);
+        }
+        if old.group_summary != self.group_summary {
+            row.group_summary =
+                self.group_summary
+                    .sync(&old.group_summary, row.group_summary, images);
+        }
+        if old.group_state != self.group_state {
+            row.group_state = self
+                .group_state
+                .sync(&old.group_state, row.group_state, images);
+        }
+        if old.group_open != self.group_open {
+            row.group_open = self
+                .group_open
+                .sync(&old.group_open, row.group_open, images);
+        }
+        if old.hidden != self.hidden {
+            row.hidden = self.hidden.sync(&old.hidden, row.hidden, images);
+        }
+        if old.changed != self.changed {
+            row.changed = self.changed.sync(&old.changed, row.changed, images);
+        }
+        if old.delivery != self.delivery {
+            row.delivery = self.delivery.sync(&old.delivery, row.delivery, images);
+        }
+        if old.can_preview != self.can_preview {
+            row.can_preview = self
+                .can_preview
+                .sync(&old.can_preview, row.can_preview, images);
+        }
         row
     }
 }
@@ -632,6 +824,19 @@ impl ToSlint for present::ProgramChoice {
             detail: self.detail.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.program != self.program {
+            row.program = self.program.sync(&old.program, row.program, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::DoctorRow {
@@ -643,6 +848,19 @@ impl ToSlint for present::DoctorRow {
             found: self.found.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.label != self.label {
+            row.label = self.label.sync(&old.label, row.label, images);
+        }
+        if old.value != self.value {
+            row.value = self.value.sync(&old.value, row.value, images);
+        }
+        if old.found != self.found {
+            row.found = self.found.sync(&old.found, row.found, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::DeviceRow {
@@ -652,6 +870,16 @@ impl ToSlint for present::DeviceRow {
             name: self.name.to_slint(images),
             detail: self.detail.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.name != self.name {
+            row.name = self.name.sync(&old.name, row.name, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        row
     }
 }
 
@@ -674,6 +902,51 @@ impl ToSlint for present::SessionRow {
             expanded: self.expanded.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.id != self.id {
+            row.id = self.id.sync(&old.id, row.id, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.age != self.age {
+            row.age = self.age.sync(&old.age, row.age, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.selected != self.selected {
+            row.selected = self.selected.sync(&old.selected, row.selected, images);
+        }
+        if old.worktree != self.worktree {
+            row.worktree = self.worktree.sync(&old.worktree, row.worktree, images);
+        }
+        if old.agents != self.agents {
+            row.agents = self.agents.sync(&old.agents, row.agents, images);
+        }
+        if old.program != self.program {
+            row.program = self.program.sync(&old.program, row.program, images);
+        }
+        if old.can_end != self.can_end {
+            row.can_end = self.can_end.sync(&old.can_end, row.can_end, images);
+        }
+        if old.can_delete != self.can_delete {
+            row.can_delete = self
+                .can_delete
+                .sync(&old.can_delete, row.can_delete, images);
+        }
+        if old.expanded != self.expanded {
+            row.expanded = self.expanded.sync(&old.expanded, row.expanded, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::ChangedFile {
@@ -692,6 +965,40 @@ impl ToSlint for present::ChangedFile {
             index: self.index.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.path != self.path {
+            row.path = self.path.sync(&old.path, row.path, images);
+        }
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.who != self.who {
+            row.who = self.who.sync(&old.who, row.who, images);
+        }
+        if old.added != self.added {
+            row.added = self.added.sync(&old.added, row.added, images);
+        }
+        if old.removed != self.removed {
+            row.removed = self.removed.sync(&old.removed, row.removed, images);
+        }
+        if old.review != self.review {
+            row.review = self.review.sync(&old.review, row.review, images);
+        }
+        if old.comments != self.comments {
+            row.comments = self.comments.sync(&old.comments, row.comments, images);
+        }
+        if old.selected != self.selected {
+            row.selected = self.selected.sync(&old.selected, row.selected, images);
+        }
+        if old.header != self.header {
+            row.header = self.header.sync(&old.header, row.header, images);
+        }
+        if old.index != self.index {
+            row.index = self.index.sync(&old.index, row.index, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::DiffRow {
@@ -709,6 +1016,39 @@ impl ToSlint for present::DiffRow {
             next_hunk: self.next_hunk.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.old != self.old {
+            row.old = self.old.sync(&old.old, row.old, images);
+        }
+        if old.new != self.new {
+            row.new = self.new.sync(&old.new, row.new, images);
+        }
+        if old.text != self.text {
+            row.text = self.text.sync(&old.text, row.text, images);
+        }
+        if old.styled != self.styled {
+            row.styled = self.styled.sync(&old.styled, row.styled, images);
+        }
+        if old.comment != self.comment {
+            row.comment = self.comment.sync(&old.comment, row.comment, images);
+        }
+        if old.editing != self.editing {
+            row.editing = self.editing.sync(&old.editing, row.editing, images);
+        }
+        if old.previous_hunk != self.previous_hunk {
+            row.previous_hunk =
+                self.previous_hunk
+                    .sync(&old.previous_hunk, row.previous_hunk, images);
+        }
+        if old.next_hunk != self.next_hunk {
+            row.next_hunk = self.next_hunk.sync(&old.next_hunk, row.next_hunk, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::PeekStep {
@@ -719,6 +1059,19 @@ impl ToSlint for present::PeekStep {
             title: self.title.to_slint(images),
             text: self.text.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.text != self.text {
+            row.text = self.text.sync(&old.text, row.text, images);
+        }
+        row
     }
 }
 
@@ -733,9 +1086,19 @@ impl ToSlint for present::SideExchange {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.answer =
-            resync(&shown.answer, &old.answer, &self.answer, images).unwrap_or(shown.answer);
+        let mut row = shown;
+        if old.question != self.question {
+            row.question = self.question.sync(&old.question, row.question, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.answer != self.answer {
+            row.answer = self.answer.sync(&old.answer, row.answer, images);
+        }
+        if old.error != self.error {
+            row.error = self.error.sync(&old.error, row.error, images);
+        }
         row
     }
 }
@@ -750,6 +1113,22 @@ impl ToSlint for present::PlanSection {
             editing: self.editing.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.block != self.block {
+            row.block = self.block.sync(&old.block, row.block, images);
+        }
+        if old.excerpt != self.excerpt {
+            row.excerpt = self.excerpt.sync(&old.excerpt, row.excerpt, images);
+        }
+        if old.comment != self.comment {
+            row.comment = self.comment.sync(&old.comment, row.comment, images);
+        }
+        if old.editing != self.editing {
+            row.editing = self.editing.sync(&old.editing, row.editing, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::ProjectItem {
@@ -761,6 +1140,22 @@ impl ToSlint for present::ProjectItem {
             name: self.name.to_slint(images),
             age: self.age.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.path != self.path {
+            row.path = self.path.sync(&old.path, row.path, images);
+        }
+        if old.shown != self.shown {
+            row.shown = self.shown.sync(&old.shown, row.shown, images);
+        }
+        if old.name != self.name {
+            row.name = self.name.sync(&old.name, row.name, images);
+        }
+        if old.age != self.age {
+            row.age = self.age.sync(&old.age, row.age, images);
+        }
+        row
     }
 }
 
@@ -774,6 +1169,22 @@ impl ToSlint for present::StatRow {
             fraction: self.fraction.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.label != self.label {
+            row.label = self.label.sync(&old.label, row.label, images);
+        }
+        if old.value != self.value {
+            row.value = self.value.sync(&old.value, row.value, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.fraction != self.fraction {
+            row.fraction = self.fraction.sync(&old.fraction, row.fraction, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::StatSection {
@@ -786,8 +1197,16 @@ impl ToSlint for present::StatSection {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.rows = resync(&shown.rows, &old.rows, &self.rows, images).unwrap_or(shown.rows);
+        let mut row = shown;
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.note != self.note {
+            row.note = self.note.sync(&old.note, row.note, images);
+        }
+        if old.rows != self.rows {
+            row.rows = self.rows.sync(&old.rows, row.rows, images);
+        }
         row
     }
 }
@@ -800,6 +1219,18 @@ impl ToSlint for present::MenuItem {
             description: self.description.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.description != self.description {
+            row.description = self
+                .description
+                .sync(&old.description, row.description, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::CommandItem {
@@ -810,6 +1241,21 @@ impl ToSlint for present::CommandItem {
             hint: self.hint.to_slint(images),
             description: self.description.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.name != self.name {
+            row.name = self.name.sync(&old.name, row.name, images);
+        }
+        if old.hint != self.hint {
+            row.hint = self.hint.sync(&old.hint, row.hint, images);
+        }
+        if old.description != self.description {
+            row.description = self
+                .description
+                .sync(&old.description, row.description, images);
+        }
+        row
     }
 }
 
@@ -822,6 +1268,24 @@ impl ToSlint for present::QuestionOption {
             preview: self.preview.to_slint(images),
             selected: self.selected.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.label != self.label {
+            row.label = self.label.sync(&old.label, row.label, images);
+        }
+        if old.description != self.description {
+            row.description = self
+                .description
+                .sync(&old.description, row.description, images);
+        }
+        if old.preview != self.preview {
+            row.preview = self.preview.sync(&old.preview, row.preview, images);
+        }
+        if old.selected != self.selected {
+            row.selected = self.selected.sync(&old.selected, row.selected, images);
+        }
+        row
     }
 }
 
@@ -838,9 +1302,25 @@ impl ToSlint for present::Question {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.options =
-            resync(&shown.options, &old.options, &self.options, images).unwrap_or(shown.options);
+        let mut row = shown;
+        if old.question != self.question {
+            row.question = self.question.sync(&old.question, row.question, images);
+        }
+        if old.header != self.header {
+            row.header = self.header.sync(&old.header, row.header, images);
+        }
+        if old.answered != self.answered {
+            row.answered = self.answered.sync(&old.answered, row.answered, images);
+        }
+        if old.multi != self.multi {
+            row.multi = self.multi.sync(&old.multi, row.multi, images);
+        }
+        if old.previews != self.previews {
+            row.previews = self.previews.sync(&old.previews, row.previews, images);
+        }
+        if old.options != self.options {
+            row.options = self.options.sync(&old.options, row.options, images);
+        }
         row
     }
 }
@@ -863,6 +1343,50 @@ impl ToSlint for present::TaskItem {
             hosted_id: self.hosted_id.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.id != self.id {
+            row.id = self.id.sync(&old.id, row.id, images);
+        }
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.used != self.used {
+            row.used = self.used.sync(&old.used, row.used, images);
+        }
+        if old.now != self.now {
+            row.now = self.now.sync(&old.now, row.now, images);
+        }
+        if old.peekable != self.peekable {
+            row.peekable = self.peekable.sync(&old.peekable, row.peekable, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.can_open != self.can_open {
+            row.can_open = self.can_open.sync(&old.can_open, row.can_open, images);
+        }
+        if old.project_folder != self.project_folder {
+            row.project_folder =
+                self.project_folder
+                    .sync(&old.project_folder, row.project_folder, images);
+        }
+        if old.session_id != self.session_id {
+            row.session_id = self
+                .session_id
+                .sync(&old.session_id, row.session_id, images);
+        }
+        if old.hosted_id != self.hosted_id {
+            row.hosted_id = self.hosted_id.sync(&old.hosted_id, row.hosted_id, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::ImageChip {
@@ -873,6 +1397,16 @@ impl ToSlint for present::ImageChip {
             caption: self.caption.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.thumbnail != self.thumbnail {
+            row.thumbnail = self.thumbnail.sync(&old.thumbnail, row.thumbnail, images);
+        }
+        if old.caption != self.caption {
+            row.caption = self.caption.sync(&old.caption, row.caption, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::LineBreak {
@@ -882,6 +1416,16 @@ impl ToSlint for present::LineBreak {
             text: self.text.to_slint(images),
             caret: self.caret.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.text != self.text {
+            row.text = self.text.sync(&old.text, row.text, images);
+        }
+        if old.caret != self.caret {
+            row.caret = self.caret.sync(&old.caret, row.caret, images);
+        }
+        row
     }
 }
 
@@ -911,8 +1455,84 @@ impl ToSlint for present::WaitingItem {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.diff = resync(&shown.diff, &old.diff, &self.diff, images).unwrap_or(shown.diff);
+        let mut row = shown;
+        if old.project_name != self.project_name {
+            row.project_name = self
+                .project_name
+                .sync(&old.project_name, row.project_name, images);
+        }
+        if old.project_folder != self.project_folder {
+            row.project_folder =
+                self.project_folder
+                    .sync(&old.project_folder, row.project_folder, images);
+        }
+        if old.session_id != self.session_id {
+            row.session_id = self
+                .session_id
+                .sync(&old.session_id, row.session_id, images);
+        }
+        if old.hosted_id != self.hosted_id {
+            row.hosted_id = self.hosted_id.sync(&old.hosted_id, row.hosted_id, images);
+        }
+        if old.session_title != self.session_title {
+            row.session_title =
+                self.session_title
+                    .sync(&old.session_title, row.session_title, images);
+        }
+        if old.question != self.question {
+            row.question = self.question.sync(&old.question, row.question, images);
+        }
+        if old.waited != self.waited {
+            row.waited = self.waited.sync(&old.waited, row.waited, images);
+        }
+        if old.attached != self.attached {
+            row.attached = self.attached.sync(&old.attached, row.attached, images);
+        }
+        if old.can_approve != self.can_approve {
+            row.can_approve = self
+                .can_approve
+                .sync(&old.can_approve, row.can_approve, images);
+        }
+        if old.request_id != self.request_id {
+            row.request_id = self
+                .request_id
+                .sync(&old.request_id, row.request_id, images);
+        }
+        if old.digest != self.digest {
+            row.digest = self.digest.sync(&old.digest, row.digest, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.summary != self.summary {
+            row.summary = self.summary.sync(&old.summary, row.summary, images);
+        }
+        if old.summary_prose != self.summary_prose {
+            row.summary_prose =
+                self.summary_prose
+                    .sync(&old.summary_prose, row.summary_prose, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.diff != self.diff {
+            row.diff = self.diff.sync(&old.diff, row.diff, images);
+        }
+        if old.allow_label != self.allow_label {
+            row.allow_label = self
+                .allow_label
+                .sync(&old.allow_label, row.allow_label, images);
+        }
+        if old.always_label != self.always_label {
+            row.always_label = self
+                .always_label
+                .sync(&old.always_label, row.always_label, images);
+        }
+        if old.deny_label != self.deny_label {
+            row.deny_label = self
+                .deny_label
+                .sync(&old.deny_label, row.deny_label, images);
+        }
         row
     }
 }
@@ -932,6 +1552,43 @@ impl ToSlint for present::OpenItem {
             program: self.program.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.project_name != self.project_name {
+            row.project_name = self
+                .project_name
+                .sync(&old.project_name, row.project_name, images);
+        }
+        if old.project_folder != self.project_folder {
+            row.project_folder =
+                self.project_folder
+                    .sync(&old.project_folder, row.project_folder, images);
+        }
+        if old.session_id != self.session_id {
+            row.session_id = self
+                .session_id
+                .sync(&old.session_id, row.session_id, images);
+        }
+        if old.hosted_id != self.hosted_id {
+            row.hosted_id = self.hosted_id.sync(&old.hosted_id, row.hosted_id, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.running != self.running {
+            row.running = self.running.sync(&old.running, row.running, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.program != self.program {
+            row.program = self.program.sync(&old.program, row.program, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::CardSessionItem {
@@ -944,6 +1601,25 @@ impl ToSlint for present::CardSessionItem {
             state: self.state.to_slint(images),
             age: self.age.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.id != self.id {
+            row.id = self.id.sync(&old.id, row.id, images);
+        }
+        if old.hosted_id != self.hosted_id {
+            row.hosted_id = self.hosted_id.sync(&old.hosted_id, row.hosted_id, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.age != self.age {
+            row.age = self.age.sync(&old.age, row.age, images);
+        }
+        row
     }
 }
 
@@ -965,9 +1641,42 @@ impl ToSlint for present::ProjectCard {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.sessions = resync(&shown.sessions, &old.sessions, &self.sessions, images)
-            .unwrap_or(shown.sessions);
+        let mut row = shown;
+        if old.path != self.path {
+            row.path = self.path.sync(&old.path, row.path, images);
+        }
+        if old.shown != self.shown {
+            row.shown = self.shown.sync(&old.shown, row.shown, images);
+        }
+        if old.name != self.name {
+            row.name = self.name.sync(&old.name, row.name, images);
+        }
+        if old.age != self.age {
+            row.age = self.age.sync(&old.age, row.age, images);
+        }
+        if old.needs_you != self.needs_you {
+            row.needs_you = self.needs_you.sync(&old.needs_you, row.needs_you, images);
+        }
+        if old.running != self.running {
+            row.running = self.running.sync(&old.running, row.running, images);
+        }
+        if old.last_said != self.last_said {
+            row.last_said = self.last_said.sync(&old.last_said, row.last_said, images);
+        }
+        if old.has_sessions != self.has_sessions {
+            row.has_sessions = self
+                .has_sessions
+                .sync(&old.has_sessions, row.has_sessions, images);
+        }
+        if old.sessions != self.sessions {
+            row.sessions = self.sessions.sync(&old.sessions, row.sessions, images);
+        }
+        if old.pinned != self.pinned {
+            row.pinned = self.pinned.sync(&old.pinned, row.pinned, images);
+        }
+        if old.hidden != self.hidden {
+            row.hidden = self.hidden.sync(&old.hidden, row.hidden, images);
+        }
         row
     }
 }
@@ -985,9 +1694,25 @@ impl ToSlint for present::UsageTab {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.sections = resync(&shown.sections, &old.sections, &self.sections, images)
-            .unwrap_or(shown.sections);
+        let mut row = shown;
+        if old.id != self.id {
+            row.id = self.id.sync(&old.id, row.id, images);
+        }
+        if old.label != self.label {
+            row.label = self.label.sync(&old.label, row.label, images);
+        }
+        if old.available != self.available {
+            row.available = self.available.sync(&old.available, row.available, images);
+        }
+        if old.loading != self.loading {
+            row.loading = self.loading.sync(&old.loading, row.loading, images);
+        }
+        if old.note != self.note {
+            row.note = self.note.sync(&old.note, row.note, images);
+        }
+        if old.sections != self.sections {
+            row.sections = self.sections.sync(&old.sections, row.sections, images);
+        }
         row
     }
 }
@@ -1008,10 +1733,38 @@ impl ToSlint for present::ProgramDefaultRow {
         }
     }
     fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
-        let mut row = self.to_slint(images);
-        row.models =
-            resync(&shown.models, &old.models, &self.models, images).unwrap_or(shown.models);
-        row.modes = resync(&shown.modes, &old.modes, &self.modes, images).unwrap_or(shown.modes);
+        let mut row = shown;
+        if old.program != self.program {
+            row.program = self.program.sync(&old.program, row.program, images);
+        }
+        if old.label != self.label {
+            row.label = self.label.sync(&old.label, row.label, images);
+        }
+        if old.writable != self.writable {
+            row.writable = self.writable.sync(&old.writable, row.writable, images);
+        }
+        if old.loading != self.loading {
+            row.loading = self.loading.sync(&old.loading, row.loading, images);
+        }
+        if old.models != self.models {
+            row.models = self.models.sync(&old.models, row.models, images);
+        }
+        if old.model_index != self.model_index {
+            row.model_index = self
+                .model_index
+                .sync(&old.model_index, row.model_index, images);
+        }
+        if old.modes != self.modes {
+            row.modes = self.modes.sync(&old.modes, row.modes, images);
+        }
+        if old.mode_index != self.mode_index {
+            row.mode_index = self
+                .mode_index
+                .sync(&old.mode_index, row.mode_index, images);
+        }
+        if old.note != self.note {
+            row.note = self.note.sync(&old.note, row.note, images);
+        }
         row
     }
 }
@@ -1030,6 +1783,38 @@ impl ToSlint for present::SwitcherItem {
             selected: self.selected.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.project_name != self.project_name {
+            row.project_name = self
+                .project_name
+                .sync(&old.project_name, row.project_name, images);
+        }
+        if old.project_folder != self.project_folder {
+            row.project_folder =
+                self.project_folder
+                    .sync(&old.project_folder, row.project_folder, images);
+        }
+        if old.id != self.id {
+            row.id = self.id.sync(&old.id, row.id, images);
+        }
+        if old.hosted_id != self.hosted_id {
+            row.hosted_id = self.hosted_id.sync(&old.hosted_id, row.hosted_id, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.state != self.state {
+            row.state = self.state.sync(&old.state, row.state, images);
+        }
+        if old.selected != self.selected {
+            row.selected = self.selected.sync(&old.selected, row.selected, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::PreviewSection {
@@ -1044,6 +1829,31 @@ impl ToSlint for present::PreviewSection {
             selected: self.selected.to_slint(images),
             focused: self.focused.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.block != self.block {
+            row.block = self.block.sync(&old.block, row.block, images);
+        }
+        if old.excerpt != self.excerpt {
+            row.excerpt = self.excerpt.sync(&old.excerpt, row.excerpt, images);
+        }
+        if old.source != self.source {
+            row.source = self.source.sync(&old.source, row.source, images);
+        }
+        if old.badge != self.badge {
+            row.badge = self.badge.sync(&old.badge, row.badge, images);
+        }
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.selected != self.selected {
+            row.selected = self.selected.sync(&old.selected, row.selected, images);
+        }
+        if old.focused != self.focused {
+            row.focused = self.focused.sync(&old.focused, row.focused, images);
+        }
+        row
     }
 }
 
@@ -1060,6 +1870,35 @@ impl ToSlint for present::PreviewAnnotation {
             editing: self.editing.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.number != self.number {
+            row.number = self.number.sync(&old.number, row.number, images);
+        }
+        if old.start_section != self.start_section {
+            row.start_section =
+                self.start_section
+                    .sync(&old.start_section, row.start_section, images);
+        }
+        if old.end_section != self.end_section {
+            row.end_section = self
+                .end_section
+                .sync(&old.end_section, row.end_section, images);
+        }
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.excerpt != self.excerpt {
+            row.excerpt = self.excerpt.sync(&old.excerpt, row.excerpt, images);
+        }
+        if old.text != self.text {
+            row.text = self.text.sync(&old.text, row.text, images);
+        }
+        if old.editing != self.editing {
+            row.editing = self.editing.sync(&old.editing, row.editing, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::PreviewOutlineItem {
@@ -1072,6 +1911,26 @@ impl ToSlint for present::PreviewOutlineItem {
             has_annotations: self.has_annotations.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.section_index != self.section_index {
+            row.section_index =
+                self.section_index
+                    .sync(&old.section_index, row.section_index, images);
+        }
+        if old.level != self.level {
+            row.level = self.level.sync(&old.level, row.level, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.has_annotations != self.has_annotations {
+            row.has_annotations =
+                self.has_annotations
+                    .sync(&old.has_annotations, row.has_annotations, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::PreviewLockViolation {
@@ -1081,6 +1940,16 @@ impl ToSlint for present::PreviewLockViolation {
             excerpt: self.excerpt.to_slint(images),
             source: self.source.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.excerpt != self.excerpt {
+            row.excerpt = self.excerpt.sync(&old.excerpt, row.excerpt, images);
+        }
+        if old.source != self.source {
+            row.source = self.source.sync(&old.source, row.source, images);
+        }
+        row
     }
 }
 
@@ -1094,6 +1963,22 @@ impl ToSlint for present::MachineRow {
             current: self.current.to_slint(images),
         }
     }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.name != self.name {
+            row.name = self.name.sync(&old.name, row.name, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.is_local != self.is_local {
+            row.is_local = self.is_local.sync(&old.is_local, row.is_local, images);
+        }
+        if old.current != self.current {
+            row.current = self.current.sync(&old.current, row.current, images);
+        }
+        row
+    }
 }
 
 impl ToSlint for present::FoundBluetoothRow {
@@ -1103,6 +1988,16 @@ impl ToSlint for present::FoundBluetoothRow {
             name: self.name.to_slint(images),
             address: self.address.to_slint(images),
         }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.name != self.name {
+            row.name = self.name.sync(&old.name, row.name, images);
+        }
+        if old.address != self.address {
+            row.address = self.address.sync(&old.address, row.address, images);
+        }
+        row
     }
 }
 
@@ -1114,267 +2009,763 @@ impl ToSlint for present::InviteAddressRow {
             address: self.address.to_slint(images),
         }
     }
-}
-
-/// Brings the `Session` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_session(
-    window: &AppWindow,
-    old: Option<&present::Session>,
-    new: &present::Session,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Session>();
-    if old.is_none_or(|old| old.agent != new.agent) {
-        global.set_agent(new.agent.to_slint(images));
-    }
-    if old.is_none_or(|old| old.agent_name != new.agent_name) {
-        global.set_agent_name(new.agent_name.to_slint(images));
-    }
-    if old.is_none_or(|old| old.program != new.program) {
-        global.set_program(new.program.to_slint(images));
-    }
-    if old.is_none_or(|old| old.shell_commands != new.shell_commands) {
-        global.set_shell_commands(new.shell_commands.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_shell != new.can_shell) {
-        global.set_can_shell(new.can_shell.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_btw != new.can_btw) {
-        global.set_can_btw(new.can_btw.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_fork != new.can_fork) {
-        global.set_can_fork(new.can_fork.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_pop_out != new.can_pop_out) {
-        global.set_can_pop_out(new.can_pop_out.to_slint(images));
-    }
-    if old.is_none_or(|old| old.cwd != new.cwd) {
-        global.set_cwd(new.cwd.to_slint(images));
-    }
-    if old.is_none_or(|old| old.project != new.project) {
-        global.set_project(new.project.to_slint(images));
-    }
-    if old.is_none_or(|old| old.title != new.title) {
-        global.set_title(new.title.to_slint(images));
-    }
-    if old.is_none_or(|old| old.busy != new.busy) {
-        global.set_busy(new.busy.to_slint(images));
-    }
-    if old.is_none_or(|old| old.turn != new.turn) {
-        global.set_turn(new.turn.to_slint(images));
-    }
-    if old.is_none_or(|old| old.status != new.status) {
-        global.set_status(new.status.to_slint(images));
-    }
-    if old.is_none_or(|old| old.activity != new.activity) {
-        global.set_activity(new.activity.to_slint(images));
-    }
-    match old {
-        Some(old) if old.tasks != new.tasks => {
-            if let Some(model) = resync(&global.get_tasks(), &old.tasks, &new.tasks, images) {
-                global.set_tasks(model);
-            }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
         }
-        Some(_) => {}
-        None => global.set_tasks(new.tasks.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.tasks_summary != new.tasks_summary) {
-        global.set_tasks_summary(new.tasks_summary.to_slint(images));
-    }
-    if old.is_none_or(|old| old.tasks_waiting != new.tasks_waiting) {
-        global.set_tasks_waiting(new.tasks_waiting.to_slint(images));
-    }
-    if old.is_none_or(|old| old.tasks_left_running != new.tasks_left_running) {
-        global.set_tasks_left_running(new.tasks_left_running.to_slint(images));
-    }
-    if old.is_none_or(|old| old.context != new.context) {
-        global.set_context(new.context.to_slint(images));
-    }
-    if old.is_none_or(|old| old.context_fraction != new.context_fraction) {
-        global.set_context_fraction(new.context_fraction.to_slint(images));
-    }
-    if old.is_none_or(|old| old.limit_five_hour != new.limit_five_hour) {
-        global.set_limit_five_hour(new.limit_five_hour.to_slint(images));
-    }
-    if old.is_none_or(|old| old.limit_five_hour_resets != new.limit_five_hour_resets) {
-        global.set_limit_five_hour_resets(new.limit_five_hour_resets.to_slint(images));
-    }
-    if old.is_none_or(|old| old.limit_seven_day != new.limit_seven_day) {
-        global.set_limit_seven_day(new.limit_seven_day.to_slint(images));
-    }
-    if old.is_none_or(|old| old.limits_note != new.limits_note) {
-        global.set_limits_note(new.limits_note.to_slint(images));
-    }
-    if old.is_none_or(|old| old.email != new.email) {
-        global.set_email(new.email.to_slint(images));
-    }
-    if old.is_none_or(|old| old.organization != new.organization) {
-        global.set_organization(new.organization.to_slint(images));
-    }
-    if old.is_none_or(|old| old.provider != new.provider) {
-        global.set_provider(new.provider.to_slint(images));
-    }
-    if old.is_none_or(|old| old.version != new.version) {
-        global.set_version(new.version.to_slint(images));
-    }
-    if old.is_none_or(|old| old.cost != new.cost) {
-        global.set_cost(new.cost.to_slint(images));
-    }
-    match old {
-        Some(old) if old.models != new.models => {
-            if let Some(model) = resync(&global.get_models(), &old.models, &new.models, images) {
-                global.set_models(model);
-            }
+        if old.address != self.address {
+            row.address = self.address.sync(&old.address, row.address, images);
         }
-        Some(_) => {}
-        None => global.set_models(new.models.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.modes != new.modes => {
-            if let Some(model) = resync(&global.get_modes(), &old.modes, &new.modes, images) {
-                global.set_modes(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_modes(new.modes.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.mode != new.mode) {
-        global.set_mode(new.mode.to_slint(images));
-    }
-    match old {
-        Some(old) if old.efforts != new.efforts => {
-            if let Some(model) = resync(&global.get_efforts(), &old.efforts, &new.efforts, images) {
-                global.set_efforts(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_efforts(new.efforts.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.sign_in != new.sign_in) {
-        global.set_sign_in(new.sign_in.to_slint(images));
-    }
-    if old.is_none_or(|old| old.shows_sign_in != new.shows_sign_in) {
-        global.set_shows_sign_in(new.shows_sign_in.to_slint(images));
-    }
-    if old.is_none_or(|old| old.sign_in_help != new.sign_in_help) {
-        global.set_sign_in_help(new.sign_in_help.to_slint(images));
-    }
-    if old.is_none_or(|old| old.sign_in_command != new.sign_in_command) {
-        global.set_sign_in_command(new.sign_in_command.to_slint(images));
-    }
-    if old.is_none_or(|old| old.needs_trust != new.needs_trust) {
-        global.set_needs_trust(new.needs_trust.to_slint(images));
-    }
-    match old {
-        Some(old) if old.trust_runs != new.trust_runs => {
-            if let Some(model) = resync(
-                &global.get_trust_runs(),
-                &old.trust_runs,
-                &new.trust_runs,
-                images,
-            ) {
-                global.set_trust_runs(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_trust_runs(new.trust_runs.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.asks_claude_trust != new.asks_claude_trust) {
-        global.set_asks_claude_trust(new.asks_claude_trust.to_slint(images));
-    }
-    if old.is_none_or(|old| old.watching != new.watching) {
-        global.set_watching(new.watching.to_slint(images));
-    }
-    if old.is_none_or(|old| old.watch_text != new.watch_text) {
-        global.set_watch_text(new.watch_text.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_go_to_window != new.can_go_to_window) {
-        global.set_can_go_to_window(new.can_go_to_window.to_slint(images));
-    }
-    if old.is_none_or(|old| old.worktree_name != new.worktree_name) {
-        global.set_worktree_name(new.worktree_name.to_slint(images));
-    }
-    if old.is_none_or(|old| old.worktree_branch != new.worktree_branch) {
-        global.set_worktree_branch(new.worktree_branch.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_rename != new.can_rename) {
-        global.set_can_rename(new.can_rename.to_slint(images));
+        row
     }
 }
 
-/// Brings the `Composer` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_composer(
-    window: &AppWindow,
-    old: Option<&present::Composer>,
-    new: &present::Composer,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Composer>();
-    match old {
-        Some(old) if old.commands != new.commands => {
-            if let Some(model) =
-                resync(&global.get_commands(), &old.commands, &new.commands, images)
-            {
-                global.set_commands(model);
-            }
+impl ToSlint for present::Session {
+    type Slint = slint_ui::Session;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Session {
+            agent: self.agent.to_slint(images),
+            agent_name: self.agent_name.to_slint(images),
+            program: self.program.to_slint(images),
+            shell_commands: self.shell_commands.to_slint(images),
+            can_shell: self.can_shell.to_slint(images),
+            can_btw: self.can_btw.to_slint(images),
+            can_fork: self.can_fork.to_slint(images),
+            can_pop_out: self.can_pop_out.to_slint(images),
+            cwd: self.cwd.to_slint(images),
+            project: self.project.to_slint(images),
+            title: self.title.to_slint(images),
+            busy: self.busy.to_slint(images),
+            turn: self.turn.to_slint(images),
+            status: self.status.to_slint(images),
+            activity: self.activity.to_slint(images),
+            tasks: self.tasks.to_slint(images),
+            tasks_summary: self.tasks_summary.to_slint(images),
+            tasks_waiting: self.tasks_waiting.to_slint(images),
+            tasks_left_running: self.tasks_left_running.to_slint(images),
+            context: self.context.to_slint(images),
+            context_fraction: self.context_fraction.to_slint(images),
+            limit_five_hour: self.limit_five_hour.to_slint(images),
+            limit_five_hour_resets: self.limit_five_hour_resets.to_slint(images),
+            limit_seven_day: self.limit_seven_day.to_slint(images),
+            limits_note: self.limits_note.to_slint(images),
+            email: self.email.to_slint(images),
+            organization: self.organization.to_slint(images),
+            provider: self.provider.to_slint(images),
+            version: self.version.to_slint(images),
+            cost: self.cost.to_slint(images),
+            models: self.models.to_slint(images),
+            modes: self.modes.to_slint(images),
+            mode: self.mode.to_slint(images),
+            efforts: self.efforts.to_slint(images),
+            sign_in: self.sign_in.to_slint(images),
+            shows_sign_in: self.shows_sign_in.to_slint(images),
+            sign_in_help: self.sign_in_help.to_slint(images),
+            sign_in_command: self.sign_in_command.to_slint(images),
+            needs_trust: self.needs_trust.to_slint(images),
+            trust_runs: self.trust_runs.to_slint(images),
+            asks_claude_trust: self.asks_claude_trust.to_slint(images),
+            watching: self.watching.to_slint(images),
+            watch_text: self.watch_text.to_slint(images),
+            can_go_to_window: self.can_go_to_window.to_slint(images),
+            worktree_name: self.worktree_name.to_slint(images),
+            worktree_branch: self.worktree_branch.to_slint(images),
+            can_rename: self.can_rename.to_slint(images),
         }
-        Some(_) => {}
-        None => global.set_commands(new.commands.to_slint(images)),
     }
-    if old.is_none_or(|old| old.argument_hint != new.argument_hint) {
-        global.set_argument_hint(new.argument_hint.to_slint(images));
-    }
-    match old {
-        Some(old) if old.images != new.images => {
-            if let Some(model) = resync(&global.get_images(), &old.images, &new.images, images) {
-                global.set_images(model);
-            }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.agent != self.agent {
+            row.agent = self.agent.sync(&old.agent, row.agent, images);
         }
-        Some(_) => {}
-        None => global.set_images(new.images.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.notes != new.notes) {
-        global.set_notes(new.notes.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_recall_older != new.can_recall_older) {
-        global.set_can_recall_older(new.can_recall_older.to_slint(images));
-    }
-    if old.is_none_or(|old| old.recalling != new.recalling) {
-        global.set_recalling(new.recalling.to_slint(images));
-    }
-    if old.is_none_or(|old| old.shell != new.shell) {
-        global.set_shell(new.shell.to_slint(images));
-    }
-    if old.is_none_or(|old| old.dictation != new.dictation) {
-        global.set_dictation(new.dictation.to_slint(images));
-    }
-    match old {
-        Some(old) if old.dictation_levels != new.dictation_levels => {
-            if let Some(model) = resync(
-                &global.get_dictation_levels(),
-                &old.dictation_levels,
-                &new.dictation_levels,
+        if old.agent_name != self.agent_name {
+            row.agent_name = self
+                .agent_name
+                .sync(&old.agent_name, row.agent_name, images);
+        }
+        if old.program != self.program {
+            row.program = self.program.sync(&old.program, row.program, images);
+        }
+        if old.shell_commands != self.shell_commands {
+            row.shell_commands =
+                self.shell_commands
+                    .sync(&old.shell_commands, row.shell_commands, images);
+        }
+        if old.can_shell != self.can_shell {
+            row.can_shell = self.can_shell.sync(&old.can_shell, row.can_shell, images);
+        }
+        if old.can_btw != self.can_btw {
+            row.can_btw = self.can_btw.sync(&old.can_btw, row.can_btw, images);
+        }
+        if old.can_fork != self.can_fork {
+            row.can_fork = self.can_fork.sync(&old.can_fork, row.can_fork, images);
+        }
+        if old.can_pop_out != self.can_pop_out {
+            row.can_pop_out = self
+                .can_pop_out
+                .sync(&old.can_pop_out, row.can_pop_out, images);
+        }
+        if old.cwd != self.cwd {
+            row.cwd = self.cwd.sync(&old.cwd, row.cwd, images);
+        }
+        if old.project != self.project {
+            row.project = self.project.sync(&old.project, row.project, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.busy != self.busy {
+            row.busy = self.busy.sync(&old.busy, row.busy, images);
+        }
+        if old.turn != self.turn {
+            row.turn = self.turn.sync(&old.turn, row.turn, images);
+        }
+        if old.status != self.status {
+            row.status = self.status.sync(&old.status, row.status, images);
+        }
+        if old.activity != self.activity {
+            row.activity = self.activity.sync(&old.activity, row.activity, images);
+        }
+        if old.tasks != self.tasks {
+            row.tasks = self.tasks.sync(&old.tasks, row.tasks, images);
+        }
+        if old.tasks_summary != self.tasks_summary {
+            row.tasks_summary =
+                self.tasks_summary
+                    .sync(&old.tasks_summary, row.tasks_summary, images);
+        }
+        if old.tasks_waiting != self.tasks_waiting {
+            row.tasks_waiting =
+                self.tasks_waiting
+                    .sync(&old.tasks_waiting, row.tasks_waiting, images);
+        }
+        if old.tasks_left_running != self.tasks_left_running {
+            row.tasks_left_running = self.tasks_left_running.sync(
+                &old.tasks_left_running,
+                row.tasks_left_running,
                 images,
-            ) {
-                global.set_dictation_levels(model);
-            }
+            );
         }
-        Some(_) => {}
-        None => global.set_dictation_levels(new.dictation_levels.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.queued != new.queued => {
-            if let Some(model) = resync(&global.get_queued(), &old.queued, &new.queued, images) {
-                global.set_queued(model);
-            }
+        if old.context != self.context {
+            row.context = self.context.sync(&old.context, row.context, images);
         }
-        Some(_) => {}
-        None => global.set_queued(new.queued.to_slint(images)),
+        if old.context_fraction != self.context_fraction {
+            row.context_fraction =
+                self.context_fraction
+                    .sync(&old.context_fraction, row.context_fraction, images);
+        }
+        if old.limit_five_hour != self.limit_five_hour {
+            row.limit_five_hour =
+                self.limit_five_hour
+                    .sync(&old.limit_five_hour, row.limit_five_hour, images);
+        }
+        if old.limit_five_hour_resets != self.limit_five_hour_resets {
+            row.limit_five_hour_resets = self.limit_five_hour_resets.sync(
+                &old.limit_five_hour_resets,
+                row.limit_five_hour_resets,
+                images,
+            );
+        }
+        if old.limit_seven_day != self.limit_seven_day {
+            row.limit_seven_day =
+                self.limit_seven_day
+                    .sync(&old.limit_seven_day, row.limit_seven_day, images);
+        }
+        if old.limits_note != self.limits_note {
+            row.limits_note = self
+                .limits_note
+                .sync(&old.limits_note, row.limits_note, images);
+        }
+        if old.email != self.email {
+            row.email = self.email.sync(&old.email, row.email, images);
+        }
+        if old.organization != self.organization {
+            row.organization = self
+                .organization
+                .sync(&old.organization, row.organization, images);
+        }
+        if old.provider != self.provider {
+            row.provider = self.provider.sync(&old.provider, row.provider, images);
+        }
+        if old.version != self.version {
+            row.version = self.version.sync(&old.version, row.version, images);
+        }
+        if old.cost != self.cost {
+            row.cost = self.cost.sync(&old.cost, row.cost, images);
+        }
+        if old.models != self.models {
+            row.models = self.models.sync(&old.models, row.models, images);
+        }
+        if old.modes != self.modes {
+            row.modes = self.modes.sync(&old.modes, row.modes, images);
+        }
+        if old.mode != self.mode {
+            row.mode = self.mode.sync(&old.mode, row.mode, images);
+        }
+        if old.efforts != self.efforts {
+            row.efforts = self.efforts.sync(&old.efforts, row.efforts, images);
+        }
+        if old.sign_in != self.sign_in {
+            row.sign_in = self.sign_in.sync(&old.sign_in, row.sign_in, images);
+        }
+        if old.shows_sign_in != self.shows_sign_in {
+            row.shows_sign_in =
+                self.shows_sign_in
+                    .sync(&old.shows_sign_in, row.shows_sign_in, images);
+        }
+        if old.sign_in_help != self.sign_in_help {
+            row.sign_in_help = self
+                .sign_in_help
+                .sync(&old.sign_in_help, row.sign_in_help, images);
+        }
+        if old.sign_in_command != self.sign_in_command {
+            row.sign_in_command =
+                self.sign_in_command
+                    .sync(&old.sign_in_command, row.sign_in_command, images);
+        }
+        if old.needs_trust != self.needs_trust {
+            row.needs_trust = self
+                .needs_trust
+                .sync(&old.needs_trust, row.needs_trust, images);
+        }
+        if old.trust_runs != self.trust_runs {
+            row.trust_runs = self
+                .trust_runs
+                .sync(&old.trust_runs, row.trust_runs, images);
+        }
+        if old.asks_claude_trust != self.asks_claude_trust {
+            row.asks_claude_trust =
+                self.asks_claude_trust
+                    .sync(&old.asks_claude_trust, row.asks_claude_trust, images);
+        }
+        if old.watching != self.watching {
+            row.watching = self.watching.sync(&old.watching, row.watching, images);
+        }
+        if old.watch_text != self.watch_text {
+            row.watch_text = self
+                .watch_text
+                .sync(&old.watch_text, row.watch_text, images);
+        }
+        if old.can_go_to_window != self.can_go_to_window {
+            row.can_go_to_window =
+                self.can_go_to_window
+                    .sync(&old.can_go_to_window, row.can_go_to_window, images);
+        }
+        if old.worktree_name != self.worktree_name {
+            row.worktree_name =
+                self.worktree_name
+                    .sync(&old.worktree_name, row.worktree_name, images);
+        }
+        if old.worktree_branch != self.worktree_branch {
+            row.worktree_branch =
+                self.worktree_branch
+                    .sync(&old.worktree_branch, row.worktree_branch, images);
+        }
+        if old.can_rename != self.can_rename {
+            row.can_rename = self
+                .can_rename
+                .sync(&old.can_rename, row.can_rename, images);
+        }
+        row
     }
-    if old.is_none_or(|old| old.editing_queued != new.editing_queued) {
-        global.set_editing_queued(new.editing_queued.to_slint(images));
+}
+
+impl ToSlint for present::Composer {
+    type Slint = slint_ui::Composer;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Composer {
+            commands: self.commands.to_slint(images),
+            argument_hint: self.argument_hint.to_slint(images),
+            images: self.images.to_slint(images),
+            notes: self.notes.to_slint(images),
+            can_recall_older: self.can_recall_older.to_slint(images),
+            recalling: self.recalling.to_slint(images),
+            shell: self.shell.to_slint(images),
+            dictation: self.dictation.to_slint(images),
+            dictation_levels: self.dictation_levels.to_slint(images),
+            queued: self.queued.to_slint(images),
+            editing_queued: self.editing_queued.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.commands != self.commands {
+            row.commands = self.commands.sync(&old.commands, row.commands, images);
+        }
+        if old.argument_hint != self.argument_hint {
+            row.argument_hint =
+                self.argument_hint
+                    .sync(&old.argument_hint, row.argument_hint, images);
+        }
+        if old.images != self.images {
+            row.images = self.images.sync(&old.images, row.images, images);
+        }
+        if old.notes != self.notes {
+            row.notes = self.notes.sync(&old.notes, row.notes, images);
+        }
+        if old.can_recall_older != self.can_recall_older {
+            row.can_recall_older =
+                self.can_recall_older
+                    .sync(&old.can_recall_older, row.can_recall_older, images);
+        }
+        if old.recalling != self.recalling {
+            row.recalling = self.recalling.sync(&old.recalling, row.recalling, images);
+        }
+        if old.shell != self.shell {
+            row.shell = self.shell.sync(&old.shell, row.shell, images);
+        }
+        if old.dictation != self.dictation {
+            row.dictation = self.dictation.sync(&old.dictation, row.dictation, images);
+        }
+        if old.dictation_levels != self.dictation_levels {
+            row.dictation_levels =
+                self.dictation_levels
+                    .sync(&old.dictation_levels, row.dictation_levels, images);
+        }
+        if old.queued != self.queued {
+            row.queued = self.queued.sync(&old.queued, row.queued, images);
+        }
+        if old.editing_queued != self.editing_queued {
+            row.editing_queued =
+                self.editing_queued
+                    .sync(&old.editing_queued, row.editing_queued, images);
+        }
+        row
+    }
+}
+
+impl ToSlint for present::Transcript {
+    type Slint = slint_ui::Transcript;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Transcript {
+            pinned_index: self.pinned_index.to_slint(images),
+            pinned_row: self.pinned_row.to_slint(images),
+            pinned_text: self.pinned_text.to_slint(images),
+            asked_index: self.asked_index.to_slint(images),
+            asked_row: self.asked_row.to_slint(images),
+            speaking_index: self.speaking_index.to_slint(images),
+            speaking_state: self.speaking_state.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.pinned_index != self.pinned_index {
+            row.pinned_index = self
+                .pinned_index
+                .sync(&old.pinned_index, row.pinned_index, images);
+        }
+        if old.pinned_row != self.pinned_row {
+            row.pinned_row = self
+                .pinned_row
+                .sync(&old.pinned_row, row.pinned_row, images);
+        }
+        if old.pinned_text != self.pinned_text {
+            row.pinned_text = self
+                .pinned_text
+                .sync(&old.pinned_text, row.pinned_text, images);
+        }
+        if old.asked_index != self.asked_index {
+            row.asked_index = self
+                .asked_index
+                .sync(&old.asked_index, row.asked_index, images);
+        }
+        if old.asked_row != self.asked_row {
+            row.asked_row = self.asked_row.sync(&old.asked_row, row.asked_row, images);
+        }
+        if old.speaking_index != self.speaking_index {
+            row.speaking_index =
+                self.speaking_index
+                    .sync(&old.speaking_index, row.speaking_index, images);
+        }
+        if old.speaking_state != self.speaking_state {
+            row.speaking_state =
+                self.speaking_state
+                    .sync(&old.speaking_state, row.speaking_state, images);
+        }
+        row
+    }
+}
+
+impl ToSlint for present::MarkdownPreview {
+    type Slint = slint_ui::MarkdownPreview;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::MarkdownPreview {
+            open: self.open.to_slint(images),
+            layout: self.layout.to_slint(images),
+            mode: self.mode.to_slint(images),
+            title: self.title.to_slint(images),
+            raw: self.raw.to_slint(images),
+            sections: self.sections.to_slint(images),
+            annotations: self.annotations.to_slint(images),
+            outline: self.outline.to_slint(images),
+            diff_lines: self.diff_lines.to_slint(images),
+            has_previous: self.has_previous.to_slint(images),
+            comment_count: self.comment_count.to_slint(images),
+            range_start: self.range_start.to_slint(images),
+            range_end: self.range_end.to_slint(images),
+            editing_new: self.editing_new.to_slint(images),
+            draft_kind: self.draft_kind.to_slint(images),
+            draft_excerpt: self.draft_excerpt.to_slint(images),
+            draft_text: self.draft_text.to_slint(images),
+            lock_total: self.lock_total.to_slint(images),
+            lock_violations: self.lock_violations.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.open != self.open {
+            row.open = self.open.sync(&old.open, row.open, images);
+        }
+        if old.layout != self.layout {
+            row.layout = self.layout.sync(&old.layout, row.layout, images);
+        }
+        if old.mode != self.mode {
+            row.mode = self.mode.sync(&old.mode, row.mode, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.raw != self.raw {
+            row.raw = self.raw.sync(&old.raw, row.raw, images);
+        }
+        if old.sections != self.sections {
+            row.sections = self.sections.sync(&old.sections, row.sections, images);
+        }
+        if old.annotations != self.annotations {
+            row.annotations = self
+                .annotations
+                .sync(&old.annotations, row.annotations, images);
+        }
+        if old.outline != self.outline {
+            row.outline = self.outline.sync(&old.outline, row.outline, images);
+        }
+        if old.diff_lines != self.diff_lines {
+            row.diff_lines = self
+                .diff_lines
+                .sync(&old.diff_lines, row.diff_lines, images);
+        }
+        if old.has_previous != self.has_previous {
+            row.has_previous = self
+                .has_previous
+                .sync(&old.has_previous, row.has_previous, images);
+        }
+        if old.comment_count != self.comment_count {
+            row.comment_count =
+                self.comment_count
+                    .sync(&old.comment_count, row.comment_count, images);
+        }
+        if old.range_start != self.range_start {
+            row.range_start = self
+                .range_start
+                .sync(&old.range_start, row.range_start, images);
+        }
+        if old.range_end != self.range_end {
+            row.range_end = self.range_end.sync(&old.range_end, row.range_end, images);
+        }
+        if old.editing_new != self.editing_new {
+            row.editing_new = self
+                .editing_new
+                .sync(&old.editing_new, row.editing_new, images);
+        }
+        if old.draft_kind != self.draft_kind {
+            row.draft_kind = self
+                .draft_kind
+                .sync(&old.draft_kind, row.draft_kind, images);
+        }
+        if old.draft_excerpt != self.draft_excerpt {
+            row.draft_excerpt =
+                self.draft_excerpt
+                    .sync(&old.draft_excerpt, row.draft_excerpt, images);
+        }
+        if old.draft_text != self.draft_text {
+            row.draft_text = self
+                .draft_text
+                .sync(&old.draft_text, row.draft_text, images);
+        }
+        if old.lock_total != self.lock_total {
+            row.lock_total = self
+                .lock_total
+                .sync(&old.lock_total, row.lock_total, images);
+        }
+        if old.lock_violations != self.lock_violations {
+            row.lock_violations =
+                self.lock_violations
+                    .sync(&old.lock_violations, row.lock_violations, images);
+        }
+        row
+    }
+}
+
+impl ToSlint for present::Prompt {
+    type Slint = slint_ui::Prompt;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Prompt {
+            kind: self.kind.to_slint(images),
+            title: self.title.to_slint(images),
+            summary: self.summary.to_slint(images),
+            summary_prose: self.summary_prose.to_slint(images),
+            detail: self.detail.to_slint(images),
+            allow_label: self.allow_label.to_slint(images),
+            deny_label: self.deny_label.to_slint(images),
+            takes_feedback: self.takes_feedback.to_slint(images),
+            always_label: self.always_label.to_slint(images),
+            queued: self.queued.to_slint(images),
+            serial: self.serial.to_slint(images),
+            request: self.request.to_slint(images),
+            questions: self.questions.to_slint(images),
+            plan: self.plan.to_slint(images),
+            comment_count: self.comment_count.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.summary != self.summary {
+            row.summary = self.summary.sync(&old.summary, row.summary, images);
+        }
+        if old.summary_prose != self.summary_prose {
+            row.summary_prose =
+                self.summary_prose
+                    .sync(&old.summary_prose, row.summary_prose, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.allow_label != self.allow_label {
+            row.allow_label = self
+                .allow_label
+                .sync(&old.allow_label, row.allow_label, images);
+        }
+        if old.deny_label != self.deny_label {
+            row.deny_label = self
+                .deny_label
+                .sync(&old.deny_label, row.deny_label, images);
+        }
+        if old.takes_feedback != self.takes_feedback {
+            row.takes_feedback =
+                self.takes_feedback
+                    .sync(&old.takes_feedback, row.takes_feedback, images);
+        }
+        if old.always_label != self.always_label {
+            row.always_label = self
+                .always_label
+                .sync(&old.always_label, row.always_label, images);
+        }
+        if old.queued != self.queued {
+            row.queued = self.queued.sync(&old.queued, row.queued, images);
+        }
+        if old.serial != self.serial {
+            row.serial = self.serial.sync(&old.serial, row.serial, images);
+        }
+        if old.request != self.request {
+            row.request = self.request.sync(&old.request, row.request, images);
+        }
+        if old.questions != self.questions {
+            row.questions = self.questions.sync(&old.questions, row.questions, images);
+        }
+        if old.plan != self.plan {
+            row.plan = self.plan.sync(&old.plan, row.plan, images);
+        }
+        if old.comment_count != self.comment_count {
+            row.comment_count =
+                self.comment_count
+                    .sync(&old.comment_count, row.comment_count, images);
+        }
+        row
+    }
+}
+
+impl ToSlint for present::Peek {
+    type Slint = slint_ui::Peek;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Peek {
+            open: self.open.to_slint(images),
+            kind: self.kind.to_slint(images),
+            title: self.title.to_slint(images),
+            detail: self.detail.to_slint(images),
+            running: self.running.to_slint(images),
+            can_open: self.can_open.to_slint(images),
+            waiting: self.waiting.to_slint(images),
+            steps: self.steps.to_slint(images),
+            output: self.output.to_slint(images),
+            note: self.note.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.open != self.open {
+            row.open = self.open.sync(&old.open, row.open, images);
+        }
+        if old.kind != self.kind {
+            row.kind = self.kind.sync(&old.kind, row.kind, images);
+        }
+        if old.title != self.title {
+            row.title = self.title.sync(&old.title, row.title, images);
+        }
+        if old.detail != self.detail {
+            row.detail = self.detail.sync(&old.detail, row.detail, images);
+        }
+        if old.running != self.running {
+            row.running = self.running.sync(&old.running, row.running, images);
+        }
+        if old.can_open != self.can_open {
+            row.can_open = self.can_open.sync(&old.can_open, row.can_open, images);
+        }
+        if old.waiting != self.waiting {
+            row.waiting = self.waiting.sync(&old.waiting, row.waiting, images);
+        }
+        if old.steps != self.steps {
+            row.steps = self.steps.sync(&old.steps, row.steps, images);
+        }
+        if old.output != self.output {
+            row.output = self.output.sync(&old.output, row.output, images);
+        }
+        if old.note != self.note {
+            row.note = self.note.sync(&old.note, row.note, images);
+        }
+        row
+    }
+}
+
+impl ToSlint for present::Changes {
+    type Slint = slint_ui::Changes;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Changes {
+            open: self.open.to_slint(images),
+            scope: self.scope.to_slint(images),
+            layout: self.layout.to_slint(images),
+            summary: self.summary.to_slint(images),
+            note: self.note.to_slint(images),
+            files: self.files.to_slint(images),
+            reviewed: self.reviewed.to_slint(images),
+            previous_file: self.previous_file.to_slint(images),
+            next_file: self.next_file.to_slint(images),
+            file_path: self.file_path.to_slint(images),
+            file_is_markdown: self.file_is_markdown.to_slint(images),
+            file_review: self.file_review.to_slint(images),
+            diff: self.diff.to_slint(images),
+            diff_note: self.diff_note.to_slint(images),
+            comments: self.comments.to_slint(images),
+            can_send: self.can_send.to_slint(images),
+            editing_comment: self.editing_comment.to_slint(images),
+            last_turn: self.last_turn.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.open != self.open {
+            row.open = self.open.sync(&old.open, row.open, images);
+        }
+        if old.scope != self.scope {
+            row.scope = self.scope.sync(&old.scope, row.scope, images);
+        }
+        if old.layout != self.layout {
+            row.layout = self.layout.sync(&old.layout, row.layout, images);
+        }
+        if old.summary != self.summary {
+            row.summary = self.summary.sync(&old.summary, row.summary, images);
+        }
+        if old.note != self.note {
+            row.note = self.note.sync(&old.note, row.note, images);
+        }
+        if old.files != self.files {
+            row.files = self.files.sync(&old.files, row.files, images);
+        }
+        if old.reviewed != self.reviewed {
+            row.reviewed = self.reviewed.sync(&old.reviewed, row.reviewed, images);
+        }
+        if old.previous_file != self.previous_file {
+            row.previous_file =
+                self.previous_file
+                    .sync(&old.previous_file, row.previous_file, images);
+        }
+        if old.next_file != self.next_file {
+            row.next_file = self.next_file.sync(&old.next_file, row.next_file, images);
+        }
+        if old.file_path != self.file_path {
+            row.file_path = self.file_path.sync(&old.file_path, row.file_path, images);
+        }
+        if old.file_is_markdown != self.file_is_markdown {
+            row.file_is_markdown =
+                self.file_is_markdown
+                    .sync(&old.file_is_markdown, row.file_is_markdown, images);
+        }
+        if old.file_review != self.file_review {
+            row.file_review = self
+                .file_review
+                .sync(&old.file_review, row.file_review, images);
+        }
+        if old.diff != self.diff {
+            row.diff = self.diff.sync(&old.diff, row.diff, images);
+        }
+        if old.diff_note != self.diff_note {
+            row.diff_note = self.diff_note.sync(&old.diff_note, row.diff_note, images);
+        }
+        if old.comments != self.comments {
+            row.comments = self.comments.sync(&old.comments, row.comments, images);
+        }
+        if old.can_send != self.can_send {
+            row.can_send = self.can_send.sync(&old.can_send, row.can_send, images);
+        }
+        if old.editing_comment != self.editing_comment {
+            row.editing_comment =
+                self.editing_comment
+                    .sync(&old.editing_comment, row.editing_comment, images);
+        }
+        if old.last_turn != self.last_turn {
+            row.last_turn = self.last_turn.sync(&old.last_turn, row.last_turn, images);
+        }
+        row
+    }
+}
+
+impl ToSlint for present::Side {
+    type Slint = slint_ui::Side;
+    fn to_slint(&self, images: &Drawing) -> Self::Slint {
+        slint_ui::Side {
+            view: self.view.to_slint(images),
+            exchanges: self.exchanges.to_slint(images),
+            unseen: self.unseen.to_slint(images),
+            can_ask: self.can_ask.to_slint(images),
+            can_branch: self.can_branch.to_slint(images),
+            has_answers: self.has_answers.to_slint(images),
+            pending: self.pending.to_slint(images),
+        }
+    }
+    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {
+        let mut row = shown;
+        if old.view != self.view {
+            row.view = self.view.sync(&old.view, row.view, images);
+        }
+        if old.exchanges != self.exchanges {
+            row.exchanges = self.exchanges.sync(&old.exchanges, row.exchanges, images);
+        }
+        if old.unseen != self.unseen {
+            row.unseen = self.unseen.sync(&old.unseen, row.unseen, images);
+        }
+        if old.can_ask != self.can_ask {
+            row.can_ask = self.can_ask.sync(&old.can_ask, row.can_ask, images);
+        }
+        if old.can_branch != self.can_branch {
+            row.can_branch = self
+                .can_branch
+                .sync(&old.can_branch, row.can_branch, images);
+        }
+        if old.has_answers != self.has_answers {
+            row.has_answers = self
+                .has_answers
+                .sync(&old.has_answers, row.has_answers, images);
+        }
+        if old.pending != self.pending {
+            row.pending = self.pending.sync(&old.pending, row.pending, images);
+        }
+        row
     }
 }
 
@@ -1458,399 +2849,6 @@ pub(super) fn apply_sessions(
     }
     if old.is_none_or(|old| old.problem != new.problem) {
         global.set_problem(new.problem.to_slint(images));
-    }
-}
-
-/// Brings the `Transcript` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_transcript(
-    window: &AppWindow,
-    old: Option<&present::Transcript>,
-    new: &present::Transcript,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Transcript>();
-    if old.is_none_or(|old| old.pinned_index != new.pinned_index) {
-        global.set_pinned_index(new.pinned_index.to_slint(images));
-    }
-    if old.is_none_or(|old| old.pinned_row != new.pinned_row) {
-        global.set_pinned_row(new.pinned_row.to_slint(images));
-    }
-    if old.is_none_or(|old| old.pinned_text != new.pinned_text) {
-        global.set_pinned_text(new.pinned_text.to_slint(images));
-    }
-    if old.is_none_or(|old| old.asked_index != new.asked_index) {
-        global.set_asked_index(new.asked_index.to_slint(images));
-    }
-    if old.is_none_or(|old| old.asked_row != new.asked_row) {
-        global.set_asked_row(new.asked_row.to_slint(images));
-    }
-    if old.is_none_or(|old| old.speaking_index != new.speaking_index) {
-        global.set_speaking_index(new.speaking_index.to_slint(images));
-    }
-    if old.is_none_or(|old| old.speaking_state != new.speaking_state) {
-        global.set_speaking_state(new.speaking_state.to_slint(images));
-    }
-}
-
-/// Brings the `MarkdownPreview` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_markdownpreview(
-    window: &AppWindow,
-    old: Option<&present::MarkdownPreview>,
-    new: &present::MarkdownPreview,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::MarkdownPreview>();
-    if old.is_none_or(|old| old.open != new.open) {
-        global.set_open(new.open.to_slint(images));
-    }
-    if old.is_none_or(|old| old.layout != new.layout) {
-        global.set_layout(new.layout.to_slint(images));
-    }
-    if old.is_none_or(|old| old.mode != new.mode) {
-        global.set_mode(new.mode.to_slint(images));
-    }
-    if old.is_none_or(|old| old.title != new.title) {
-        global.set_title(new.title.to_slint(images));
-    }
-    if old.is_none_or(|old| old.raw != new.raw) {
-        global.set_raw(new.raw.to_slint(images));
-    }
-    match old {
-        Some(old) if old.sections != new.sections => {
-            if let Some(model) =
-                resync(&global.get_sections(), &old.sections, &new.sections, images)
-            {
-                global.set_sections(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_sections(new.sections.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.annotations != new.annotations => {
-            if let Some(model) = resync(
-                &global.get_annotations(),
-                &old.annotations,
-                &new.annotations,
-                images,
-            ) {
-                global.set_annotations(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_annotations(new.annotations.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.outline != new.outline => {
-            if let Some(model) = resync(&global.get_outline(), &old.outline, &new.outline, images) {
-                global.set_outline(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_outline(new.outline.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.diff_lines != new.diff_lines => {
-            if let Some(model) = resync(
-                &global.get_diff_lines(),
-                &old.diff_lines,
-                &new.diff_lines,
-                images,
-            ) {
-                global.set_diff_lines(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_diff_lines(new.diff_lines.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.has_previous != new.has_previous) {
-        global.set_has_previous(new.has_previous.to_slint(images));
-    }
-    if old.is_none_or(|old| old.comment_count != new.comment_count) {
-        global.set_comment_count(new.comment_count.to_slint(images));
-    }
-    if old.is_none_or(|old| old.range_start != new.range_start) {
-        global.set_range_start(new.range_start.to_slint(images));
-    }
-    if old.is_none_or(|old| old.range_end != new.range_end) {
-        global.set_range_end(new.range_end.to_slint(images));
-    }
-    if old.is_none_or(|old| old.editing_new != new.editing_new) {
-        global.set_editing_new(new.editing_new.to_slint(images));
-    }
-    if old.is_none_or(|old| old.draft_kind != new.draft_kind) {
-        global.set_draft_kind(new.draft_kind.to_slint(images));
-    }
-    if old.is_none_or(|old| old.draft_excerpt != new.draft_excerpt) {
-        global.set_draft_excerpt(new.draft_excerpt.to_slint(images));
-    }
-    if old.is_none_or(|old| old.draft_text != new.draft_text) {
-        global.set_draft_text(new.draft_text.to_slint(images));
-    }
-    if old.is_none_or(|old| old.lock_total != new.lock_total) {
-        global.set_lock_total(new.lock_total.to_slint(images));
-    }
-    match old {
-        Some(old) if old.lock_violations != new.lock_violations => {
-            if let Some(model) = resync(
-                &global.get_lock_violations(),
-                &old.lock_violations,
-                &new.lock_violations,
-                images,
-            ) {
-                global.set_lock_violations(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_lock_violations(new.lock_violations.to_slint(images)),
-    }
-}
-
-/// Brings the `Prompt` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_prompt(
-    window: &AppWindow,
-    old: Option<&present::Prompt>,
-    new: &present::Prompt,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Prompt>();
-    if old.is_none_or(|old| old.kind != new.kind) {
-        global.set_kind(new.kind.to_slint(images));
-    }
-    if old.is_none_or(|old| old.title != new.title) {
-        global.set_title(new.title.to_slint(images));
-    }
-    if old.is_none_or(|old| old.summary != new.summary) {
-        global.set_summary(new.summary.to_slint(images));
-    }
-    if old.is_none_or(|old| old.summary_prose != new.summary_prose) {
-        global.set_summary_prose(new.summary_prose.to_slint(images));
-    }
-    if old.is_none_or(|old| old.detail != new.detail) {
-        global.set_detail(new.detail.to_slint(images));
-    }
-    if old.is_none_or(|old| old.allow_label != new.allow_label) {
-        global.set_allow_label(new.allow_label.to_slint(images));
-    }
-    if old.is_none_or(|old| old.deny_label != new.deny_label) {
-        global.set_deny_label(new.deny_label.to_slint(images));
-    }
-    if old.is_none_or(|old| old.takes_feedback != new.takes_feedback) {
-        global.set_takes_feedback(new.takes_feedback.to_slint(images));
-    }
-    if old.is_none_or(|old| old.always_label != new.always_label) {
-        global.set_always_label(new.always_label.to_slint(images));
-    }
-    if old.is_none_or(|old| old.queued != new.queued) {
-        global.set_queued(new.queued.to_slint(images));
-    }
-    if old.is_none_or(|old| old.serial != new.serial) {
-        global.set_serial(new.serial.to_slint(images));
-    }
-    if old.is_none_or(|old| old.request != new.request) {
-        global.set_request(new.request.to_slint(images));
-    }
-    match old {
-        Some(old) if old.questions != new.questions => {
-            if let Some(model) = resync(
-                &global.get_questions(),
-                &old.questions,
-                &new.questions,
-                images,
-            ) {
-                global.set_questions(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_questions(new.questions.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.plan != new.plan => {
-            if let Some(model) = resync(&global.get_plan(), &old.plan, &new.plan, images) {
-                global.set_plan(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_plan(new.plan.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.comment_count != new.comment_count) {
-        global.set_comment_count(new.comment_count.to_slint(images));
-    }
-}
-
-/// Brings the `Peek` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_peek(
-    window: &AppWindow,
-    old: Option<&present::Peek>,
-    new: &present::Peek,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Peek>();
-    if old.is_none_or(|old| old.open != new.open) {
-        global.set_open(new.open.to_slint(images));
-    }
-    if old.is_none_or(|old| old.kind != new.kind) {
-        global.set_kind(new.kind.to_slint(images));
-    }
-    if old.is_none_or(|old| old.title != new.title) {
-        global.set_title(new.title.to_slint(images));
-    }
-    if old.is_none_or(|old| old.detail != new.detail) {
-        global.set_detail(new.detail.to_slint(images));
-    }
-    if old.is_none_or(|old| old.running != new.running) {
-        global.set_running(new.running.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_open != new.can_open) {
-        global.set_can_open(new.can_open.to_slint(images));
-    }
-    if old.is_none_or(|old| old.waiting != new.waiting) {
-        global.set_waiting(new.waiting.to_slint(images));
-    }
-    match old {
-        Some(old) if old.steps != new.steps => {
-            if let Some(model) = resync(&global.get_steps(), &old.steps, &new.steps, images) {
-                global.set_steps(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_steps(new.steps.to_slint(images)),
-    }
-    match old {
-        Some(old) if old.output != new.output => {
-            if let Some(model) = resync(&global.get_output(), &old.output, &new.output, images) {
-                global.set_output(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_output(new.output.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.note != new.note) {
-        global.set_note(new.note.to_slint(images));
-    }
-}
-
-/// Brings the `Changes` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_changes(
-    window: &AppWindow,
-    old: Option<&present::Changes>,
-    new: &present::Changes,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Changes>();
-    if old.is_none_or(|old| old.open != new.open) {
-        global.set_open(new.open.to_slint(images));
-    }
-    if old.is_none_or(|old| old.scope != new.scope) {
-        global.set_scope(new.scope.to_slint(images));
-    }
-    if old.is_none_or(|old| old.layout != new.layout) {
-        global.set_layout(new.layout.to_slint(images));
-    }
-    if old.is_none_or(|old| old.summary != new.summary) {
-        global.set_summary(new.summary.to_slint(images));
-    }
-    if old.is_none_or(|old| old.note != new.note) {
-        global.set_note(new.note.to_slint(images));
-    }
-    match old {
-        Some(old) if old.files != new.files => {
-            if let Some(model) = resync(&global.get_files(), &old.files, &new.files, images) {
-                global.set_files(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_files(new.files.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.reviewed != new.reviewed) {
-        global.set_reviewed(new.reviewed.to_slint(images));
-    }
-    if old.is_none_or(|old| old.previous_file != new.previous_file) {
-        global.set_previous_file(new.previous_file.to_slint(images));
-    }
-    if old.is_none_or(|old| old.next_file != new.next_file) {
-        global.set_next_file(new.next_file.to_slint(images));
-    }
-    if old.is_none_or(|old| old.file_path != new.file_path) {
-        global.set_file_path(new.file_path.to_slint(images));
-    }
-    if old.is_none_or(|old| old.file_is_markdown != new.file_is_markdown) {
-        global.set_file_is_markdown(new.file_is_markdown.to_slint(images));
-    }
-    if old.is_none_or(|old| old.file_review != new.file_review) {
-        global.set_file_review(new.file_review.to_slint(images));
-    }
-    match old {
-        Some(old) if old.diff != new.diff => {
-            if let Some(model) = resync(&global.get_diff(), &old.diff, &new.diff, images) {
-                global.set_diff(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_diff(new.diff.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.diff_note != new.diff_note) {
-        global.set_diff_note(new.diff_note.to_slint(images));
-    }
-    if old.is_none_or(|old| old.comments != new.comments) {
-        global.set_comments(new.comments.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_send != new.can_send) {
-        global.set_can_send(new.can_send.to_slint(images));
-    }
-    if old.is_none_or(|old| old.editing_comment != new.editing_comment) {
-        global.set_editing_comment(new.editing_comment.to_slint(images));
-    }
-    if old.is_none_or(|old| old.last_turn != new.last_turn) {
-        global.set_last_turn(new.last_turn.to_slint(images));
-    }
-}
-
-/// Brings the `Side` global in line with `new`, setting what differs from `old` (all,
-/// for none).
-pub(super) fn apply_side(
-    window: &AppWindow,
-    old: Option<&present::Side>,
-    new: &present::Side,
-    images: &Drawing,
-) {
-    let global = window.global::<slint_ui::Side>();
-    if old.is_none_or(|old| old.view != new.view) {
-        global.set_view(new.view.to_slint(images));
-    }
-    match old {
-        Some(old) if old.exchanges != new.exchanges => {
-            if let Some(model) = resync(
-                &global.get_exchanges(),
-                &old.exchanges,
-                &new.exchanges,
-                images,
-            ) {
-                global.set_exchanges(model);
-            }
-        }
-        Some(_) => {}
-        None => global.set_exchanges(new.exchanges.to_slint(images)),
-    }
-    if old.is_none_or(|old| old.unseen != new.unseen) {
-        global.set_unseen(new.unseen.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_ask != new.can_ask) {
-        global.set_can_ask(new.can_ask.to_slint(images));
-    }
-    if old.is_none_or(|old| old.can_branch != new.can_branch) {
-        global.set_can_branch(new.can_branch.to_slint(images));
-    }
-    if old.is_none_or(|old| old.has_answers != new.has_answers) {
-        global.set_has_answers(new.has_answers.to_slint(images));
-    }
-    if old.is_none_or(|old| old.pending != new.pending) {
-        global.set_pending(new.pending.to_slint(images));
     }
 }
 
@@ -1982,6 +2980,12 @@ pub(super) fn apply_preferences(
     }
     if old.is_none_or(|old| old.notifications != new.notifications) {
         global.set_notifications(new.notifications.to_slint(images));
+    }
+    if old.is_none_or(|old| old.side_by_side != new.side_by_side) {
+        global.set_side_by_side(new.side_by_side.to_slint(images));
+    }
+    if old.is_none_or(|old| old.pane_limit != new.pane_limit) {
+        global.set_pane_limit(new.pane_limit.to_slint(images));
     }
     match old {
         Some(old) if old.speech_languages != new.speech_languages => {

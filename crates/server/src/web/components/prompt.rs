@@ -2,7 +2,7 @@
 //! review (`ui/plan.slint`).
 
 use dioxus::prelude::*;
-use warte_core::app::{Action, PermissionMode};
+use warte_core::app::{PaneAction, PermissionMode};
 use warte_core::ids::RequestId;
 use warte_core::present::model::{PlanSection, PromptKind, Question};
 
@@ -53,9 +53,9 @@ fn request(view: View, serial: i32) -> Option<RequestId> {
 }
 
 /// Hands the app the answer `made` makes of the request shown as `serial`, if it still waits.
-fn answer(view: View, serial: i32, made: impl FnOnce(RequestId) -> Action) {
+fn answer(view: View, serial: i32, made: impl FnOnce(RequestId) -> PaneAction) {
     if let Some(request) = request(view, serial) {
-        view.act(made(request));
+        view.pane(made(request));
     }
 }
 
@@ -178,7 +178,7 @@ fn ToolPrompt(armed: bool, grab: Grab) -> Element {
                 Button {
                     primary: true,
                     disabled: !armed,
-                    onclick: move |_| answer(view, serial, Action::Allow),
+                    onclick: move |_| answer(view, serial, PaneAction::Allow),
                     "{allow_label}"
                 }
                 // A long rule gives way in a narrow window, said in full on hover and to
@@ -188,7 +188,7 @@ fn ToolPrompt(armed: bool, grab: Grab) -> Element {
                         class: "button shortens",
                         title: "{always}",
                         disabled: !armed,
-                        onclick: move |_| answer(view, serial, Action::AllowAlways),
+                        onclick: move |_| answer(view, serial, PaneAction::AllowAlways),
                         span { "{always}" }
                     }
                 }
@@ -197,7 +197,7 @@ fn ToolPrompt(armed: bool, grab: Grab) -> Element {
                     disabled: !armed,
                     onclick: move |_| {
                         let feedback_text = feedback();
-                        answer(view, serial, |request| Action::Deny {
+                        answer(view, serial, |request| PaneAction::Deny {
                             request,
                             feedback: feedback_text,
                         });
@@ -222,7 +222,7 @@ fn ToolPrompt(armed: bool, grab: Grab) -> Element {
                         if event.key() == Key::Enter && !event.is_composing() {
                             let text = feedback();
                             if armed && !text.is_empty() {
-                                answer(view, serial, |request| Action::Deny {
+                                answer(view, serial, |request| PaneAction::Deny {
                                     request,
                                     feedback: text,
                                 });
@@ -299,7 +299,7 @@ fn QuestionsPrompt(armed: bool, grab: Grab, current: Signal<usize>) -> Element {
                     Button {
                         primary: true,
                         disabled: !armed,
-                        onclick: move |_| answer(view, serial, Action::AnswerQuestions),
+                        onclick: move |_| answer(view, serial, PaneAction::AnswerQuestions),
                         "Answer"
                     }
                 } else {
@@ -312,7 +312,7 @@ fn QuestionsPrompt(armed: bool, grab: Grab, current: Signal<usize>) -> Element {
                 Button {
                     disabled: !armed,
                     onclick: move |_| {
-                        answer(view, serial, |request| Action::Deny {
+                        answer(view, serial, |request| PaneAction::Deny {
                             request,
                             feedback: String::new(),
                         });
@@ -392,7 +392,7 @@ fn QuestionEntry(
     let mut pick = move |option: usize| {
         at.set(option);
         picked.set(Some(option));
-        view.act(Action::ToggleOption {
+        view.pane(PaneAction::ToggleOption {
             question: q,
             option,
         });
@@ -502,7 +502,7 @@ fn QuestionEntry(
                 placeholder: "Something else",
                 "aria-label": "Something else",
                 oninput: move |event| {
-                    view.act(Action::SetOther {
+                    view.pane(PaneAction::SetOther {
                         question: q,
                         text: event.value(),
                     });
@@ -514,7 +514,7 @@ fn QuestionEntry(
                 placeholder: "Notes (optional)",
                 "aria-label": "Notes (optional)",
                 oninput: move |event| {
-                    view.act(Action::SetNotes {
+                    view.pane(PaneAction::SetNotes {
                         question: q,
                         text: event.value(),
                     });
@@ -571,7 +571,7 @@ fn PlanPrompt(armed: bool, grab: Grab) -> Element {
             PermissionMode::Default
         };
         let comment = overall();
-        answer(view, serial, |request| Action::ApprovePlan {
+        answer(view, serial, |request| PaneAction::ApprovePlan {
             request,
             mode,
             overall: comment,
@@ -610,7 +610,7 @@ fn PlanPrompt(armed: bool, grab: Grab) -> Element {
                     disabled: !armed,
                     onclick: move |_| {
                         let comment = overall();
-                        answer(view, serial, |request| Action::Deny {
+                        answer(view, serial, |request| PaneAction::Deny {
                             request,
                             feedback: comment,
                         });
@@ -698,14 +698,14 @@ fn SectionRow(index: usize, section: PlanSection) -> Element {
                             icon: Lucide::Pencil,
                             label: format!("Edit the comment on: {excerpt}"),
                             class: "small",
-                            onclick: move |_| view.act(Action::EditComment(index)),
+                            onclick: move |_| view.pane(PaneAction::EditComment(index)),
                         }
                         IconButton {
                             icon: Lucide::Trash,
                             label: format!("Remove the comment on: {excerpt}"),
                             class: "small",
                             onclick: move |_| {
-                                view.act(Action::SetComment {
+                                view.pane(PaneAction::SetComment {
                                     section: index,
                                     text: String::new(),
                                 });
@@ -719,8 +719,8 @@ fn SectionRow(index: usize, section: PlanSection) -> Element {
                         text: section.comment.clone(),
                         label: "Comment on: {excerpt}",
                         placeholder: "Your comment on this part",
-                        onsave: move |text| view.act(Action::SetComment { section: index, text }),
-                        oncancel: move |()| view.act(Action::CancelComment),
+                        onsave: move |text| view.pane(PaneAction::SetComment { section: index, text }),
+                        oncancel: move |()| view.pane(PaneAction::CancelComment),
                     }
                 }
             }
@@ -728,7 +728,7 @@ fn SectionRow(index: usize, section: PlanSection) -> Element {
                 icon: comment_icon,
                 label: comment_label,
                 class: comment_class,
-                onclick: move |_| view.act(Action::EditComment(index)),
+                onclick: move |_| view.pane(PaneAction::EditComment(index)),
             }
         }
     }

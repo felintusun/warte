@@ -10,6 +10,7 @@ use std::time::Instant;
 use crate::app::Event;
 use crate::generated::SyntaxColours;
 use crate::highlight::{DiffLineInput, Highlighter, Progress};
+use crate::ids::PaneId;
 use crate::mermaid::DiagramPalette;
 
 /// The least time between two wakes of the window, its code redrawn on each; and so the most
@@ -27,14 +28,22 @@ const KEPT_PROGRESS: usize = 8;
 /// Where a block of code is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Place {
-    /// Block `block` of the transcript's row `row`.
-    Entry { row: usize, block: usize },
-    /// Block `block` of the side panel's exchange `exchange`.
-    Side { exchange: usize, block: usize },
-    /// The plan's section `section`.
-    Plan { section: usize },
-    /// The Markdown review workbench's section `section`.
-    Preview { section: usize },
+    /// Block `block` of `column`'s transcript row `row`.
+    Entry {
+        column: PaneId,
+        row: usize,
+        block: usize,
+    },
+    /// Block `block` of `column`'s side panel exchange `exchange`.
+    Side {
+        column: PaneId,
+        exchange: usize,
+        block: usize,
+    },
+    /// Section `section` of `column`'s plan.
+    Plan { column: PaneId, section: usize },
+    /// Section `section` of `column`'s Markdown review workbench.
+    Preview { column: PaneId, section: usize },
 }
 
 /// A block of code to colour, as it is now at `place`.
@@ -48,10 +57,11 @@ pub(crate) struct Job {
     pub raw: String,
 }
 
-/// A diff to colour for the Changes view.
+/// A diff to colour for a column's Changes view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiffJob {
     pub generation: u64,
+    pub column: PaneId,
     pub path: String,
     pub lines: Vec<DiffLineInput>,
 }
@@ -122,6 +132,7 @@ pub(crate) fn is_diagram(lang: &str) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct ColouredDiff {
     pub generation: u64,
+    pub column: PaneId,
     pub path: String,
     pub rows: Vec<slint::StyledText>,
 }
@@ -258,6 +269,7 @@ impl Inline {
                             .done
                             .send(Coloured::Diff(ColouredDiff {
                                 generation: diff.generation,
+                                column: diff.column,
                                 path: diff.path,
                                 rows,
                             }))
@@ -320,6 +332,7 @@ fn run(
                         if done
                             .send(Coloured::Diff(ColouredDiff {
                                 generation: diff.generation,
+                                column: diff.column,
                                 path: diff.path,
                                 rows,
                             }))
@@ -371,13 +384,13 @@ struct Queue {
     at: HashMap<Place, usize>,
     /// How many of `jobs` are taken.
     next: usize,
-    /// The Changes diff waiting to be coloured; only the latest selected file is kept.
-    diff: Option<DiffJob>,
+    /// The Changes diffs waiting to be coloured, one latest file per column.
+    diffs: HashMap<PaneId, DiffJob>,
 }
 
 impl Queue {
     fn is_empty(&self) -> bool {
-        self.diff.is_none() && self.next >= self.jobs.len()
+        self.diffs.is_empty() && self.next >= self.jobs.len()
     }
 
     fn take(&mut self, order: Order, painter: &mut Painter, kept: &mut Kept) {
@@ -403,7 +416,7 @@ impl Queue {
                     *kept = Kept::default();
                     self.renew(job.generation);
                 }
-                self.diff = Some(job);
+                self.diffs.insert(job.column, job);
             }
             Order::Colour(job) => {
                 if job.generation < self.generation {
@@ -435,11 +448,13 @@ impl Queue {
         self.jobs.clear();
         self.at.clear();
         self.next = 0;
-        self.diff = None;
+        self.diffs.clear();
     }
 
     fn next(&mut self) -> Option<NextJob> {
-        if let Some(diff) = self.diff.take() {
+        if let Some(&column) = self.diffs.keys().next()
+            && let Some(diff) = self.diffs.remove(&column)
+        {
             return Some(NextJob::Diff(diff));
         }
         while let Some(slot) = self.jobs.get_mut(self.next) {
@@ -506,8 +521,16 @@ mod tests {
         })
     }
 
-    const FIRST: Place = Place::Entry { row: 0, block: 0 };
-    const SECOND: Place = Place::Entry { row: 1, block: 0 };
+    const FIRST: Place = Place::Entry {
+        column: PaneId::FIRST,
+        row: 0,
+        block: 0,
+    };
+    const SECOND: Place = Place::Entry {
+        column: PaneId::FIRST,
+        row: 1,
+        block: 0,
+    };
 
     /// Runs the thread's loop on `orders`, ended as they end: what it coloured.
     fn colour_all(orders: Vec<Order>) -> Vec<Coloured> {
@@ -604,7 +627,11 @@ mod tests {
                 })
                 .collect()
         };
-        let third = Place::Entry { row: 2, block: 0 };
+        let third = Place::Entry {
+            column: PaneId::FIRST,
+            row: 2,
+            block: 0,
+        };
         let first_round = drawn(&colour_all(vec![
             job(0, FIRST, "mermaid", DIAGRAM),
             job(0, SECOND, "rust", "fn a"),
@@ -648,11 +675,13 @@ mod tests {
         let coloured = colour_all(vec![
             Order::ColourDiff(DiffJob {
                 generation: 0,
+                column: PaneId::FIRST,
                 path: "first.rs".to_owned(),
                 lines: vec![line("fn first() {}")],
             }),
             Order::ColourDiff(DiffJob {
                 generation: 0,
+                column: PaneId::FIRST,
                 path: "second.rs".to_owned(),
                 lines: vec![line("fn second() {}")],
             }),

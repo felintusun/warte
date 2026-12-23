@@ -242,6 +242,36 @@ there you can choose:
 - **Continue here as a copy:** starts a copy in this window (`--resume --fork-session`), since two
   programs shouldn't drive one session.
 
+### Sessions side by side
+
+Turn on **Sessions side by side in this window** in Settings → Sessions to open several sessions
+as columns in a horizontal strip inside one window, modelled on niri's scrolling strip. It is on
+by default on Windows, macOS, and Linux desktops without a tiling window manager, and off by
+default under niri, Sway, Hyprland, and i3 (where **Pop out** lets your window manager arrange
+each session).
+
+Opening a session from the start page, a project page, **Ctrl+K**, **N need you**, or **New
+session** adds a pane to the right of the focused one without shrinking the others; opening a
+session already in a pane focuses it instead. Panes off screen that wait for your answer
+show as clickable markers at the left and right edges. Dragging the gap between two panes sets
+the left pane's width, and two-finger horizontal scrolling or Shift with the mouse wheel
+scrolls the strip.
+
+| Keys | What they do |
+| --- | --- |
+| Ctrl+Alt+Left / Right | Focus the pane to the left or right |
+| Ctrl+Alt+Home / End | Focus the first or last pane |
+| Ctrl+Alt+Shift+Left / Right | Move the focused pane along the strip |
+| Ctrl+Alt+R | Cycle the focused pane's width (a third, a half, two thirds) |
+| Ctrl+Alt+F | Give the focused pane the whole window width, and back |
+| Ctrl+Alt+W | Close the focused pane (the session keeps running) |
+
+Only panes in view and one on either side stay loaded in memory; panes farther away park
+automatically (dropping their conversation while keeping their waiting status) and reload when
+you scroll back to them. A setting caps how many panes can stay open at once (10 by default,
+2 to 16); opening another asks before closing the pane you looked at longest ago. Open panes
+and their widths are kept in `state.json` and restored when you open Warte again.
+
 ### Sessions outlive their window
 
 A session you've sent a prompt or a `!` command in keeps running when you switch to another
@@ -275,7 +305,8 @@ sessions messaging it all know it by that name. `/rename SP-2727 pinning` names 
 ### Pop out
 
 **Pop out** in a session's top bar moves the session to a window of its own, and the window you
-were in goes to the session's project page. A session Warte runs is handed over as it is: the
+were in goes to the session's project page (or focuses the neighbouring pane when several
+panes are open). A session Warte runs is handed over as it is: the
 new window takes it over where it was, with what it is doing. One running elsewhere is followed
 there. The windows share one process, as they do with `--standalone`, where the sessions end with
 the last window. Closing a popped-out window lets its session run on, listed under **Open**; Warte ends when its
@@ -506,7 +537,9 @@ The settings are in six tabs:
   `~/.config/opencode/opencode.json`), with the available models and modes asked from each program
   at runtime. Warte changes only the key you changed and keeps the rest of the file as you wrote
   it, comments too. Terminal sessions use the same defaults.
-- **Sessions:** whether desktop notifications fire when another session starts waiting for you,
+- **Sessions:** whether sessions open side by side in columns inside this window and how many
+  columns stay open at once (2 to 16), whether desktop notifications fire when another session
+  starts waiting for you,
   whether messages from other sessions come in at once or wait until you let each
   new sender in (see [Messages that wait to be let in](#messages-that-wait-to-be-let-in)), the
   editor folders open in (see [Open in your editor](#open-in-your-editor)), and the folder

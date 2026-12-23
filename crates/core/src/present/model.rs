@@ -762,7 +762,6 @@ pub struct InviteAddressRow {
     pub address: String,
 }
 
-/// The `Session` global's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Session {
     pub agent: String,
@@ -814,7 +813,6 @@ pub struct Session {
     pub can_rename: bool,
 }
 
-/// The `Composer` global's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Composer {
     pub commands: Vec<CommandItem>,
@@ -830,24 +828,6 @@ pub struct Composer {
     pub editing_queued: bool,
 }
 
-/// The `Sessions` global's state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Sessions {
-    pub rows: Vec<SessionRow>,
-    pub empty: String,
-    pub projects: Vec<ProjectItem>,
-    pub program: Program,
-    pub new_programs: Vec<ProgramChoice>,
-    pub new_program_index: i32,
-    pub cleanup_choices: Vec<ProgramChoice>,
-    pub delete_title: String,
-    pub delete_program: String,
-    pub delete_problem: String,
-    pub choosing_sign_in: String,
-    pub problem: String,
-}
-
-/// The `Transcript` global's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
     pub pinned_index: i32,
@@ -859,7 +839,6 @@ pub struct Transcript {
     pub speaking_state: SpeechState,
 }
 
-/// The `MarkdownPreview` global's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MarkdownPreview {
     pub open: bool,
@@ -883,7 +862,6 @@ pub struct MarkdownPreview {
     pub lock_violations: Vec<PreviewLockViolation>,
 }
 
-/// The `Prompt` global's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prompt {
     pub kind: PromptKind,
@@ -903,7 +881,6 @@ pub struct Prompt {
     pub comment_count: i32,
 }
 
-/// The `Peek` global's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Peek {
     pub open: bool,
@@ -918,7 +895,6 @@ pub struct Peek {
     pub note: String,
 }
 
-/// The `Changes` global's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changes {
     pub open: bool,
@@ -941,7 +917,6 @@ pub struct Changes {
     pub last_turn: String,
 }
 
-/// The `Side` global's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Side {
     pub view: SideView,
@@ -951,6 +926,23 @@ pub struct Side {
     pub can_branch: bool,
     pub has_answers: bool,
     pub pending: bool,
+}
+
+/// The `Sessions` global's state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sessions {
+    pub rows: Vec<SessionRow>,
+    pub empty: String,
+    pub projects: Vec<ProjectItem>,
+    pub program: Program,
+    pub new_programs: Vec<ProgramChoice>,
+    pub new_program_index: i32,
+    pub cleanup_choices: Vec<ProgramChoice>,
+    pub delete_title: String,
+    pub delete_program: String,
+    pub delete_problem: String,
+    pub choosing_sign_in: String,
+    pub problem: String,
 }
 
 /// The `Nav` global's state.
@@ -986,6 +978,8 @@ pub struct Preferences {
     pub send_key: SendKey,
     pub zoom_percent: i32,
     pub notifications: bool,
+    pub side_by_side: bool,
+    pub pane_limit: i32,
     pub speech_languages: Vec<MenuItem>,
     pub tts_languages: Vec<MenuItem>,
     pub allow_model_downloads: bool,

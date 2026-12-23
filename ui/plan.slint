@@ -3,8 +3,8 @@
 
 import { ListView } from "std-widgets.slint";
 import { Motion, Theme } from "theme.slint";
-import { Cjk, CjkChars, HanLanguage, PlanSection } from "types.slint";
-import { Preferences, Prompt, Session } from "state.slint";
+import { Cjk, CjkChars, HanLanguage, PlanSection, Prompt } from "types.slint";
+import { PaneId, Preferences, PromptActions } from "state.slint";
 import { Caption, Icon, IconButton, TextButton, Title } from "widgets.slint";
 import { BlockView } from "transcript.slint";
 
@@ -104,6 +104,7 @@ export component CommentEditor inherits Rectangle {
 }
 
 component SectionRow inherits HorizontalLayout {
+    in property <PaneId> pane-id;
     in property <PlanSection> section;
     in property <int> index;
     // The editor kept or dropped its comment, taking the focus with it: the part's comment
@@ -123,7 +124,7 @@ component SectionRow inherits HorizontalLayout {
         spacing: Theme.space-xs;
         BlockView {
             block: root.section.block;
-            key: "plan:\{root.index}";
+            key: "\{root.pane-id.value}:plan:\{root.index}";
             first: root.index == 0;
         }
         if root.section.comment != "" && !root.section.editing: Rectangle {
@@ -150,7 +151,7 @@ component SectionRow inherits HorizontalLayout {
                     width: 24px;
                     height: 24px;
                     icon-size: Theme.icon-small;
-                    clicked => { Prompt.edit-comment(root.index); }
+                    clicked => { PromptActions.edit-comment(root.pane-id, root.index); }
                 }
                 IconButton {
                     icon: @image-url("@lucide/trash.svg");
@@ -158,7 +159,7 @@ component SectionRow inherits HorizontalLayout {
                     width: 24px;
                     height: 24px;
                     icon-size: Theme.icon-small;
-                    clicked => { Prompt.set-comment(root.index, ""); }
+                    clicked => { PromptActions.set-comment(root.pane-id, root.index, ""); }
                 }
             }
         }
@@ -167,11 +168,11 @@ component SectionRow inherits HorizontalLayout {
             about: root.section.excerpt;
             save(text) => {
                 root.refocus = true;
-                Prompt.set-comment(root.index, text);
+                PromptActions.set-comment(root.pane-id, root.index, text);
             }
             cancel => {
                 root.refocus = true;
-                Prompt.cancel-comment();
+                PromptActions.cancel-comment(root.pane-id);
             }
         }
     }
@@ -181,12 +182,16 @@ component SectionRow inherits HorizontalLayout {
             icon: root.section.comment == "" ? @image-url("@lucide/message-square-plus.svg") : @image-url("@lucide/message-square-text.svg");
             label: (root.section.comment == "" ? "Comment on: " : "Edit the comment on: ") + root.section.excerpt;
             tint: root.section.comment == "" ? Theme.text-faint : Theme.accent;
-            clicked => { Prompt.edit-comment(root.index); }
+            clicked => { PromptActions.edit-comment(root.pane-id, root.index); }
         }
     }
 }
 
 export component PlanReview inherits Rectangle {
+    in property <PaneId> pane-id;
+    in property <Prompt> prompt;
+    in property <string> agent-name;
+    callback close;
     background: Theme.surface;
     // Over the conversation: clicks and the wheel stay here, not passed on to the conversation
     // behind.
@@ -210,7 +215,7 @@ export component PlanReview inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 Title {
-                    text: Session.agent-name + "'s plan";
+                    text: root.agent-name + "'s plan";
                     overflow: elide;
                     min-width: 0px;
                 }
@@ -219,7 +224,7 @@ export component PlanReview inherits Rectangle {
                 icon: @image-url("@lucide/x.svg");
                 label: "Back to the conversation";
                 y: (parent.height - self.height) / 2;
-                clicked => { Prompt.reviewing = false; }
+                clicked => { root.close(); }
             }
         }
         Rectangle {
@@ -227,11 +232,12 @@ export component PlanReview inherits Rectangle {
             background: Theme.divider;
         }
         sections := ListView {
-            for section[index] in Prompt.plan: HorizontalLayout {
+            for section[index] in root.prompt.plan: HorizontalLayout {
                 alignment: center;
                 padding-top: index == 0 ? Theme.space-xl : Theme.space-xs;
-                padding-bottom: index == Prompt.plan.length - 1 ? Theme.space-xl : Theme.space-xs;
+                padding-bottom: index == root.prompt.plan.length - 1 ? Theme.space-xl : Theme.space-xs;
                 SectionRow {
+                    pane-id: root.pane-id;
                     // As wide as the conversation's column at least, wider for a plan's code.
                     width: max(
                         Theme.column(sections.visible-width),

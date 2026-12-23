@@ -95,7 +95,7 @@ pub(super) fn menu(items: &[(String, String)]) -> Vec<MenuItem> {
 impl<F: Frontend> Presenter<F> {
     /// Opens `menu` once the next flush has told it its items.
     pub fn open_menu(&mut self, menu: crate::present::Menu) {
-        self.menu_to_open = Some(menu);
+        self.column.menu_to_open = Some(menu);
     }
 
     /// Shows the model and mode menus, and which of each is in use.
@@ -127,25 +127,26 @@ impl<F: Frontend> Presenter<F> {
         };
         let (modes, mode_index) = mode_menu(&status.modes, status.backend);
         let (efforts, effort_index) = effort_menu(status);
-        let session = &mut self.session;
-        if self.models != models {
+        let column = &mut self.column;
+        let session = &mut column.parts.session;
+        if column.models != models {
             session.models = menu(&models);
-            self.models = models;
+            column.models = models;
         }
-        if self.modes != modes {
+        if column.modes != modes {
             session.modes = menu(&modes);
-            self.modes = modes;
+            column.modes = modes;
         }
-        if self.efforts != efforts {
+        if column.efforts != efforts {
             session.efforts = menu(&efforts);
-            self.efforts = efforts;
+            column.efforts = efforts;
         }
-        self.menu_choice = Some(MenuChoice {
+        column.menu_choice = Some(MenuChoice {
             model: index_for_slint(model_index),
             mode: index_for_slint(mode_index),
             effort: index_for_slint(effort_index),
         });
-        self.session.mode = match &status.modes {
+        column.parts.session.mode = match &status.modes {
             Modes::Claude(Some(Mode::Known(PermissionMode::Default)) | None) => {
                 PermissionKind::Default
             }

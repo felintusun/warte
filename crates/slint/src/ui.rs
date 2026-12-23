@@ -9,7 +9,7 @@ use slint::{
     VecModel,
 };
 
-use crate::app::{Action, Event};
+use crate::app::{Event, WindowAction};
 use crate::chat::ImageKey;
 use crate::colourist::{
     self, Coloured, ColouredBlock, ColouredDiff, Colourist, DiffJob, Order, Orders, Place,
@@ -17,8 +17,12 @@ use crate::colourist::{
 use crate::decode::Pixels;
 use crate::generated::{self as slint_ui, AppWindow};
 use crate::highlight::{DiffLineInput, DiffLineKind};
+use crate::ids::PaneId;
 use crate::present::model as present;
-use crate::present::{Appearance, Command, EntriesChange, Frontend, Image, Look, Menu, Styled};
+use crate::present::{
+    Appearance, Command, EntriesChange, Frontend, Image, Look, Menu, PaneCommand, PresentedStrip,
+    Styled,
+};
 
 mod callbacks;
 mod images;
@@ -130,9 +134,11 @@ impl Drawing {
         true
     }
 
-    /// Sends the code of the side panel, request bar's plan, and Markdown preview to be coloured.
+    /// Sends the code of a column's side panel, request bar's plan, and Markdown preview to be
+    /// coloured.
     fn order_side(
         &self,
+        column: PaneId,
         side: Option<&present::Side>,
         prompt: Option<&present::Prompt>,
         preview: Option<&present::MarkdownPreview>,
@@ -142,36 +148,44 @@ impl Drawing {
             .flat_map(|side| side.exchanges.iter().enumerate())
         {
             for (block, md) in shown.answer.iter().enumerate() {
-                self.order(Place::Side { exchange, block }, md);
+                self.order(
+                    Place::Side {
+                        column,
+                        exchange,
+                        block,
+                    },
+                    md,
+                );
             }
         }
         for (section, shown) in prompt
             .iter()
             .flat_map(|prompt| prompt.plan.iter().enumerate())
         {
-            self.order(Place::Plan { section }, &shown.block);
+            self.order(Place::Plan { column, section }, &shown.block);
         }
         for (section, shown) in preview
             .iter()
             .filter(|preview| preview.open)
             .flat_map(|preview| preview.sections.iter().enumerate())
         {
-            self.order(Place::Preview { section }, &shown.block);
+            self.order(Place::Preview { column, section }, &shown.block);
         }
     }
 }
 
-/// Sends the code of row `row` to be coloured where `new` differs from `old`, or all of it if
-/// there is no `old`.
+/// Sends the code of row `row` in `column` to be coloured where `new` differs from `old`, or
+/// all of it if there is no `old`.
 fn order_changed(
     drawing: &Drawing,
+    column: PaneId,
     row: usize,
     old: Option<&present::Entry>,
     new: &present::Entry,
 ) {
     for (block, md) in new.blocks.iter().enumerate() {
         if old.and_then(|old| old.blocks.get(block)) != Some(md) {
-            drawing.order(Place::Entry { row, block }, md);
+            drawing.order(Place::Entry { column, row, block }, md);
         }
     }
 }
@@ -354,30 +368,77 @@ impl<T: ToSlint> ToVecSlint<T> for [T] {
     }
 }
 
+/// Encodes a [`PaneId`] into Slint's non-interchangeable newtype struct.
+fn slint_pane_id(id: PaneId) -> slint_ui::PaneId {
+    slint_ui::PaneId {
+        value: id.to_string().into(),
+    }
+}
+
+/// Per-pane incremental models and highlighting cache owned by [`SlintFrontend`].
+struct PaneUi {
+    id: PaneId,
+    /// Unfiltered rows of this pane's transcript; `PaneView.entries` holds its filtered view.
+    entries: ModelRc<slint_ui::Entry>,
+    shown: Vec<present::Entry>,
+    prompt: Option<present::Prompt>,
+    side: Option<present::Side>,
+    changes: Option<present::Changes>,
+    markdown_preview: Option<present::MarkdownPreview>,
+    diff_coloured: Option<ColouredDiff>,
+}
+
+impl PaneUi {
+    fn new(id: PaneId) -> (Self, slint_ui::PaneView) {
+        let entries = ModelRc::new(VecModel::<slint_ui::Entry>::default());
+        // The list gets only the rows it shows. Slint's list estimates the rows it hasn't built
+        // from those it has, so a row that takes no room misleads it.
+        let visible_entries = ModelRc::new(entries.clone().filter(|entry| !entry.hidden));
+        let item = slint_ui::PaneView {
+            id: slint_pane_id(id),
+            focused: true,
+            entries: visible_entries,
+            ..slint_ui::PaneView::default()
+        };
+        let ui = Self {
+            id,
+            entries,
+            shown: Vec::new(),
+            prompt: None,
+            side: None,
+            changes: None,
+            markdown_preview: None,
+            diff_coloured: None,
+        };
+        (ui, item)
+    }
+
+    fn rows(&self) -> &VecModel<slint_ui::Entry> {
+        self.entries
+            .as_any()
+            .downcast_ref()
+            .expect("the pane's transcript model is a VecModel, made in PaneUi::new")
+    }
+}
+
 /// The Slint window, as the presenter's frontend.
 pub(crate) struct SlintFrontend {
     window: AppWindow,
     drawing: Drawing,
-    /// Where `Transcript.image-of` asks the app to decode a dropped image again.
+    /// Where `Shell.image-of` asks the app to decode a dropped image again.
     events: async_channel::Sender<Event>,
-    /// Bounded telemetry of what `Transcript.image-of` hit or missed, drained into
+    /// Bounded telemetry of what `Shell.image-of` hit or missed, drained into
     /// `drawing.images` before eviction; excess samples under idle scroll are dropped.
     image_access_tx: mpsc::SyncSender<Access>,
     image_access_rx: mpsc::Receiver<Access>,
     /// The thread that colours code, which wakes the window when code is coloured.
     colourist: Colourist,
-    /// The transcript's rows: the model the list filters, and what the rows show.
-    entries: ModelRc<slint_ui::Entry>,
-    shown: Vec<present::Entry>,
-    /// What the side panel, request bar and Changes panel were set to last, to colour their code
-    /// again.
-    prompt: Option<present::Prompt>,
-    side: Option<present::Side>,
-    changes: Option<present::Changes>,
-    markdown_preview: Option<present::MarkdownPreview>,
-    /// The latest highlighted rows for the currently open diff, kept so editing a line comment
-    /// does not re-run syntax highlighting.
-    diff_coloured: Option<ColouredDiff>,
+    /// Slint's model backing `Strip.panes`, kept in 1-to-1 order with `columns`.
+    columns_model: ModelRc<slint_ui::PaneView>,
+    /// Per-pane incremental state.
+    columns: Vec<PaneUi>,
+    /// Which pane holds focus (its `Session` is mirrored to `Strip.focused-session`).
+    focused: PaneId,
     #[cfg(not(target_arch = "wasm32"))]
     desk: crate::seat::Desk,
     /// This process's windows, which this one pops sessions out into and says it closed to.
@@ -399,15 +460,12 @@ impl SlintFrontend {
             set_monospace(&family);
             window.global::<slint_ui::Theme>().set_mono(family.into());
         }
-        let entries = ModelRc::new(VecModel::<slint_ui::Entry>::default());
-        // The list gets only the rows it shows. Slint's list estimates the rows it hasn't built
-        // from those it has, so a row that takes no room misleads it: hidden rows past the end
-        // put the end further down than it is, and following the end never settles; a view of
-        // hidden rows alone measures nothing and is built again on every pass ("long
-        // callback/instantiation chain detected").
-        window
-            .global::<slint_ui::Transcript>()
-            .set_entries(ModelRc::new(entries.clone().filter(|entry| !entry.hidden)));
+        let (first_ui, first_item) = PaneUi::new(PaneId::FIRST);
+        let columns_model = ModelRc::new(VecModel::from(vec![first_item]));
+        let strip = window.global::<slint_ui::Strip>();
+        strip.set_panes(columns_model.clone());
+        strip.set_focused_index(0);
+        strip.set_focused_id(slint_pane_id(PaneId::FIRST));
         #[cfg(not(target_arch = "wasm32"))]
         let desk = crate::seat::Desk::start(events.clone());
         let (orders, colourist) = colourist::spawn(
@@ -423,13 +481,9 @@ impl SlintFrontend {
             image_access_tx,
             image_access_rx,
             colourist,
-            entries,
-            shown: Vec::new(),
-            prompt: None,
-            side: None,
-            changes: None,
-            markdown_preview: None,
-            diff_coloured: None,
+            columns_model,
+            columns: vec![first_ui],
+            focused: PaneId::FIRST,
             #[cfg(not(target_arch = "wasm32"))]
             desk,
             #[cfg(not(target_arch = "wasm32"))]
@@ -439,20 +493,50 @@ impl SlintFrontend {
         frontend
     }
 
+    fn columns_rows(&self) -> &VecModel<slint_ui::PaneView> {
+        self.columns_model
+            .as_any()
+            .downcast_ref()
+            .expect("Strip.panes is a VecModel, made in SlintFrontend::new")
+    }
+
+    fn column_index(&self, id: PaneId) -> Option<usize> {
+        self.columns.iter().position(|col| col.id == id)
+    }
+
+    fn ensure_column(&mut self, id: PaneId) -> usize {
+        if let Some(index) = self.column_index(id) {
+            return index;
+        }
+        let (ui, item) = PaneUi::new(id);
+        let index = self.columns.len();
+        self.columns.push(ui);
+        self.columns_rows().push(item);
+        index
+    }
+
+    fn update_column(&self, index: usize, mutate: impl FnOnce(&mut slint_ui::PaneView)) {
+        let rows = self.columns_rows();
+        if let Some(mut item) = rows.row_data(index) {
+            mutate(&mut item);
+            rows.set_row_data(index, item);
+        }
+    }
+
     fn drain_image_accesses(&mut self) {
         while let Ok(access) = self.image_access_rx.try_recv() {
             self.drawing.images.record(access);
         }
     }
 
-    /// Hands `Transcript.image-of` the cached pictures and bumps `Transcript.images-shown` so
+    /// Hands `Shell.image-of` the cached pictures and bumps `Shell.images-shown` so
     /// visible rows ask again. Replacing the callback drops handles to evicted pictures.
     fn publish_images(&mut self) {
         let snapshot = self.drawing.images.snapshot();
         let accesses = self.image_access_tx.clone();
         let events = self.events.clone();
-        let transcript = self.window.global::<slint_ui::Transcript>();
-        transcript.on_image_of(move |key, shown| {
+        let shell = self.window.global::<slint_ui::Shell>();
+        shell.on_image_of(move |key, shown| {
             let Ok(key) = key.parse::<ImageKey>() else {
                 return slint::Image::default();
             };
@@ -467,15 +551,15 @@ impl SlintFrontend {
             }
             if !snapshot.in_flight.contains(&key)
                 && events
-                    .try_send(Event::Action(Action::ImageWanted(key)))
+                    .try_send(Event::Action(WindowAction::ImageWanted(key)))
                     .is_err()
             {
                 tracing::debug!("an image request after the app stopped");
             }
             slint::Image::default()
         });
-        let next = transcript.get_images_shown().wrapping_add(1);
-        transcript.set_images_shown(next);
+        let next = shell.get_images_shown().wrapping_add(1);
+        shell.set_images_shown(next);
         self.drawing.images.note_published(next);
     }
 
@@ -495,7 +579,9 @@ impl SlintFrontend {
     /// keeps its colours and selection until the new colours come.
     fn recolour_code(&mut self) {
         self.drawing.renew();
-        self.diff_coloured = None;
+        for col in &mut self.columns {
+            col.diff_coloured = None;
+        }
         self.drawing.orders.send(Order::Colours {
             generation: self.drawing.generation,
             colours: self.window.global::<slint_ui::Theme>().get_syntax(),
@@ -504,23 +590,26 @@ impl SlintFrontend {
         self.order_all();
     }
 
-    /// Sends all code shown to be coloured, the transcript's from its end, which shows first.
+    /// Sends all code shown across open columns to be coloured, transcripts from their end.
     fn order_all(&self) {
-        for (row, entry) in self.shown.iter().enumerate().rev() {
-            order_changed(&self.drawing, row, None, entry);
-        }
-        self.drawing.order_side(
-            self.side.as_ref(),
-            self.prompt.as_ref(),
-            self.markdown_preview.as_ref(),
-        );
-        if let Some(changes) = &self.changes {
-            self.order_diff(changes);
+        for col in &self.columns {
+            for (row, entry) in col.shown.iter().enumerate().rev() {
+                order_changed(&self.drawing, col.id, row, None, entry);
+            }
+            self.drawing.order_side(
+                col.id,
+                col.side.as_ref(),
+                col.prompt.as_ref(),
+                col.markdown_preview.as_ref(),
+            );
+            if let Some(changes) = &col.changes {
+                self.order_diff(col.id, changes);
+            }
         }
     }
 
-    /// Sends the open Changes diff to the colourist thread, if one is shown.
-    fn order_diff(&self, changes: &present::Changes) {
+    /// Sends `column`'s open Changes diff to the colourist thread, if one is shown.
+    fn order_diff(&self, column: PaneId, changes: &present::Changes) {
         if !changes.open || changes.file_path.is_empty() || changes.diff.is_empty() {
             return;
         }
@@ -539,15 +628,28 @@ impl SlintFrontend {
             .collect();
         self.drawing.orders.send(Order::ColourDiff(DiffJob {
             generation: self.drawing.generation,
+            column,
             path: changes.file_path.clone(),
             lines,
         }));
     }
 
-    /// Applies syntax-coloured lines to the current Changes diff model in place.
-    fn apply_diff_colours(&self, rows: &[slint::StyledText], only_changed: Option<&[bool]>) {
-        let model = self.window.global::<slint_ui::Changes>().get_diff();
-        let Some(diff) = model.as_any().downcast_ref::<VecModel<slint_ui::DiffRow>>() else {
+    /// Applies syntax-coloured lines to `column`'s Changes diff model in place.
+    fn apply_diff_colours(
+        &self,
+        column_index: usize,
+        rows: &[slint::StyledText],
+        only_changed: Option<&[bool]>,
+    ) {
+        let Some(item) = self.columns_rows().row_data(column_index) else {
+            return;
+        };
+        let Some(diff) = item
+            .changes
+            .diff
+            .as_any()
+            .downcast_ref::<VecModel<slint_ui::DiffRow>>()
+        else {
             return;
         };
         if diff.row_count() != rows.len() {
@@ -568,12 +670,11 @@ impl SlintFrontend {
         }
     }
 
-    /// Draws the code coloured since the last call, where it is still shown as it was coloured
-    /// or has only grown. The side panel and the plan are drawn again whole, each only if its
-    /// own code was coloured. Code that this draws plain, because its colours were made for
-    /// another place and dropped there since, is sent to be coloured again.
+    /// Draws the code coloured since the last call, routed to each column.
     fn draw_coloured(&mut self) {
-        let (mut side_coloured, mut plan_coloured, mut preview_coloured) = (false, false, false);
+        let mut side_coloured = HashSet::new();
+        let mut plan_coloured = HashSet::new();
+        let mut preview_coloured = HashSet::new();
         for done in self.colourist.take() {
             match done {
                 Coloured::Code(block) => {
@@ -581,47 +682,85 @@ impl SlintFrontend {
                         continue;
                     }
                     match block.job.place {
-                        Place::Entry { row, block: at } => self.draw_in_row(row, at, &block),
-                        Place::Side { .. } => side_coloured = true,
-                        Place::Plan { .. } => plan_coloured = true,
-                        Place::Preview { .. } => preview_coloured = true,
+                        Place::Entry {
+                            column,
+                            row,
+                            block: at,
+                        } => self.draw_in_row(column, row, at, &block),
+                        Place::Side { column, .. } => {
+                            side_coloured.insert(column);
+                        }
+                        Place::Plan { column, .. } => {
+                            plan_coloured.insert(column);
+                        }
+                        Place::Preview { column, .. } => {
+                            preview_coloured.insert(column);
+                        }
                     }
                 }
                 Coloured::Diff(diff) => {
                     if diff.generation != self.drawing.generation {
                         continue;
                     }
-                    let matches = self.changes.as_ref().is_some_and(|changes| {
-                        changes.open
-                            && changes.file_path == diff.path
-                            && changes.diff.len() == diff.rows.len()
-                    });
+                    let Some(idx) = self.column_index(diff.column) else {
+                        continue;
+                    };
+                    let matches = self
+                        .columns
+                        .get(idx)
+                        .and_then(|col| col.changes.as_ref())
+                        .is_some_and(|changes| {
+                            changes.open
+                                && changes.file_path == diff.path
+                                && changes.diff.len() == diff.rows.len()
+                        });
                     if matches {
-                        self.apply_diff_colours(&diff.rows, None);
-                        self.diff_coloured = Some(diff);
+                        self.apply_diff_colours(idx, &diff.rows, None);
+                        if let Some(col) = self.columns.get_mut(idx) {
+                            col.diff_coloured = Some(diff);
+                        }
                     }
                 }
             }
         }
-        let side = self.side.as_ref().filter(|_| side_coloured);
-        let prompt = self.prompt.as_ref().filter(|_| plan_coloured);
-        let preview = self.markdown_preview.as_ref().filter(|_| preview_coloured);
-        if let Some(side) = side {
-            model::apply_side(&self.window, None, side, &self.drawing);
+        for column in side_coloured {
+            if let Some(idx) = self.column_index(column)
+                && let Some(side) = self.columns.get(idx).and_then(|col| col.side.as_ref())
+            {
+                let slint_side = side.to_slint(&self.drawing);
+                self.update_column(idx, |item| item.side = slint_side);
+                self.drawing.order_side(column, Some(side), None, None);
+            }
         }
-        if let Some(prompt) = prompt {
-            model::apply_prompt(&self.window, None, prompt, &self.drawing);
+        for column in plan_coloured {
+            if let Some(idx) = self.column_index(column)
+                && let Some(prompt) = self.columns.get(idx).and_then(|col| col.prompt.as_ref())
+            {
+                let slint_prompt = prompt.to_slint(&self.drawing);
+                self.update_column(idx, |item| item.prompt = slint_prompt);
+                self.drawing.order_side(column, None, Some(prompt), None);
+            }
         }
-        if let Some(preview) = preview {
-            model::apply_markdownpreview(&self.window, None, preview, &self.drawing);
+        for column in preview_coloured {
+            if let Some(idx) = self.column_index(column)
+                && let Some(preview) = self
+                    .columns
+                    .get(idx)
+                    .and_then(|col| col.markdown_preview.as_ref())
+            {
+                let slint_preview = preview.to_slint(&self.drawing);
+                self.update_column(idx, |item| item.markdown_preview = slint_preview);
+                self.drawing.order_side(column, None, None, Some(preview));
+            }
         }
-        self.drawing.order_side(side, prompt, preview);
     }
 
-    /// Shows `done` as block `block` of row `row`, if that is the code it shows. The row, its
-    /// other blocks and their selection stay.
-    fn draw_in_row(&self, row: usize, block: usize, done: &ColouredBlock) {
-        let shows_it = self
+    /// Shows `done` as block `block` of row `row` in `column`, if that is the code it shows.
+    fn draw_in_row(&self, column: PaneId, row: usize, block: usize, done: &ColouredBlock) {
+        let Some(col) = self.columns.iter().find(|col| col.id == column) else {
+            return;
+        };
+        let shows_it = col
             .shown
             .get(row)
             .and_then(|entry| entry.blocks.get(block))
@@ -629,7 +768,7 @@ impl SlintFrontend {
         if !shows_it {
             return;
         }
-        let Some(entry) = self.rows().row_data(row) else {
+        let Some(entry) = col.rows().row_data(row) else {
             return;
         };
         let Some(blocks) = entry
@@ -646,28 +785,23 @@ impl SlintFrontend {
         }
     }
 
-    /// Brings row `index` in line with the changed entry and sends its changed code to be
-    /// coloured. Code that only grew keeps its colours until its new ones come (see
-    /// [`keeps_colours`]).
-    fn set_entry(&mut self, index: usize, entry: present::Entry) {
-        order_changed(&self.drawing, index, self.shown.get(index), &entry);
-        let synced = match (self.shown.get(index), self.rows().row_data(index)) {
+    /// Brings row `index` in `column` in line with `entry` and orders changed code coloured.
+    fn set_entry(&mut self, column: PaneId, index: usize, entry: present::Entry) {
+        let col_idx = self.ensure_column(column);
+        let Some(col) = self.columns.get_mut(col_idx) else {
+            return;
+        };
+        order_changed(&self.drawing, column, index, col.shown.get(index), &entry);
+        let synced = match (col.shown.get(index), col.rows().row_data(index)) {
             (Some(old), Some(shown)) => Some(entry.sync(old, shown, &self.drawing)),
             (None, _) | (Some(_), None) => None,
         };
         if let Some(synced) = synced {
-            self.rows().set_row_data(index, synced);
+            col.rows().set_row_data(index, synced);
         }
-        if let Some(slot) = self.shown.get_mut(index) {
+        if let Some(slot) = col.shown.get_mut(index) {
             *slot = entry;
         }
-    }
-
-    fn rows(&self) -> &VecModel<slint_ui::Entry> {
-        self.entries
-            .as_any()
-            .downcast_ref()
-            .expect("the transcript's model is a VecModel, made in SlintFrontend::new")
     }
 }
 
@@ -676,66 +810,8 @@ impl Frontend for SlintFrontend {
         model::apply_nav(&self.window, old, nav, &self.drawing);
     }
 
-    fn session(&mut self, old: Option<&present::Session>, session: &present::Session) {
-        model::apply_session(&self.window, old, session, &self.drawing);
-    }
-
-    fn composer(&mut self, old: Option<&present::Composer>, composer: &present::Composer) {
-        model::apply_composer(&self.window, old, composer, &self.drawing);
-    }
-
     fn sessions(&mut self, old: Option<&present::Sessions>, sessions: &present::Sessions) {
         model::apply_sessions(&self.window, old, sessions, &self.drawing);
-    }
-
-    fn prompt(&mut self, old: Option<&present::Prompt>, prompt: &present::Prompt) {
-        model::apply_prompt(&self.window, old, prompt, &self.drawing);
-        self.drawing.order_side(None, Some(prompt), None);
-        self.prompt = Some(prompt.clone());
-    }
-
-    fn peek(&mut self, old: Option<&present::Peek>, peek: &present::Peek) {
-        model::apply_peek(&self.window, old, peek, &self.drawing);
-    }
-
-    fn changes(&mut self, old: Option<&present::Changes>, changes: &present::Changes) {
-        let same_diff = self
-            .changes
-            .as_ref()
-            .is_some_and(|prev| diff_signature_matches(prev, changes));
-        let changed_rows: Option<Vec<bool>> = same_diff
-            .then(|| {
-                old.map(|old| {
-                    changes
-                        .diff
-                        .iter()
-                        .enumerate()
-                        .map(|(index, row)| old.diff.get(index) != Some(row))
-                        .collect()
-                })
-            })
-            .flatten();
-        model::apply_changes(&self.window, old, changes, &self.drawing);
-        if !changes.open || changes.file_path.is_empty() || changes.diff.is_empty() {
-            self.diff_coloured = None;
-        } else if same_diff {
-            if let Some(coloured) = &self.diff_coloured
-                && coloured.generation == self.drawing.generation
-                && coloured.path == changes.file_path
-            {
-                self.apply_diff_colours(&coloured.rows, changed_rows.as_deref());
-            }
-        } else {
-            self.diff_coloured = None;
-            self.order_diff(changes);
-        }
-        self.changes = Some(changes.clone());
-    }
-
-    fn side(&mut self, old: Option<&present::Side>, side: &present::Side) {
-        model::apply_side(&self.window, old, side, &self.drawing);
-        self.drawing.order_side(Some(side), None, None);
-        self.side = Some(side.clone());
     }
 
     fn preferences(
@@ -754,42 +830,299 @@ impl Frontend for SlintFrontend {
         model::apply_machines(&self.window, old, machines, &self.drawing);
     }
 
-    fn transcript(&mut self, old: Option<&present::Transcript>, transcript: &present::Transcript) {
-        model::apply_transcript(&self.window, old, transcript, &self.drawing);
+    fn strip(&mut self, strip: &PresentedStrip) {
+        // Reconcile `Strip.panes` incrementally in place so surviving `SessionPane` instances
+        // (and their `ListView` scroll state, `TextInput` focus, and local `draft`) are never
+        // destroyed and recreated on focus changes, resizes, scrolls, or waiting-marker updates.
+        let rows = self.columns_model.clone();
+        let Some(vec_rows) = rows.as_any().downcast_ref::<VecModel<slint_ui::PaneView>>() else {
+            return;
+        };
+
+        // 1. Remove closed panes back-to-front so surviving indices stay valid.
+        for idx in (0..self.columns.len()).rev() {
+            let keep = self
+                .columns
+                .get(idx)
+                .is_some_and(|ui| strip.slots.iter().any(|entry| entry.slot.id == ui.id));
+            if !keep {
+                self.columns.remove(idx);
+                vec_rows.remove(idx);
+            }
+        }
+
+        // 2. Insert new panes, move reordered ones, and update changed fields in place.
+        let mut focused_index = 0_usize;
+        let mut focused_session = None;
+        for (target_idx, entry) in strip.slots.iter().enumerate() {
+            let slot = entry.slot;
+            if let Some(existing_idx) = self.columns.iter().position(|ui| ui.id == slot.id) {
+                if existing_idx != target_idx {
+                    let ui = self.columns.remove(existing_idx);
+                    let item = vec_rows.remove(existing_idx);
+                    self.columns.insert(target_idx, ui);
+                    vec_rows.insert(target_idx, item);
+                }
+                if let Some(mut item) = vec_rows.row_data(target_idx) {
+                    let changed = item.focused != slot.focused
+                        || item.maximized != slot.maximized
+                        || item.parked != entry.parked
+                        || (item.x_px - slot.x_px).abs() > 0.01
+                        || (item.width_px - slot.width_px).abs() > 0.01;
+                    if changed {
+                        item.focused = slot.focused;
+                        item.maximized = slot.maximized;
+                        item.parked = entry.parked;
+                        item.x_px = slot.x_px;
+                        item.width_px = slot.width_px;
+                        vec_rows.set_row_data(target_idx, item.clone());
+                    }
+                    if slot.focused {
+                        focused_index = target_idx;
+                        self.focused = slot.id;
+                        focused_session = Some(item.session);
+                    }
+                }
+            } else {
+                let (ui, mut item) = PaneUi::new(slot.id);
+                item.focused = slot.focused;
+                item.maximized = slot.maximized;
+                item.parked = entry.parked;
+                item.x_px = slot.x_px;
+                item.width_px = slot.width_px;
+                if slot.focused {
+                    focused_index = target_idx;
+                    self.focused = slot.id;
+                    focused_session = Some(item.session.clone());
+                }
+                self.columns.insert(target_idx, ui);
+                vec_rows.insert(target_idx, item);
+            }
+        }
+
+        let strip_global = self.window.global::<slint_ui::Strip>();
+        strip_global.set_focused_index(i32::try_from(focused_index).unwrap_or(0));
+        strip_global.set_focused_id(slint_pane_id(self.focused));
+        strip_global.set_scroll_x(strip.scroll_x);
+        strip_global.set_total_width(strip.total_width_px);
+        strip_global.set_multiple_open(strip.slots.len() > 1);
+        let waiting_left: Vec<slint_ui::PaneId> = strip
+            .waiting_left
+            .iter()
+            .map(|&id| slint_pane_id(id))
+            .collect();
+        let waiting_right: Vec<slint_ui::PaneId> = strip
+            .waiting_right
+            .iter()
+            .map(|&id| slint_pane_id(id))
+            .collect();
+        strip_global.set_waiting_left(ModelRc::new(VecModel::from(waiting_left)));
+        strip_global.set_waiting_right(ModelRc::new(VecModel::from(waiting_right)));
+        if let Some(session) = focused_session {
+            strip_global.set_focused_session(session);
+        }
+    }
+
+    fn session(
+        &mut self,
+        column: PaneId,
+        old: Option<&present::Session>,
+        session: &present::Session,
+    ) {
+        let index = self.ensure_column(column);
+        let mut synced_session = None;
+        self.update_column(index, |item| {
+            let next = match old {
+                Some(old) => session.sync(old, item.session.clone(), &self.drawing),
+                None => session.to_slint(&self.drawing),
+            };
+            synced_session = Some(next.clone());
+            item.session = next;
+        });
+        if column == self.focused
+            && let Some(shown) = synced_session
+        {
+            self.window
+                .global::<slint_ui::Strip>()
+                .set_focused_session(shown);
+        }
+    }
+
+    fn composer(
+        &mut self,
+        column: PaneId,
+        old: Option<&present::Composer>,
+        composer: &present::Composer,
+    ) {
+        let index = self.ensure_column(column);
+        self.update_column(index, |item| {
+            item.composer = match old {
+                Some(old) => composer.sync(old, item.composer.clone(), &self.drawing),
+                None => composer.to_slint(&self.drawing),
+            };
+        });
+    }
+
+    fn prompt(&mut self, column: PaneId, old: Option<&present::Prompt>, prompt: &present::Prompt) {
+        let index = self.ensure_column(column);
+        self.update_column(index, |item| {
+            item.prompt = match old {
+                Some(old) => prompt.sync(old, item.prompt.clone(), &self.drawing),
+                None => prompt.to_slint(&self.drawing),
+            };
+        });
+        self.drawing.order_side(column, None, Some(prompt), None);
+        if let Some(col) = self.columns.get_mut(index) {
+            col.prompt = Some(prompt.clone());
+        }
+    }
+
+    fn peek(&mut self, column: PaneId, old: Option<&present::Peek>, peek: &present::Peek) {
+        let index = self.ensure_column(column);
+        self.update_column(index, |item| {
+            item.peek = match old {
+                Some(old) => peek.sync(old, item.peek.clone(), &self.drawing),
+                None => peek.to_slint(&self.drawing),
+            };
+        });
+    }
+
+    fn changes(
+        &mut self,
+        column: PaneId,
+        old: Option<&present::Changes>,
+        changes: &present::Changes,
+    ) {
+        let index = self.ensure_column(column);
+        let same_diff = self
+            .columns
+            .get(index)
+            .and_then(|col| col.changes.as_ref())
+            .is_some_and(|prev| diff_signature_matches(prev, changes));
+        let changed_rows: Option<Vec<bool>> = same_diff
+            .then(|| {
+                old.map(|old| {
+                    changes
+                        .diff
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| old.diff.get(i) != Some(row))
+                        .collect()
+                })
+            })
+            .flatten();
+        self.update_column(index, |item| {
+            item.changes = match old {
+                Some(old) => changes.sync(old, item.changes.clone(), &self.drawing),
+                None => changes.to_slint(&self.drawing),
+            };
+        });
+        if !changes.open || changes.file_path.is_empty() || changes.diff.is_empty() {
+            if let Some(col) = self.columns.get_mut(index) {
+                col.diff_coloured = None;
+            }
+        } else if same_diff {
+            let coloured = self
+                .columns
+                .get(index)
+                .and_then(|col| col.diff_coloured.as_ref())
+                .filter(|coloured| {
+                    coloured.generation == self.drawing.generation
+                        && coloured.path == changes.file_path
+                })
+                .map(|coloured| coloured.rows.clone());
+            if let Some(rows) = coloured {
+                self.apply_diff_colours(index, &rows, changed_rows.as_deref());
+            }
+        } else {
+            if let Some(col) = self.columns.get_mut(index) {
+                col.diff_coloured = None;
+            }
+            self.order_diff(column, changes);
+        }
+        if let Some(col) = self.columns.get_mut(index) {
+            col.changes = Some(changes.clone());
+        }
+    }
+
+    fn side(&mut self, column: PaneId, old: Option<&present::Side>, side: &present::Side) {
+        let index = self.ensure_column(column);
+        self.update_column(index, |item| {
+            item.side = match old {
+                Some(old) => side.sync(old, item.side.clone(), &self.drawing),
+                None => side.to_slint(&self.drawing),
+            };
+        });
+        self.drawing.order_side(column, Some(side), None, None);
+        if let Some(col) = self.columns.get_mut(index) {
+            col.side = Some(side.clone());
+        }
+    }
+
+    fn transcript(
+        &mut self,
+        column: PaneId,
+        old: Option<&present::Transcript>,
+        transcript: &present::Transcript,
+    ) {
+        let index = self.ensure_column(column);
+        self.update_column(index, |item| {
+            item.transcript = match old {
+                Some(old) => transcript.sync(old, item.transcript.clone(), &self.drawing),
+                None => transcript.to_slint(&self.drawing),
+            };
+        });
     }
 
     fn markdown_preview(
         &mut self,
+        column: PaneId,
         old: Option<&present::MarkdownPreview>,
         preview: &present::MarkdownPreview,
     ) {
-        model::apply_markdownpreview(&self.window, old, preview, &self.drawing);
-        self.drawing.order_side(None, None, Some(preview));
-        self.markdown_preview = Some(preview.clone());
+        let index = self.ensure_column(column);
+        self.update_column(index, |item| {
+            item.markdown_preview = match old {
+                Some(old) => preview.sync(old, item.markdown_preview.clone(), &self.drawing),
+                None => preview.to_slint(&self.drawing),
+            };
+        });
+        self.drawing.order_side(column, None, None, Some(preview));
+        if let Some(col) = self.columns.get_mut(index) {
+            col.markdown_preview = Some(preview.clone());
+        }
     }
 
-    fn entries(&mut self, change: EntriesChange) {
+    fn entries(&mut self, column: PaneId, change: EntriesChange) {
         self.drain_image_accesses();
         match change {
             EntriesChange::Reset(entries) => {
-                // Close any lightbox from the previous session so its image does not stay pinned.
-                self.window.global::<slint_ui::Lightbox>().invoke_close();
-                // Shown plain at once, coloured as the thread gets to it.
-                self.drawing.renew();
+                // Close any lightbox from the previous session if this is the only column.
+                if self.columns.len() <= 1 {
+                    self.window.global::<slint_ui::Lightbox>().invoke_close();
+                }
+                let col_idx = self.ensure_column(column);
                 let rows: Vec<slint_ui::Entry> = entries
                     .iter()
                     .map(|entry| entry.to_slint(&self.drawing))
                     .collect();
-                self.rows().set_vec(rows);
-                self.shown = entries;
-                self.order_all();
+                if let Some(col) = self.columns.get_mut(col_idx) {
+                    col.rows().set_vec(rows);
+                    col.shown = entries;
+                    for (row, entry) in col.shown.iter().enumerate().rev() {
+                        order_changed(&self.drawing, column, row, None, entry);
+                    }
+                }
             }
             EntriesChange::Push(entry) => {
-                order_changed(&self.drawing, self.shown.len(), None, &entry);
-                self.rows().push(entry.to_slint(&self.drawing));
-                self.shown.push(entry);
+                let col_idx = self.ensure_column(column);
+                if let Some(col) = self.columns.get_mut(col_idx) {
+                    order_changed(&self.drawing, column, col.shown.len(), None, &entry);
+                    col.rows().push(entry.to_slint(&self.drawing));
+                    col.shown.push(entry);
+                }
             }
-            EntriesChange::Set(index, entry) => self.set_entry(index, entry),
+            EntriesChange::Set(index, entry) => self.set_entry(column, index, entry),
         }
     }
 
@@ -850,44 +1183,60 @@ impl Frontend for SlintFrontend {
         let window = &self.window;
         match command {
             Command::Copy(text) => window.invoke_copy_text(text.into()),
-            Command::SetDraft(text) => window.global::<slint_ui::Composer>().set_draft(text.into()),
-            Command::AppendDraft(text) => {
-                let composer = window.global::<slint_ui::Composer>();
-                let draft = composer.get_draft();
-                let joined = if draft.trim().is_empty() {
-                    text
-                } else {
-                    format!("{}\n\n{text}", draft.trim_end())
-                };
-                composer.set_draft(joined.into());
-            }
-            Command::FocusComposer => {
-                let composer = window.global::<slint_ui::Composer>();
-                composer.set_focus_serial(composer.get_focus_serial().wrapping_add(1));
-            }
-            Command::FocusSide => {
-                let side = window.global::<slint_ui::Side>();
-                side.set_focus_wanted(true);
-                side.set_focus_serial(side.get_focus_serial().wrapping_add(1));
+            Command::Pane(column, column_command) => {
+                let idx = self.ensure_column(column);
+                self.update_column(idx, |item| match column_command {
+                    PaneCommand::SetDraft(text) => {
+                        item.draft = text.into();
+                        item.draft_serial = item.draft_serial.wrapping_add(1);
+                    }
+                    PaneCommand::FocusComposer => {
+                        item.focus_composer_serial = item.focus_composer_serial.wrapping_add(1);
+                    }
+                    PaneCommand::FocusSide => {
+                        item.side_focus_wanted = true;
+                        item.focus_side_serial = item.focus_side_serial.wrapping_add(1);
+                    }
+                    PaneCommand::ScrollToEnd => {
+                        item.scroll_to_end_serial = item.scroll_to_end_serial.wrapping_add(1);
+                    }
+                    PaneCommand::OpenAtEnd => {
+                        item.opened_serial = item.opened_serial.wrapping_add(1);
+                    }
+                    PaneCommand::ShowTasks => {
+                        item.tasks_wanted = item.tasks_wanted.wrapping_add(1);
+                    }
+                    PaneCommand::ModelIndex(index) => {
+                        item.model_index = index;
+                        item.menu_index_serial = item.menu_index_serial.wrapping_add(1);
+                    }
+                    PaneCommand::ModeIndex(index) => {
+                        item.mode_index = index;
+                        item.menu_index_serial = item.menu_index_serial.wrapping_add(1);
+                    }
+                    PaneCommand::EffortIndex(index) => {
+                        item.effort_index = index;
+                        item.menu_index_serial = item.menu_index_serial.wrapping_add(1);
+                    }
+                    PaneCommand::OpenMenu(Menu::Model) => {
+                        item.model_menu_serial = item.model_menu_serial.wrapping_add(1);
+                    }
+                    PaneCommand::OpenMenu(Menu::Effort) => {
+                        item.effort_menu_serial = item.effort_menu_serial.wrapping_add(1);
+                    }
+                    PaneCommand::AskRename => {
+                        item.rename_serial = item.rename_serial.wrapping_add(1);
+                    }
+                    PaneCommand::Reviewing(reviewing) => {
+                        item.reviewing = reviewing;
+                        item.reviewing_serial = item.reviewing_serial.wrapping_add(1);
+                    }
+                });
             }
             Command::ClearSelection => {
                 window
                     .global::<slint_ui::TextSelection>()
                     .set_owner(SharedString::default());
-            }
-            Command::ScrollToEnd => {
-                let transcript = window.global::<slint_ui::Transcript>();
-                transcript.set_scroll_to_end_serial(
-                    transcript.get_scroll_to_end_serial().wrapping_add(1),
-                );
-            }
-            Command::OpenAtEnd => {
-                let transcript = window.global::<slint_ui::Transcript>();
-                transcript.set_opened_serial(transcript.get_opened_serial().wrapping_add(1));
-            }
-            Command::ShowTasks => {
-                let session = window.global::<slint_ui::Session>();
-                session.set_tasks_wanted(session.get_tasks_wanted().wrapping_add(1));
             }
             Command::ProjectsOpened => {
                 let sessions = window.global::<slint_ui::Sessions>();
@@ -913,37 +1262,27 @@ impl Frontend for SlintFrontend {
                 let nav = window.global::<slint_ui::Nav>();
                 nav.set_new_project_serial(nav.get_new_project_serial().wrapping_add(1));
             }
-            Command::ModelIndex(index) => {
-                window.global::<slint_ui::Session>().set_model_index(index);
-            }
-            Command::ModeIndex(index) => {
-                window.global::<slint_ui::Session>().set_mode_index(index);
-            }
-            Command::EffortIndex(index) => {
-                window.global::<slint_ui::Session>().set_effort_index(index);
-            }
-            Command::RequestAttention => request_attention(window.window()),
-            Command::AskRename => window.global::<slint_ui::Session>().set_rename_dialog(true),
-            Command::OpenMenu(menu) => {
-                let session = window.global::<slint_ui::Session>();
-                match menu {
-                    Menu::Model => session
-                        .set_model_menu_serial(session.get_model_menu_serial().wrapping_add(1)),
-                    Menu::Effort => session
-                        .set_effort_menu_serial(session.get_effort_menu_serial().wrapping_add(1)),
+            Command::CloseOldestPrompt(prompt) => {
+                let strip = window.global::<slint_ui::Strip>();
+                match prompt {
+                    Some((title, cap)) => {
+                        strip.set_close_oldest_title(title.into());
+                        strip.set_close_oldest_limit(i32::try_from(cap).unwrap_or(10));
+                    }
+                    None => {
+                        strip.set_close_oldest_title("".into());
+                    }
                 }
             }
-            Command::Reviewing(reviewing) => {
-                window.global::<slint_ui::Prompt>().set_reviewing(reviewing);
-            }
+            Command::RequestAttention => request_attention(window.window()),
             Command::ComposerHeight(height_px) => {
-                let composer = window.global::<slint_ui::Composer>();
+                let shell = window.global::<slint_ui::Shell>();
                 match height_px {
                     Some(height_px) => {
-                        composer.set_chosen_height(f32::from(height_px));
-                        composer.set_size(slint_ui::ComposerSize::Chosen);
+                        shell.set_chosen_composer_height(f32::from(height_px));
+                        shell.set_composer_uses_chosen_height(true);
                     }
-                    None => composer.set_size(slint_ui::ComposerSize::Fit),
+                    None => shell.set_composer_uses_chosen_height(false),
                 }
             }
             Command::TextSize(pixels) => window.global::<slint_ui::Theme>().set_base_size(pixels),
@@ -998,13 +1337,6 @@ impl Frontend for SlintFrontend {
                 tracing::debug!(%name, "the browser demo stays on its demo daemon");
             }
         }
-    }
-
-    fn draft(&self) -> String {
-        self.window
-            .global::<slint_ui::Composer>()
-            .get_draft()
-            .into()
     }
 }
 
@@ -1077,9 +1409,13 @@ pub(crate) fn plain(text: &str) -> slint::StyledText {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drawing, Place, colourist, present};
+    use super::{Drawing, PaneId, Place, colourist, present};
 
-    const AT: Place = Place::Entry { row: 0, block: 0 };
+    const AT: Place = Place::Entry {
+        column: PaneId::FIRST,
+        row: 0,
+        block: 0,
+    };
 
     fn drawing() -> (Drawing, colourist::Colourist) {
         let (events, _received) = async_channel::unbounded();
@@ -1127,6 +1463,7 @@ mod tests {
         let elsewhere = colourist::ColouredBlock {
             job: colourist::Job {
                 place: Place::Side {
+                    column: PaneId::FIRST,
                     exchange: 0,
                     block: 0,
                 },

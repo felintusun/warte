@@ -132,32 +132,28 @@ use crate::present::model as present;
             }
         }
         out.push("        }\n    }".to_owned());
-        // A row brought in line in place: its lists keep their models.
-        if record.fields.iter().any(|field| field.kind.is_list()) {
-            out.push(
-                "    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {"
-                    .to_owned(),
-            );
-            out.push("        let mut row = self.to_slint(images);".to_owned());
-            for (_, drawn) in DRAWN_BY_THE_WINDOW
-                .iter()
-                .filter(|(record, _)| record == name)
-            {
-                let f = snake(drawn);
+        // A value brought in line in place: unchanged fields stay untouched and list fields keep
+        // their models without allocating throwaway copies.
+        out.push(
+            "    fn sync(&self, old: &Self, shown: Self::Slint, images: &Drawing) -> Self::Slint {"
+                .to_owned(),
+        );
+        out.push("        let mut row = shown;".to_owned());
+        for field in &record.fields {
+            let f = snake(&field.name);
+            if DRAWN_BY_THE_WINDOW.contains(&(name.as_str(), field.name.as_str())) {
                 out.push(format!(
-                    "        if keeps_colours(old, self, images) {{\n            row.{f} = shown.{f};\n        }}"
+                    "        if !keeps_colours(old, self, images) {{\n            row.{f} = md_body(self, images);\n        }}"
+                ));
+            } else if DIAGRAM_BY_THE_WINDOW.contains(&(name.as_str(), field.name.as_str())) {
+                out.push(format!("        row.{f} = md_diagram(self, images);"));
+            } else {
+                out.push(format!(
+                    "        if old.{f} != self.{f} {{\n            row.{f} = self.{f}.sync(&old.{f}, row.{f}, images);\n        }}"
                 ));
             }
-            for field in record.fields.iter().filter(|field| field.kind.is_list()) {
-                let f = snake(&field.name);
-                out.push(format!(
-                    "        row.{f} = resync(&shown.{f}, &old.{f}, &self.{f}, images).unwrap_or(shown.{f});"
-                ));
-            }
-            out.push("        row\n    }\n}\n".to_owned());
-        } else {
-            out.push("}\n".to_owned());
         }
+        out.push("        row\n    }\n}\n".to_owned());
     }
     for record in &model.globals {
         let name = &record.name;

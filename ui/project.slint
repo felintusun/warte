@@ -3,7 +3,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { FocusArea, LiveState, Program, SessionRow, SessionRowKind } from "types.slint";
-import { Clipboard, Focus, Nav, Preferences, Session, Sessions } from "state.slint";
+import { Clipboard, Focus, Nav, Preferences, SessionActions, Sessions, Strip } from "state.slint";
 import { AgentCount, AreaFence, Caption, Field, Icon, IconButton, LiveDot, Pressable, ProgramMark, Small, TextButton, Title } from "widgets.slint";
 
 // One of a session menu's choices.
@@ -275,7 +275,7 @@ component RunningRow inherits Rectangle {
             horizontal-stretch: 0;
             accessible-label: root.entry.agents == 1 ? "1 agent running, show it"
                 : "\{root.entry.agents} agents running, show them";
-            clicked => { Session.tasks-wanted += 1; }
+            clicked => { SessionActions.show-tasks(Strip.focused-id); }
             AgentCount {
                 agents: root.entry.agents;
                 padding-left: Theme.space-s;
@@ -429,7 +429,7 @@ export component ProjectPage inherits Rectangle {
                             overflow: elide;
                         }
                         Caption {
-                            text: Session.cwd != "" ? Session.cwd : Nav.project-folder;
+                            text: Strip.focused-session.cwd != "" ? Strip.focused-session.cwd : Nav.project-folder;
                             min-width: 0px;
                             overflow: elide;
                         }

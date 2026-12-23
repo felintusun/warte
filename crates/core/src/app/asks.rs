@@ -76,11 +76,16 @@ impl<F: Frontend> App<F> {
     /// Takes the waiting request you answered, if it is still the one shown, so that an answer
     /// meant for a request cancelled or replaced meanwhile isn't given to the next.
     pub(super) fn take_ask(&mut self, request: &RequestId) -> Option<Ask> {
-        if self.asks.front().is_some_and(|ask| &ask.request == request) {
-            return self.asks.pop_front();
+        if self
+            .pane
+            .asks
+            .front()
+            .is_some_and(|ask| &ask.request == request)
+        {
+            return self.pane.asks.pop_front();
         }
         tracing::warn!(%request, "an answer for a request no longer shown");
-        self.redraw.prompt = true;
+        self.pane.dirty.prompt = true;
         None
     }
 
@@ -107,7 +112,7 @@ impl<F: Frontend> App<F> {
         {
             // A mode it switches to is shown in the menu at once.
             if let wire::Suggestion::SetMode { mode } = rule {
-                self.status.modes.claude_in(mode.clone());
+                self.pane.status.modes.claude_in(mode.clone());
             }
             updated_permissions.push(PermissionUpdate::Offered(offered.raw.clone()));
         }
@@ -156,7 +161,7 @@ impl<F: Frontend> App<F> {
             }
         };
         if interrupt {
-            self.status.stop_asked = self.status.turns.under_way();
+            self.pane.status.stop_asked = self.pane.status.turns.under_way();
         }
         let response = PermissionResult::Deny { message, interrupt };
         self.answer(&ask, response, ToolState::Denied);
@@ -182,13 +187,13 @@ impl<F: Frontend> App<F> {
                     Some(input) => input,
                     None => {
                         tracing::warn!(%request, "a plan approved for an agent's call");
-                        self.asks.push_front(ask);
+                        self.pane.asks.push_front(ask);
                         return;
                     }
                 }
             }
         };
-        self.status.modes.claude_in(Mode::Known(mode));
+        self.pane.status.modes.claude_in(Mode::Known(mode));
         let response = PermissionResult::Allow {
             updated_input,
             updated_permissions: vec![PermissionUpdate::SetMode {
@@ -203,7 +208,7 @@ impl<F: Frontend> App<F> {
         let Some(Ask {
             kind: AskKind::Questions { asked, picked, .. },
             ..
-        }) = self.asks.front_mut()
+        }) = self.pane.asks.front_mut()
         else {
             return;
         };
@@ -223,19 +228,19 @@ impl<F: Frontend> App<F> {
         if let Some(pick) = picks.get_mut(option) {
             *pick = !was;
         }
-        self.redraw.prompt = true;
+        self.pane.dirty.prompt = true;
     }
 
     pub(super) fn set_other(&mut self, question: usize, text: String) {
         if let Some(Ask {
             kind: AskKind::Questions { other, .. },
             ..
-        }) = self.asks.front_mut()
+        }) = self.pane.asks.front_mut()
             && let Some(slot) = other.get_mut(question)
         {
             *slot = text;
             // Writing something answers the question: its tab is marked.
-            self.redraw.prompt = true;
+            self.pane.dirty.prompt = true;
         }
     }
 
@@ -243,7 +248,7 @@ impl<F: Frontend> App<F> {
         if let Some(Ask {
             kind: AskKind::Questions { notes, .. },
             ..
-        }) = self.asks.front_mut()
+        }) = self.pane.asks.front_mut()
             && let Some(slot) = notes.get_mut(question)
         {
             *slot = text;
@@ -269,7 +274,7 @@ impl<F: Frontend> App<F> {
                     Some(input) => input,
                     None => {
                         tracing::warn!(%request, "questions answered for an agent's call");
-                        self.asks.push_front(ask);
+                        self.pane.asks.push_front(ask);
                         return;
                     }
                 }
@@ -286,10 +291,10 @@ impl<F: Frontend> App<F> {
         if let Some(Ask {
             kind: AskKind::Plan { parts, editing, .. },
             ..
-        }) = self.asks.front_mut()
+        }) = self.pane.asks.front_mut()
         {
             *editing = section.filter(|&section| section < parts.len());
-            self.redraw.prompt = true;
+            self.pane.dirty.prompt = true;
         }
     }
 
@@ -297,13 +302,13 @@ impl<F: Frontend> App<F> {
         if let Some(Ask {
             kind: AskKind::Plan { parts, editing, .. },
             ..
-        }) = self.asks.front_mut()
+        }) = self.pane.asks.front_mut()
         {
             if let Some(part) = parts.get_mut(section) {
                 text.trim().clone_into(&mut part.comment);
             }
             *editing = None;
-            self.redraw.prompt = true;
+            self.pane.dirty.prompt = true;
         }
     }
 
@@ -326,14 +331,14 @@ impl<F: Frontend> App<F> {
     pub(super) fn answered(&mut self, ask: &Ask, state: ToolState) {
         tracing::info!(request = %ask.request, ?state, "answered a permission request");
         if let Some(id) = &ask.tool_use {
-            self.chat.set_tool_state(id, state);
+            self.pane.chat.set_tool_state(id, state);
         }
-        self.status.doing = Doing::Working;
-        self.redraw.prompt = true;
-        self.redraw.menus = true;
+        self.pane.status.doing = Doing::Working;
+        self.pane.dirty.prompt = true;
+        self.pane.dirty.menus = true;
         // The prompt (and the field in it that had the focus) is gone: the writing goes on in
         // the composer, unless another request waits.
-        if self.asks.is_empty() {
+        if self.pane.asks.is_empty() {
             self.view.focus_composer();
         }
     }
@@ -350,8 +355,8 @@ impl<F: Frontend> App<F> {
     ) {
         tracing::info!(%tool, "claude asks for permission");
         if let Some(id) = &tool_use {
-            self.chat.show_asked(id, &tool, &input);
-            self.chat.set_tool_state(id, ToolState::Awaiting);
+            self.pane.chat.show_asked(id, &tool, &input);
+            self.pane.chat.set_tool_state(id, ToolState::Awaiting);
         }
         // Questions and plans have their own prompts; one that doesn't parse is asked about as
         // any tool is.
@@ -388,12 +393,12 @@ impl<F: Frontend> App<F> {
             suggestions,
             description,
         });
-        self.asks.push_back(Ask {
+        self.pane.asks.push_back(Ask {
             request,
             tool_use,
             kind,
         });
-        self.redraw.prompt = true;
+        self.pane.dirty.prompt = true;
     }
 
     /// Shows an ACP agent's question whether its call may go ahead, with its choices.
@@ -405,31 +410,41 @@ impl<F: Frontend> App<F> {
         options: Vec<AcpOption>,
     ) {
         tracing::info!(title = %call.title, "the agent asks for permission");
-        self.chat.acp_call(&tool_use, &call, None);
-        self.chat.set_tool_state(&tool_use, ToolState::Awaiting);
-        self.asks.push_back(Ask {
+        self.pane.chat.acp_call(&tool_use, &call, None);
+        self.pane
+            .chat
+            .set_tool_state(&tool_use, ToolState::Awaiting);
+        self.pane.asks.push_back(Ask {
             request,
             tool_use: Some(tool_use),
             kind: AskKind::Acp { call, options },
         });
-        self.redraw.prompt = true;
+        self.pane.dirty.prompt = true;
     }
 
     /// Takes back a request the process no longer waits for, as when the turn was interrupted.
     pub(super) fn cancel(&mut self, request: &RequestId) {
-        if let Some(at) = self.asks.iter().position(|ask| &ask.request == request)
-            && let Some(ask) = self.asks.remove(at)
+        if let Some(at) = self
+            .pane
+            .asks
+            .iter()
+            .position(|ask| &ask.request == request)
+            && let Some(ask) = self.pane.asks.remove(at)
             && let Some(id) = &ask.tool_use
         {
-            self.chat.set_tool_state(id, ToolState::Cancelled);
+            self.pane.chat.set_tool_state(id, ToolState::Cancelled);
         }
-        self.redraw.prompt = true;
+        self.pane.dirty.prompt = true;
     }
 
     /// Updates the conversation when another window answered `request` through the daemon.
     pub(super) fn resolve_ask(&mut self, request: &RequestId, allowed: bool) {
-        if let Some(at) = self.asks.iter().position(|ask| &ask.request == request)
-            && let Some(ask) = self.asks.remove(at)
+        if let Some(at) = self
+            .pane
+            .asks
+            .iter()
+            .position(|ask| &ask.request == request)
+            && let Some(ask) = self.pane.asks.remove(at)
         {
             let state = if allowed {
                 ToolState::Running
@@ -438,23 +453,26 @@ impl<F: Frontend> App<F> {
             };
             self.answered(&ask, state);
         } else {
-            self.redraw.prompt = true;
+            self.pane.dirty.prompt = true;
         }
     }
 
     /// Says why the process ended without being asked to, as far as it said.
     pub(super) fn ended(&mut self, code: Option<i32>) {
-        self.process = None;
-        let under_way = self.status.turns.under_way();
+        self.pane.process = None;
+        let under_way = self.pane.status.turns.under_way();
         self.forget_process();
-        self.chat.end_turn();
+        self.pane.chat.end_turn();
         if under_way || code != Some(0) {
             let how = match code {
                 Some(code) => format!(" (exit code {code})"),
                 None => " (killed)".to_owned(),
             };
-            let mut lines = vec![format!("{} stopped{how}.", self.status.backend.program())];
-            lines.extend(self.log.iter().cloned());
+            let mut lines = vec![format!(
+                "{} stopped{how}.",
+                self.pane.status.backend.program()
+            )];
+            lines.extend(self.pane.log.iter().cloned());
             lines.push("Sending a message starts it again.".to_owned());
             self.fail(lines.join("\n"));
         }

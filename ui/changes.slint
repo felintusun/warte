@@ -4,20 +4,22 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, DiffRow, DiffRowKind, FocusArea } from "types.slint";
-import { Changes, Composer, Focus, Preferences, Session } from "state.slint";
+import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, Changes, ChangeWho, DiffRow, DiffRowKind, FocusArea } from "types.slint";
+import { ChangesActions, Focus, PaneId, Preferences } from "state.slint";
 import { Caption, Icon, IconButton, KeySheet, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 
 component ScopeButton inherits Pressable {
+    in property <PaneId> pane-id;
+    in property <ChangeScope> current;
     in property <ChangeScope> scope;
     in property <string> text;
-    selected: Changes.scope == root.scope;
+    selected: root.current == root.scope;
     height: Theme.chip;
     border-radius: Theme.radius-m;
     accessible-role: tab;
     accessible-label: root.text;
-    clicked => { Changes.choose-scope(root.scope); }
+    clicked => { ChangesActions.choose-scope(root.pane-id, root.scope); }
     HorizontalLayout {
         padding-left: Theme.space-s;
         padding-right: Theme.space-s;
@@ -33,14 +35,16 @@ component ScopeButton inherits Pressable {
 }
 
 component LayoutButton inherits Pressable {
+    in property <PaneId> pane-id;
+    in property <ChangeLayout> current;
     in property <ChangeLayout> layout;
     in property <string> text;
-    selected: Changes.layout == root.layout;
+    selected: root.current == root.layout;
     height: Theme.chip;
     border-radius: Theme.radius-m;
     accessible-role: tab;
     accessible-label: root.text;
-    clicked => { Changes.choose-layout(root.layout); }
+    clicked => { ChangesActions.choose-layout(root.pane-id, root.layout); }
     HorizontalLayout {
         padding-left: Theme.space-s;
         padding-right: Theme.space-s;
@@ -56,15 +60,17 @@ component LayoutButton inherits Pressable {
 }
 
 component FileRow inherits Pressable {
+    in property <PaneId> pane-id;
+    in property <string> agent-name;
     in property <ChangedFile> file;
     selected: root.file.selected;
     accessible-label: root.file.path;
     accessible-description: root.who-words + ", +\{root.file.added} −\{root.file.removed}"
         + (root.file.review == ChangeReview.reviewed ? ", reviewed" : root.file.review == ChangeReview.changed-since ? ", changed since you reviewed it" : "");
-    clicked => { Changes.select(root.file.index); }
-    property <string> who-words: root.file.who == ChangeWho.agent ? Session.agent-name + "'s edit"
+    clicked => { ChangesActions.select(root.pane-id, root.file.index); }
+    property <string> who-words: root.file.who == ChangeWho.agent ? root.agent-name + "'s edit"
         : root.file.who == ChangeWho.command ? "by a command"
-        : root.file.who == ChangeWho.both ? Session.agent-name + " and a command"
+        : root.file.who == ChangeWho.both ? root.agent-name + " and a command"
         : "between turns";
     HorizontalLayout {
         padding: Theme.space-s;
@@ -129,6 +135,7 @@ component FileRow inherits Pressable {
 // diff's one Tab stop, and only it, a hovered line or a line with a comment shows the comment
 // button. Enter or C comments on the line, Delete removes its comment.
 component DiffRowView inherits VerticalLayout {
+    in property <PaneId> pane-id;
     in property <DiffRow> diff-line;
     in property <int> index;
     in property <int> count;
@@ -147,7 +154,7 @@ component DiffRowView inherits VerticalLayout {
     property <string> number: root.diff-line.new != "" ? root.diff-line.new : root.diff-line.old;
     function comment() {
         if root.commentable {
-            Changes.edit-comment(root.index);
+            ChangesActions.edit-comment(root.pane-id, root.index);
         }
     }
     // The editor kept or dropped its comment, taking the focus with it: the line takes it back.
@@ -196,7 +203,7 @@ component DiffRowView inherits VerticalLayout {
                     return accept;
                 }
                 if event.text == Key.Delete && root.diff-line.comment != "" {
-                    Changes.set-comment(root.index, "");
+                    ChangesActions.set-comment(root.pane-id, root.index, "");
                     return accept;
                 }
                 return reject;
@@ -318,7 +325,7 @@ component DiffRowView inherits VerticalLayout {
                     accessible-role: none;
                     remove := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { Changes.set-comment(root.index, ""); }
+                        clicked => { ChangesActions.set-comment(root.pane-id, root.index, ""); }
                         if self.has-hover: Tooltip {
                             text: @markdown("Delete the comment (Delete)");
                         }
@@ -339,17 +346,20 @@ component DiffRowView inherits VerticalLayout {
         about: root.diff-line.text;
         save(text) => {
             root.refocus = true;
-            Changes.set-comment(root.index, text);
+            ChangesActions.set-comment(root.pane-id, root.index, text);
         }
         cancel => {
             root.refocus = true;
-            Changes.cancel-comment();
+            ChangesActions.cancel-comment(root.pane-id);
         }
     }
 }
 
 component FileList inherits ListView {
-    for file in Changes.files: VerticalLayout {
+    in property <PaneId> pane-id;
+    in property <string> agent-name;
+    in property <[ChangedFile]> files;
+    for file in root.files: VerticalLayout {
         if file.header != "": HorizontalLayout {
             padding-left: Theme.space-m;
             padding-top: Theme.space-s;
@@ -363,18 +373,25 @@ component FileList inherits ListView {
                 accessible-role: none;
             }
         }
-        FileRow { file: file; }
+        FileRow {
+            pane-id: root.pane-id;
+            agent-name: root.agent-name;
+            file: file;
+        }
     }
 }
 
 // The diff of the file picked, with its name and "Mark reviewed" above it.
 component DiffPane inherits VerticalLayout {
-    if Changes.file-path != "": HorizontalLayout {
+    in property <PaneId> pane-id;
+    in property <bool> pane-focused;
+    in property <Changes> changes;
+    if root.changes.file-path != "": HorizontalLayout {
         padding: Theme.space-s;
         padding-left: Theme.space-m;
         spacing: Theme.space-s;
         Text {
-            text: Changes.file-path;
+            text: root.changes.file-path;
             color: Theme.text;
             font-weight: 600;
             overflow: elide;
@@ -382,28 +399,28 @@ component DiffPane inherits VerticalLayout {
             horizontal-stretch: 1;
             vertical-alignment: center;
         }
-        if Changes.file-is-markdown: TextButton {
+        if root.changes.file-is-markdown: TextButton {
             text: "Review Markdown";
             icon: @image-url("@lucide/book-open.svg");
             has-icon: true;
-            clicked => { Changes.preview-markdown(); }
+            clicked => { ChangesActions.preview-markdown(root.pane-id); }
         }
         TextButton {
-            text: Changes.file-review == ChangeReview.reviewed ? "Reviewed"
-                : Changes.file-review == ChangeReview.changed-since ? "Changed since: mark again"
+            text: root.changes.file-review == ChangeReview.reviewed ? "Reviewed"
+                : root.changes.file-review == ChangeReview.changed-since ? "Changed since: mark again"
                 : "Mark reviewed";
-            label: Changes.file-review == ChangeReview.reviewed ? "Unmark reviewed" : self.text;
+            label: root.changes.file-review == ChangeReview.reviewed ? "Unmark reviewed" : self.text;
             may-shorten: true;
-            has-icon: Changes.file-review == ChangeReview.reviewed;
+            has-icon: root.changes.file-review == ChangeReview.reviewed;
             icon: @image-url("@lucide/check.svg");
-            clicked => { Changes.toggle-reviewed(); }
+            clicked => { ChangesActions.toggle-reviewed(root.pane-id); }
         }
     }
-    if Changes.diff-note != "": HorizontalLayout {
+    if root.changes.diff-note != "": HorizontalLayout {
         padding-left: Theme.space-m;
         padding-right: Theme.space-m;
         Caption {
-            text: Changes.diff-note;
+            text: root.changes.diff-note;
             wrap: word-wrap;
         }
     }
@@ -414,8 +431,8 @@ component DiffPane inherits VerticalLayout {
     // Another file was asked for from the keyboard: its first change takes the focus once its
     // diff is read.
     property <bool> landing;
-    property <int> rows: Changes.diff.length;
-    property <string> path: Changes.file-path;
+    property <int> rows: root.changes.diff.length;
+    property <string> path: root.changes.file-path;
     changed path => {
         root.cursor = -1;
     }
@@ -431,14 +448,14 @@ component DiffPane inherits VerticalLayout {
     changed wanted => { root.offer(); }
     init => { root.offer(); }
     function offer() {
-        if Focus.pending && Focus.wanted == FocusArea.conversation && root.rows > 0 {
+        if root.pane-focused && Focus.pending && Focus.wanted == FocusArea.conversation && root.rows > 0 {
             Focus.pending = false;
             root.go(root.cursor < 0 ? root.first-change() : root.cursor);
         }
     }
     function first-change() -> int {
-        return Changes.diff[0].kind == DiffRowKind.added || Changes.diff[0].kind == DiffRowKind.removed
-            ? 0 : max(0, Changes.diff[0].next-hunk);
+        return root.changes.diff[0].kind == DiffRowKind.added || root.changes.diff[0].kind == DiffRowKind.removed
+            ? 0 : max(0, root.changes.diff[0].next-hunk);
     }
     function go(row: int) {
         if root.rows == 0 {
@@ -451,7 +468,7 @@ component DiffPane inherits VerticalLayout {
     function to-file(file: int) {
         if file >= 0 {
             root.landing = true;
-            Changes.select(file);
+            ChangesActions.select(root.pane-id, file);
         }
     }
     FocusScope {
@@ -493,27 +510,27 @@ component DiffPane inherits VerticalLayout {
             if letters && event.text == "n" {
                 if root.cursor < 0 {
                     root.go(root.first-change());
-                } else if Changes.diff[at].next-hunk >= 0 {
-                    root.go(Changes.diff[at].next-hunk);
+                } else if root.changes.diff[at].next-hunk >= 0 {
+                    root.go(root.changes.diff[at].next-hunk);
                 }
                 return accept;
             }
             if letters && event.text == "p" {
-                if Changes.diff[at].previous-hunk >= 0 {
-                    root.go(Changes.diff[at].previous-hunk);
+                if root.changes.diff[at].previous-hunk >= 0 {
+                    root.go(root.changes.diff[at].previous-hunk);
                 }
                 return accept;
             }
             if letters && event.text == "]" {
-                root.to-file(Changes.next-file);
+                root.to-file(root.changes.next-file);
                 return accept;
             }
             if letters && event.text == "[" {
-                root.to-file(Changes.previous-file);
+                root.to-file(root.changes.previous-file);
                 return accept;
             }
             if letters && event.text == "r" {
-                Changes.toggle-reviewed();
+                ChangesActions.toggle-reviewed(root.pane-id);
                 return accept;
             }
             return reject;
@@ -521,8 +538,9 @@ component DiffPane inherits VerticalLayout {
         diff-list := ListView {
             width: parent.width;
             height: parent.height;
-            accessible-label: "Diff of " + Changes.file-path;
-            for row[index] in Changes.diff: DiffRowView {
+            accessible-label: "Diff of " + root.changes.file-path;
+            for row[index] in root.changes.diff: DiffRowView {
+                pane-id: root.pane-id;
                 diff-line: row;
                 index: index;
                 count: root.rows;
@@ -563,6 +581,11 @@ component DiffPane inherits VerticalLayout {
 }
 
 export component ChangesPanel inherits Rectangle {
+    in property <PaneId> pane-id;
+    in property <bool> pane-focused;
+    in property <Changes> changes;
+    in property <int> notes;
+    in property <string> agent-name;
     background: Theme.surface;
     // Narrow, the files go above the diff and header/footer controls wrap. Set on width/zoom
     // changes rather than bound directly so child padding doesn't feed back into width.
@@ -603,10 +626,10 @@ export component ChangesPanel inherits Rectangle {
                         text: "Changes";
                     }
                     Caption {
-                        text: Changes.files.length == 0 ? ""
-                            : Changes.reviewed > 0
-                            ? Changes.summary + " · \{Changes.reviewed} of \{Changes.files.length} reviewed"
-                            : Changes.summary;
+                        text: root.changes.files.length == 0 ? ""
+                            : root.changes.reviewed > 0
+                            ? root.changes.summary + " · \{root.changes.reviewed} of \{root.changes.files.length} reviewed"
+                            : root.changes.summary;
                         overflow: elide;
                         min-width: 0px;
                     }
@@ -615,11 +638,15 @@ export component ChangesPanel inherits Rectangle {
                     alignment: center;
                     spacing: Theme.space-xs;
                     LayoutButton {
+                        pane-id: root.pane-id;
+                        current: root.changes.layout;
                         layout: ChangeLayout.folders;
                         text: "Folders";
                         y: (parent.height - self.height) / 2;
                     }
                     LayoutButton {
+                        pane-id: root.pane-id;
+                        current: root.changes.layout;
                         layout: ChangeLayout.recent;
                         text: "Recent";
                         y: (parent.height - self.height) / 2;
@@ -633,16 +660,22 @@ export component ChangesPanel inherits Rectangle {
                     alignment: center;
                     spacing: Theme.space-xs;
                     ScopeButton {
+                        pane-id: root.pane-id;
+                        current: root.changes.scope;
                         scope: ChangeScope.turn;
                         text: "Last turn";
                         y: (parent.height - self.height) / 2;
                     }
                     ScopeButton {
+                        pane-id: root.pane-id;
+                        current: root.changes.scope;
                         scope: ChangeScope.since-looked;
                         text: "Since you looked";
                         y: (parent.height - self.height) / 2;
                     }
                     ScopeButton {
+                        pane-id: root.pane-id;
+                        current: root.changes.scope;
                         scope: ChangeScope.session;
                         text: "Whole session";
                         y: (parent.height - self.height) / 2;
@@ -652,7 +685,7 @@ export component ChangesPanel inherits Rectangle {
                     icon: @image-url("@lucide/x.svg");
                     label: "Back to the conversation (Esc)";
                     y: (parent.height - self.height) / 2;
-                    clicked => { Changes.close(); }
+                    clicked => { ChangesActions.close(root.pane-id); }
                 }
             }
             if root.narrow: FlexboxLayout {
@@ -661,22 +694,32 @@ export component ChangesPanel inherits Rectangle {
                 alignment: LayoutAlignment.start;
                 spacing: Theme.space-xs;
                 LayoutButton {
+                    pane-id: root.pane-id;
+                    current: root.changes.layout;
                     layout: ChangeLayout.folders;
                     text: "Folders";
                 }
                 LayoutButton {
+                    pane-id: root.pane-id;
+                    current: root.changes.layout;
                     layout: ChangeLayout.recent;
                     text: "Recent";
                 }
                 ScopeButton {
+                    pane-id: root.pane-id;
+                    current: root.changes.scope;
                     scope: ChangeScope.turn;
                     text: "Last turn";
                 }
                 ScopeButton {
+                    pane-id: root.pane-id;
+                    current: root.changes.scope;
                     scope: ChangeScope.since-looked;
                     text: "Since you looked";
                 }
                 ScopeButton {
+                    pane-id: root.pane-id;
+                    current: root.changes.scope;
                     scope: ChangeScope.session;
                     text: "Whole session";
                 }
@@ -686,13 +729,13 @@ export component ChangesPanel inherits Rectangle {
             height: 1px;
             background: Theme.divider;
         }
-        if Changes.note != "": HorizontalLayout {
+        if root.changes.note != "": HorizontalLayout {
             padding-left: root.narrow ? Theme.space-m : Theme.space-xl;
             padding-right: Theme.space-m;
             padding-top: Theme.space-xs;
             padding-bottom: Theme.space-xs;
             Small {
-                text: Changes.note;
+                text: root.changes.note;
                 color: Theme.text-secondary;
                 wrap: word-wrap;
                 min-width: 0px;
@@ -700,7 +743,7 @@ export component ChangesPanel inherits Rectangle {
             }
         }
         // Nothing changed in the scope picked: the heron waits, and the summary says so.
-        if Changes.files.length == 0: VerticalLayout {
+        if root.changes.files.length == 0: VerticalLayout {
             vertical-stretch: 1;
             alignment: center;
             spacing: Theme.space-m;
@@ -713,15 +756,18 @@ export component ChangesPanel inherits Rectangle {
                 accessible-role: none;
             }
             Text {
-                text: Changes.summary;
+                text: root.changes.summary;
                 color: Theme.text-secondary;
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
         }
-        if Changes.files.length > 0 && !root.stacked: HorizontalLayout {
+        if root.changes.files.length > 0 && !root.stacked: HorizontalLayout {
             vertical-stretch: 1;
             FileList {
+                pane-id: root.pane-id;
+                agent-name: root.agent-name;
+                files: root.changes.files;
                 width: min(340px, root.width * 40%);
             }
             Rectangle {
@@ -729,32 +775,41 @@ export component ChangesPanel inherits Rectangle {
                 background: Theme.divider;
             }
             DiffPane {
+                pane-id: root.pane-id;
+                pane-focused: root.pane-focused;
+                changes: root.changes;
                 horizontal-stretch: 1;
             }
         }
-        if Changes.files.length > 0 && root.stacked: VerticalLayout {
+        if root.changes.files.length > 0 && root.stacked: VerticalLayout {
             vertical-stretch: 1;
             FileList {
-                height: min(max(120px, Changes.files.length * 3.5rem), 30% * root.height);
+                pane-id: root.pane-id;
+                agent-name: root.agent-name;
+                files: root.changes.files;
+                height: min(max(120px, root.changes.files.length * 3.5rem), 30% * root.height);
             }
             Rectangle {
                 height: 1px;
                 background: Theme.divider;
             }
             DiffPane {
+                pane-id: root.pane-id;
+                pane-focused: root.pane-focused;
+                changes: root.changes;
                 vertical-stretch: 1;
             }
         }
-        if Changes.comments > 0: Rectangle {
+        if root.changes.comments > 0: Rectangle {
             height: 1px;
             background: Theme.divider;
         }
-        if Changes.comments > 0 && !root.narrow: HorizontalLayout {
+        if root.changes.comments > 0 && !root.narrow: HorizontalLayout {
             padding: Theme.space-m;
             padding-left: Theme.space-xl;
             spacing: Theme.space-m;
             Caption {
-                text: !Changes.can-send ? "Continue this session here to send comments." : "";
+                text: !root.changes.can-send ? "Continue this session here to send comments." : "";
                 color: Theme.warning-text;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -762,25 +817,25 @@ export component ChangesPanel inherits Rectangle {
                 wrap: word-wrap;
             }
             TextButton {
-                enabled: Changes.can-send;
-                text: Composer.notes == 1 ? "Send note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}";
-                label: Changes.can-send
-                    ? (Composer.notes == 1 ? "Send the note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}")
+                enabled: root.changes.can-send;
+                text: root.notes == 1 ? "Send note to \{root.agent-name}" : "Send \{root.notes} notes to \{root.agent-name}";
+                label: root.changes.can-send
+                    ? (root.notes == 1 ? "Send the note to \{root.agent-name}" : "Send \{root.notes} notes to \{root.agent-name}")
                     : "Cannot send notes while watching a session in another window";
                 may-shorten: true;
-                primary: Changes.can-send;
+                primary: root.changes.can-send;
                 y: (parent.height - self.height) / 2;
                 clicked => {
-                    if Changes.can-send {
-                        Changes.send-comments();
+                    if root.changes.can-send {
+                        ChangesActions.send-comments(root.pane-id);
                     }
                 }
             }
         }
-        if Changes.comments > 0 && root.narrow: VerticalLayout {
+        if root.changes.comments > 0 && root.narrow: VerticalLayout {
             padding: Theme.space-m;
             spacing: Theme.space-xs;
-            if !Changes.can-send: Caption {
+            if !root.changes.can-send: Caption {
                 text: "Continue this session here to send comments.";
                 color: Theme.warning-text;
                 wrap: word-wrap;
@@ -789,16 +844,16 @@ export component ChangesPanel inherits Rectangle {
             HorizontalLayout {
                 alignment: end;
                 TextButton {
-                    enabled: Changes.can-send;
-                    text: Composer.notes == 1 ? "Send note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}";
-                    label: Changes.can-send
-                        ? (Composer.notes == 1 ? "Send the note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}")
+                    enabled: root.changes.can-send;
+                    text: root.notes == 1 ? "Send note to \{root.agent-name}" : "Send \{root.notes} notes to \{root.agent-name}";
+                    label: root.changes.can-send
+                        ? (root.notes == 1 ? "Send the note to \{root.agent-name}" : "Send \{root.notes} notes to \{root.agent-name}")
                         : "Cannot send notes while watching a session in another window";
                     may-shorten: true;
-                    primary: Changes.can-send;
+                    primary: root.changes.can-send;
                     clicked => {
-                        if Changes.can-send {
-                            Changes.send-comments();
+                        if root.changes.can-send {
+                            ChangesActions.send-comments(root.pane-id);
                         }
                     }
                 }

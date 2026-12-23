@@ -14,7 +14,7 @@ use crate::decode::{Picture, Pixels};
 use crate::editor;
 use crate::external::wire::{self, ControlRequest, ToolName, TranscriptLine};
 use crate::folder::Folder;
-use crate::ids::{PromptId, RequestId, SessionGen, SessionId};
+use crate::ids::{PaneId, PromptId, RequestId, SessionGen, SessionId};
 use crate::ipc::{
     self, Act, ActFailure, ActId, CreateProjectError, Generation, Hosted, Local, LocalAct,
     LocalRead, PasteFailure, Pasted, ProjectOverview, Read, Target, ToDaemon, Watched,
@@ -30,6 +30,7 @@ use crate::sessions::{
 };
 use crate::settings::{self, Settings, Zoom};
 use crate::sidebar;
+use crate::strip::{Strip, StripConfig, StripOp};
 use crate::stt;
 use crate::tts;
 
@@ -47,6 +48,7 @@ mod limits;
 pub(crate) mod markdown_preview;
 mod modes;
 mod open_in;
+mod panes;
 mod peek;
 mod places;
 mod process;
@@ -77,7 +79,16 @@ use folder_trust::{ClaudeTrustAsk, TrustGate};
 
 #[derive(Debug)]
 pub enum Event {
-    Action(Action),
+    /// A window-wide user action (navigation, strip layout, settings, usage, machines).
+    Action(WindowAction),
+    /// A user action targeted at a specific pane in the strip.
+    PaneAction {
+        pane: PaneId,
+        action: PaneAction,
+    },
+    /// A user action targeted at whichever pane currently has focus (single-pane frontends and
+    /// tests).
+    FocusedPane(PaneAction),
     Agent {
         generation: Generation,
         output: Output,
@@ -313,28 +324,22 @@ enum Daemon {
     ShuttingDown,
 }
 
-/// Where the window is: the start page, a project's session list, a session, or Machines.
+/// Where the window is: the start page, a project's session list, the session workspace, or
+/// Machines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Location {
     Start,
     Project(PathBuf),
-    Session(PathBuf),
+    Workspace,
     Machines,
 }
 
 impl Location {
-    fn cwd(&self) -> Option<&Path> {
-        match self {
-            Self::Start | Self::Machines => None,
-            Self::Project(path) | Self::Session(path) => Some(path.as_path()),
-        }
-    }
-
     fn view(&self) -> PlaceView {
         match self {
             Self::Start => PlaceView::Start,
             Self::Project(_) => PlaceView::Project,
-            Self::Session(_) => PlaceView::Session,
+            Self::Workspace => PlaceView::Session,
             Self::Machines => PlaceView::Machines,
         }
     }
@@ -410,11 +415,9 @@ impl std::fmt::Debug for PastedKey {
     }
 }
 
-/// What the user did in the window.
+/// A window-wide user action: navigation, strip management, settings, usage, and machines.
 #[derive(Debug)]
-pub enum Action {
-    Send(String),
-    Interrupt,
+pub enum WindowAction {
     /// Starts a new session of this program, signed in this way if it is Claude Code.
     NewSession(provider::Backend, provider::SignInWith),
     /// Starts a new session of this program from the project page.
@@ -432,14 +435,10 @@ pub enum Action {
     OpenSessionFolder(SessionId),
     /// Opens the folder a session works in, its worktree if it has one, in your editor.
     OpenSessionInEditor(SessionId),
-    /// Opens the folder the session shown works in, its worktree if it has one, in your editor.
-    OpenInEditor,
     /// Ends a session Warte's daemon runs, here or in another window.
     EndSession(SessionId),
     /// Takes a session off the open ones on the start page.
     CloseSession(SessionId),
-    /// Moves the session shown to a window of its own.
-    PopOut,
     /// Unfolds or folds older earlier sessions on the project page.
     ToggleOlderSessions,
     /// Starts a provider self-cleanup session in the current project.
@@ -479,167 +478,8 @@ pub enum Action {
     OpenProject(String),
     BrowseProject,
     ListProjects,
-    ChooseModel(usize),
-    ChooseMode(usize),
-    /// Picks an effort level, by its place among the levels the model takes.
-    ChooseEffort(usize),
-    /// Names the session shown: its title here and in the program's own lists.
-    RenameSession(String),
-    DraftEdited(String),
-    /// Puts a command from the list matching the draft into the draft.
-    PickCommand(usize),
-    /// Shows the prompt before the one shown, or the newest (Up on the first line).
-    RecallOlder,
-    /// Shows the next prompt, or the draft again (Down on the last line).
-    RecallNewer,
-    /// Sends a command from the list matching the draft as it is.
-    RunCommand(usize),
-    Toggle(usize),
-    CopyEntry(usize),
-    /// Opens a `.md` file or agent Plan (`ExitPlanMode`) tool call in the Markdown review
-    /// workbench.
-    PreviewEntry(usize),
-    /// Opens the currently selected `.md` file in the Changes panel in the Markdown review
-    /// workbench.
-    PreviewChangedMarkdown,
-    /// Closes the Markdown review workbench.
-    CloseMarkdownPreview,
-    /// Shows the Markdown review workbench over the window, beside the chat, or over the whole
-    /// window.
-    SetPreviewLayout(crate::present::model::PreviewLayout),
-    /// Switches between Rendered, Source, and Diff views.
-    SetPreviewMode(crate::present::model::PreviewMode),
-    /// Selects a section in the preview, or extends a contiguous range when `extend` is set.
-    SelectPreviewSection {
-        index: usize,
-        extend: bool,
-    },
-    /// Selects a heading's whole section from the outline.
-    SelectPreviewHeadingSection {
-        section_index: usize,
-    },
-    /// Annotates an exact text selection captured from a rendered block in the Markdown preview.
-    AnnotatePreviewSelection {
-        owner: String,
-        selected: String,
-        kind: crate::plan::AnnotationKind,
-    },
-    /// Annotates an exact UTF-8 byte selection in the Markdown Source view.
-    AnnotatePreviewSourceSelection {
-        anchor: usize,
-        cursor: usize,
-        kind: crate::plan::AnnotationKind,
-    },
-    /// Clears the active multi-section selection range.
-    ClearPreviewRange,
-    /// Starts adding a typed annotation on `section` (or active range when `None`).
-    StartPreviewAnnotation {
-        section: Option<usize>,
-        kind: crate::plan::AnnotationKind,
-    },
-    /// Changes the intent of the new-annotation draft currently being composed.
-    SetPreviewDraftKind(crate::plan::AnnotationKind),
-    /// Saves the new annotation currently being composed.
-    SaveNewPreviewAnnotation(String),
-    /// Cancels whichever annotation editor is open in the Markdown review workbench.
-    CancelPreviewAnnotation,
-    /// Opens editing on an existing annotation in the review rail.
-    EditPreviewAnnotation(usize),
-    /// Updates an existing annotation's intent and text.
-    UpdatePreviewAnnotation {
-        index: usize,
-        kind: crate::plan::AnnotationKind,
-        text: String,
-    },
-    /// Removes an existing annotation from the review rail.
-    RemovePreviewAnnotation(usize),
-    /// Sends (or inserts) a prompt listing every altered verbatim Keep/Lock section.
-    FlagPreviewLockViolations,
-    /// Sends the notes waiting, the Markdown review's with them.
-    SendPreviewComments,
-    /// Drops the notes waiting to go with the next message.
-    DiscardNotes,
-    /// Reads an assistant message aloud, or stops if that message is already being read.
-    SpeakEntry(usize),
-    /// Stops any utterance currently being read aloud.
-    StopSpeaking,
-    /// Starts or stops microphone dictation into the composer.
-    ToggleDictation,
-    /// Opens inline editing on a queued ACP user message before the agent picks it up.
-    EditQueuedPrompt(PromptId),
-    /// Opens inline editing on the newest editable queued ACP message (Up on an empty composer).
-    EditLastQueuedPrompt,
-    /// Saves the edited text for a queued ACP user message.
-    SaveQueuedPrompt(PromptId, String),
-    /// Closes the inline queued-prompt editor without changing the message.
-    CancelEditQueuedPrompt,
-    /// Cancels a queued ACP user message (or dismisses a not-sent message) from the dock.
-    CancelQueuedPrompt(PromptId),
-    /// Restores a queued or not-sent message (and any attached images) back into the composer.
-    RestoreQueuedPrompt(PromptId),
     Copy(String),
     OpenUrl(String),
-    Allow(RequestId),
-    AllowAlways(RequestId),
-    Deny {
-        request: RequestId,
-        feedback: String,
-    },
-    ToggleOption {
-        question: usize,
-        option: usize,
-    },
-    SetOther {
-        question: usize,
-        text: String,
-    },
-    SetNotes {
-        question: usize,
-        text: String,
-    },
-    AnswerQuestions(RequestId),
-    ApprovePlan {
-        request: RequestId,
-        mode: PermissionMode,
-        overall: String,
-    },
-    EditComment(usize),
-    SetComment {
-        section: usize,
-        text: String,
-    },
-    CancelComment,
-    ContinueHere,
-    GoToWindow,
-    AskSide(String),
-    ToggleSide,
-    DismissSide,
-    CopySide(usize),
-    ShowChanges,
-    CloseChanges,
-    ChangesScope(crate::changes::Scope),
-    ChangesLayout(crate::changes::Layout),
-    SelectChangedFile(usize),
-    ToggleReviewed,
-    EditLineComment(usize),
-    SetLineComment(usize, String),
-    CancelLineComment,
-    SendLineComments,
-    /// Follows a subagent's conversation in the side panel.
-    OpenPeek(wire::TaskId),
-    /// Follows a child session started by this session in the read-only peek panel.
-    OpenHostedPeek(ipc::HostedId),
-    /// Jumps from the peek panel into the child session in full.
-    OpenPeekedSession,
-    /// Ends a hosted child session by its daemon id.
-    EndHosted(ipc::HostedId),
-    ClosePeek,
-    StopTask(wire::TaskId),
-    StopAllTasks,
-    SideToConversation,
-    BranchSide,
-    /// Opens the session's worktree in this window.
-    OpenWorktree,
     Zoom(Zoom),
     /// Sets the window's colour theme; in a window on a paired machine, that machine's.
     ChooseLook(settings::Look),
@@ -752,15 +592,7 @@ pub enum Action {
     /// Sets the folder new projects are made in.
     SetNewProjectsIn(String),
     BrowseNewProjectsIn,
-    /// Attaches the clipboard's image, if it holds one, to the next message (Ctrl+V).
-    PasteImage,
-    /// Takes the image at this place off the next message.
-    RemoveImage(usize),
-    /// Turns the draft into a shell command, or back into a message (the `>_` button).
-    ToggleShell,
     FilterSessions(String),
-    /// Opens or folds the run of tool calls whose first call is at this place.
-    ToggleRun(usize),
     ShowUsage,
     RefreshUsage,
     SelectUsageTab(usize),
@@ -772,6 +604,222 @@ pub enum Action {
     ToggleShowHiddenProjects,
     ToggleShowAllProjects,
     FilterStartProjects(String),
+    /// Ends every session the daemon runs, in every window, and then the daemon.
+    ShutDown,
+    /// Focuses an open pane in the strip.
+    FocusPane(PaneId),
+    /// Closes an open pane in the strip (its session keeps running in the daemon).
+    ClosePane(PaneId),
+    /// Closes whichever pane currently has focus.
+    CloseFocusedPane,
+    /// Moves focus left (`-1`) or right (`+1`) along the strip.
+    FocusPaneDelta(isize),
+    /// Focuses the first pane in the strip.
+    FocusFirstPane,
+    /// Focuses the last pane in the strip.
+    FocusLastPane,
+    /// Moves the focused pane left (`-1`) or right (`+1`) by one slot.
+    MovePaneDelta(isize),
+    /// Cycles the focused pane's width through the strip presets.
+    CycleSlotWidth,
+    /// Toggles full-viewport width on the focused pane.
+    ToggleMaximizePane,
+    /// Sets a pane's fixed width in logical pixels (from dragging a gap).
+    SetSlotWidth {
+        pane: PaneId,
+        width_px: f32,
+    },
+    /// Scrolls the strip horizontally by `delta_px` without changing focus.
+    ScrollStrip(f32),
+    /// Updates the strip's viewport width in logical pixels.
+    ViewportResized(f32),
+    /// Turns side-by-side panes on or off in Settings.
+    SetSideBySide(bool),
+    /// Sets the maximum number of open panes in Settings.
+    SetPaneLimit(u8),
+    /// Confirms closing the oldest unfocused pane when opening another hit the limit.
+    ConfirmCloseOldest,
+    /// Cancels closing the oldest unfocused pane.
+    CancelCloseOldest,
+    Quit,
+}
+
+/// A user action targeted at a specific open session pane.
+#[derive(Debug)]
+pub enum PaneAction {
+    Send(String),
+    Interrupt,
+    /// Opens the folder the session shown works in, its worktree if it has one, in your editor.
+    OpenInEditor,
+    /// Moves the session shown to a window of its own.
+    PopOut,
+    ChooseModel(usize),
+    ChooseMode(usize),
+    /// Picks an effort level, by its place among the levels the model takes.
+    ChooseEffort(usize),
+    /// Names the session shown: its title here and in the program's own lists.
+    RenameSession(String),
+    DraftEdited(String),
+    /// Puts a command from the list matching the draft into the draft.
+    PickCommand(usize),
+    /// Shows the prompt before the one shown, or the newest (Up on the first line).
+    RecallOlder,
+    /// Shows the next prompt, or the draft again (Down on the last line).
+    RecallNewer,
+    /// Sends a command from the list matching the draft as it is.
+    RunCommand(usize),
+    Toggle(usize),
+    CopyEntry(usize),
+    /// Opens a `.md` file or agent Plan (`ExitPlanMode`) tool call in the Markdown review
+    /// workbench.
+    PreviewEntry(usize),
+    /// Opens the currently selected `.md` file in the Changes panel in the Markdown review
+    /// workbench.
+    PreviewChangedMarkdown,
+    /// Closes the Markdown review workbench.
+    CloseMarkdownPreview,
+    /// Shows the Markdown review workbench over the window, beside the chat, or over the whole
+    /// window.
+    SetPreviewLayout(crate::present::model::PreviewLayout),
+    /// Switches between Rendered, Source, and Diff views.
+    SetPreviewMode(crate::present::model::PreviewMode),
+    /// Selects a section in the preview, or extends a contiguous range when `extend` is set.
+    SelectPreviewSection {
+        index: usize,
+        extend: bool,
+    },
+    /// Selects a heading's whole section from the outline.
+    SelectPreviewHeadingSection {
+        section_index: usize,
+    },
+    /// Annotates an exact text selection captured from a rendered block in the Markdown preview.
+    AnnotatePreviewSelection {
+        owner: String,
+        selected: String,
+        kind: crate::plan::AnnotationKind,
+    },
+    /// Annotates an exact UTF-8 byte selection in the Markdown Source view.
+    AnnotatePreviewSourceSelection {
+        anchor: usize,
+        cursor: usize,
+        kind: crate::plan::AnnotationKind,
+    },
+    /// Clears the active multi-section selection range.
+    ClearPreviewRange,
+    /// Starts adding a typed annotation on `section` (or active range when `None`).
+    StartPreviewAnnotation {
+        section: Option<usize>,
+        kind: crate::plan::AnnotationKind,
+    },
+    /// Changes the intent of the new-annotation draft currently being composed.
+    SetPreviewDraftKind(crate::plan::AnnotationKind),
+    /// Saves the new annotation currently being composed.
+    SaveNewPreviewAnnotation(String),
+    /// Cancels whichever annotation editor is open in the Markdown review workbench.
+    CancelPreviewAnnotation,
+    /// Opens editing on an existing annotation in the review rail.
+    EditPreviewAnnotation(usize),
+    /// Updates an existing annotation's intent and text.
+    UpdatePreviewAnnotation {
+        index: usize,
+        kind: crate::plan::AnnotationKind,
+        text: String,
+    },
+    /// Removes an existing annotation from the review rail.
+    RemovePreviewAnnotation(usize),
+    /// Sends (or inserts) a prompt listing every altered verbatim Keep/Lock section.
+    FlagPreviewLockViolations,
+    /// Sends the notes waiting, the Markdown review's with them.
+    SendPreviewComments,
+    /// Drops the notes waiting to go with the next message.
+    DiscardNotes,
+    /// Reads an assistant message aloud, or stops if that message is already being read.
+    SpeakEntry(usize),
+    /// Stops any utterance currently being read aloud.
+    StopSpeaking,
+    /// Starts or stops microphone dictation into the composer.
+    ToggleDictation,
+    /// Opens inline editing on a queued ACP user message before the agent picks it up.
+    EditQueuedPrompt(PromptId),
+    /// Opens inline editing on the newest editable queued ACP message (Up on an empty composer).
+    EditLastQueuedPrompt,
+    /// Saves the edited text for a queued ACP user message.
+    SaveQueuedPrompt(PromptId, String),
+    /// Closes the inline queued-prompt editor without changing the message.
+    CancelEditQueuedPrompt,
+    /// Cancels a queued ACP user message (or dismisses a not-sent message) from the dock.
+    CancelQueuedPrompt(PromptId),
+    /// Restores a queued or not-sent message (and any attached images) back into the composer.
+    RestoreQueuedPrompt(PromptId),
+    Allow(RequestId),
+    AllowAlways(RequestId),
+    Deny {
+        request: RequestId,
+        feedback: String,
+    },
+    ToggleOption {
+        question: usize,
+        option: usize,
+    },
+    SetOther {
+        question: usize,
+        text: String,
+    },
+    SetNotes {
+        question: usize,
+        text: String,
+    },
+    AnswerQuestions(RequestId),
+    ApprovePlan {
+        request: RequestId,
+        mode: PermissionMode,
+        overall: String,
+    },
+    EditComment(usize),
+    SetComment {
+        section: usize,
+        text: String,
+    },
+    CancelComment,
+    ContinueHere,
+    GoToWindow,
+    AskSide(String),
+    ToggleSide,
+    DismissSide,
+    CopySide(usize),
+    ShowChanges,
+    CloseChanges,
+    ChangesScope(crate::changes::Scope),
+    ChangesLayout(crate::changes::Layout),
+    SelectChangedFile(usize),
+    ToggleReviewed,
+    EditLineComment(usize),
+    SetLineComment(usize, String),
+    CancelLineComment,
+    SendLineComments,
+    /// Follows a subagent's conversation in the side panel.
+    OpenPeek(wire::TaskId),
+    /// Follows a child session started by this session in the read-only peek panel.
+    OpenHostedPeek(ipc::HostedId),
+    /// Jumps from the peek panel into the child session in full.
+    OpenPeekedSession,
+    /// Ends a hosted child session by its daemon id.
+    EndHosted(ipc::HostedId),
+    ClosePeek,
+    StopTask(wire::TaskId),
+    StopAllTasks,
+    SideToConversation,
+    BranchSide,
+    /// Opens the session's worktree in this window.
+    OpenWorktree,
+    /// Attaches the clipboard's image, if it holds one, to the next message (Ctrl+V).
+    PasteImage,
+    /// Takes the image at this place off the next message.
+    RemoveImage(usize),
+    /// Turns the draft into a shell command, or back into a message (the `>_` button).
+    ToggleShell,
+    /// Opens or folds the run of tool calls whose first call is at this place.
+    ToggleRun(usize),
     /// Starts Claude Code again after you signed in elsewhere, and sends again what failed.
     TrySignInAgain,
     /// Hides the sign-in help.
@@ -783,9 +831,6 @@ pub enum Action {
     NotForClaudeCode,
     /// Starts Claude Code in the folder shown this once, without its configuration.
     StartWithoutFolderSettings,
-    /// Ends every session the daemon runs, in every window, and then the daemon.
-    ShutDown,
-    Quit,
 }
 
 /// A model picked for one program: the other program doesn't know its name.
@@ -830,8 +875,6 @@ pub struct Status {
     pub effort_stale: bool,
     pub commands: Vec<wire::CommandInfo>,
     pub account: wire::Account,
-    /// The Claude plan's name as last told ("max", "pro"), kept across pages.
-    pub claude_subscription: String,
     pub sign_in: SignIn,
     /// Claude Code's version, as it told at `initialize`.
     pub version: String,
@@ -849,7 +892,10 @@ pub struct Status {
     pub context_tokens: u64,
     pub context_window: u64,
     pub cost_usd: f64,
-    pub limits: PlanLimits,
+    /// What the session used, as its process last answered `/usage`.
+    pub session_usage: Option<wire::SessionUsage>,
+    /// What fills the context, as the process last answered `/context`.
+    pub context_usage: Option<wire::ContextReport>,
     pub limit_wait: LimitWait,
     pub worktree: Option<Worktree>,
     /// What the last turn changed in the folder, from the daemon's snapshots.
@@ -866,36 +912,6 @@ impl Status {
     /// Returns what the session's program supports with its sign-in.
     pub(crate) fn capabilities(&self) -> crate::provider::Capabilities {
         self.backend.capabilities(self.sign_in_with)
-    }
-
-    /// Returns the limits of the plan paying for the session; `None` for an API key or a
-    /// program that reports none.
-    pub(crate) fn plan_limits(&self) -> Option<Limits> {
-        if !self.capabilities().plan_limits {
-            return None;
-        }
-        match self.backend {
-            provider::Backend::Claude => Some(self.limits.claude),
-            provider::Backend::Agy => Some(self.limits.agy),
-            provider::Backend::Opencode | provider::Backend::Cursor => None,
-        }
-    }
-
-    /// Returns where the limits the session's program reports are kept; `None` for a program
-    /// that reports none.
-    pub(crate) fn limits_mut(&mut self) -> Option<&mut Limits> {
-        if !self
-            .backend
-            .capabilities(provider::SignInWith::Account)
-            .plan_limits
-        {
-            return None;
-        }
-        match self.backend {
-            provider::Backend::Claude => Some(&mut self.limits.claude),
-            provider::Backend::Agy => Some(&mut self.limits.agy),
-            provider::Backend::Opencode | provider::Backend::Cursor => None,
-        }
     }
 
     /// Returns the model picked for the session's program; `None` if it was picked for another.
@@ -1033,31 +1049,6 @@ pub(crate) enum Refusal {
     UsageLimit,
 }
 
-/// Each plan's limits, kept apart: a Claude Code session's aren't an agy session's.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PlanLimits {
-    claude: Limits,
-    agy: Limits,
-}
-
-impl PlanLimits {
-    pub(crate) fn for_backend(&self, backend: provider::Backend) -> Option<Limits> {
-        match backend {
-            provider::Backend::Claude => Some(self.claude),
-            provider::Backend::Agy => Some(self.agy),
-            provider::Backend::Opencode | provider::Backend::Cursor => None,
-        }
-    }
-
-    pub(crate) fn mut_for_backend(&mut self, backend: provider::Backend) -> Option<&mut Limits> {
-        match backend {
-            provider::Backend::Claude => Some(&mut self.claude),
-            provider::Backend::Agy => Some(&mut self.agy),
-            provider::Backend::Opencode | provider::Backend::Cursor => None,
-        }
-    }
-}
-
 /// How much of the plan's usage limits is used, as far as the CLI said.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Limits {
@@ -1081,18 +1072,24 @@ impl From<&wire::PlanLimit> for LimitUse {
     }
 }
 
-/// One program's tab in the usage panel.
+/// What the window knows of one program's plan, and its tab in the usage panel. The plan is
+/// the account's, the same for each session of the program.
 #[derive(Debug, Default)]
 pub struct ProviderUsageState {
+    /// The plan's `/usage`, without the session's part, which is the session's own
+    /// ([`Status::session_usage`]).
     pub report: Option<wire::UsageReport>,
-    pub context: Option<wire::ContextReport>,
+    /// How much of the plan's limits is used, as the program last said.
+    pub limits: Limits,
+    /// The plan's name as the program last told it ("max", "pro").
+    pub plan: String,
     /// Answers still owed.
     pub waiting: usize,
     pub error: Option<String>,
     pub available: bool,
 }
 
-/// The usage panel: each program's `/usage`, and `/context` for the session shown.
+/// The usage panel, and what the window knows of each program's plan.
 #[derive(Debug, Default)]
 pub struct UsagePanel {
     pub open: bool,
@@ -1123,6 +1120,28 @@ impl UsagePanel {
             provider::Backend::Opencode => &mut self.opencode,
             provider::Backend::Cursor => &mut self.cursor,
         }
+    }
+
+    /// Returns the limits of the plan paying for a session of `backend` signed in with
+    /// `sign_in`; `None` for an API key or a program that reports none.
+    pub(crate) fn plan_limits(
+        &self,
+        backend: provider::Backend,
+        sign_in: provider::SignInWith,
+    ) -> Option<Limits> {
+        backend
+            .capabilities(sign_in)
+            .plan_limits
+            .then(|| self.for_backend(backend).limits)
+    }
+
+    /// Returns where the limits `backend` reports are kept; `None` for a program that reports
+    /// none.
+    pub(crate) fn limits_mut(&mut self, backend: provider::Backend) -> Option<&mut Limits> {
+        backend
+            .capabilities(provider::SignInWith::Account)
+            .plan_limits
+            .then(|| &mut self.for_backend_mut(backend).limits)
     }
 
     pub fn clear_waiting(&mut self) {
@@ -1198,36 +1217,49 @@ impl Refresh {
     }
 }
 
-/// What to draw besides the transcript and the status bar, which are drawn every time.
+/// Window-wide views that need redrawing on the next render pass.
 #[derive(Debug, Default, Clone, Copy)]
-struct Redraw {
-    /// A run of tool calls was opened or folded.
-    runs: bool,
-    menus: bool,
-    prompt: bool,
+struct WindowDirty {
     /// Both lists: this folder's sessions mark those running elsewhere.
     sessions: bool,
     /// The start page's cards and waiting list.
     overview: bool,
-    side: bool,
     usage: bool,
+}
+
+impl WindowDirty {
+    /// Returns every window-wide view marked dirty.
+    fn all() -> Self {
+        Self {
+            sessions: true,
+            overview: true,
+            usage: true,
+        }
+    }
+}
+
+/// Per-pane views that need redrawing besides the transcript and status bar.
+#[derive(Debug, Default, Clone, Copy)]
+struct PaneDirty {
+    /// A run of tool calls was opened or folded.
+    runs: bool,
+    menus: bool,
+    prompt: bool,
+    side: bool,
     tasks: bool,
     peek: bool,
     /// The Changes view, or what the last turn changed.
     changes: bool,
 }
 
-impl Redraw {
-    /// Returns everything to draw, after switching sessions.
-    fn everything() -> Self {
+impl PaneDirty {
+    /// Returns every per-pane view marked dirty, after opening or switching sessions.
+    fn all() -> Self {
         Self {
             runs: true,
             menus: true,
             prompt: true,
-            sessions: true,
-            overview: true,
             side: true,
-            usage: true,
             tasks: true,
             peek: true,
             changes: true,
@@ -1270,26 +1302,32 @@ enum Reading {
     /// A folder typed or picked, to resolve.
     Folder { typed: bool },
     /// Whether the working folder is a linked git worktree.
-    LinkedWorktree { cwd: PathBuf, replace: bool },
+    LinkedWorktree {
+        pane: PaneId,
+        cwd: PathBuf,
+        replace: bool,
+    },
     /// A saved session's transcript, to open it.
-    Session { id: SessionId },
+    Session { pane: PaneId, id: SessionId },
     /// The sessions running now.
     Live,
     /// What the followed session's transcript says after what is shown.
-    Followed { id: SessionId },
+    Followed { pane: PaneId, id: SessionId },
     /// What a subagent's transcript says after what the peek shows.
-    Peeked { task: wire::TaskId },
+    Peeked { pane: PaneId, task: wire::TaskId },
     /// A folder's sessions.
     Sessions { cwd: PathBuf },
     /// The worktree a session entered.
-    Worktree { id: SessionId },
+    Worktree { pane: PaneId, id: SessionId },
     /// What a session changed, for the Changes view.
     Changes {
+        pane: PaneId,
         session: SessionId,
         scope: crate::changes::Scope,
     },
     /// A changed file's diff, for the Changes view.
     Diff {
+        pane: PaneId,
         session: SessionId,
         root: PathBuf,
         path: PathBuf,
@@ -1306,12 +1344,37 @@ enum Reading {
     Serving,
     /// A Markdown file read for the Markdown review workbench.
     MarkdownFile {
+        pane: PaneId,
         display_path: String,
         fallback: Option<String>,
     },
 }
 
 impl Reading {
+    /// Returns the pane that issued this read, or `None` for window-wide reads.
+    fn pane(&self) -> Option<PaneId> {
+        match self {
+            Self::LinkedWorktree { pane, .. }
+            | Self::Session { pane, .. }
+            | Self::Followed { pane, .. }
+            | Self::Peeked { pane, .. }
+            | Self::Worktree { pane, .. }
+            | Self::Changes { pane, .. }
+            | Self::Diff { pane, .. }
+            | Self::MarkdownFile { pane, .. } => Some(*pane),
+            Self::Projects
+            | Self::Overview
+            | Self::Folder { .. }
+            | Self::Live
+            | Self::Sessions { .. }
+            | Self::ProviderUsage { .. }
+            | Self::ProgramDefaults
+            | Self::Doctor
+            | Self::Devices
+            | Self::Serving => None,
+        }
+    }
+
     /// Returns the event `answer` makes; an answer of another kind is dropped.
     fn answered(self, answer: ipc::Answer, lines: Vec<TranscriptLine>) -> Option<Event> {
         match self {
@@ -1333,7 +1396,7 @@ impl Reading {
                 };
                 Some(Event::FolderRead { typed, result })
             }
-            Self::LinkedWorktree { cwd, replace } => {
+            Self::LinkedWorktree { cwd, replace, .. } => {
                 let ipc::Answer::Worktree(worktree) = answer else {
                     return None;
                 };
@@ -1343,7 +1406,7 @@ impl Reading {
                     replace,
                 })
             }
-            Self::Session { id } => {
+            Self::Session { id, .. } => {
                 let ipc::Answer::Transcript { path, read } = answer else {
                     return None;
                 };
@@ -1356,14 +1419,14 @@ impl Reading {
                 };
                 Some(Event::LiveListed(live))
             }
-            Self::Followed { id } => {
+            Self::Followed { id, .. } => {
                 let ipc::Answer::Transcript { read, .. } = answer else {
                     return None;
                 };
                 let result = read.map(|offset| (lines, offset));
                 Some(Event::TranscriptGrew { id, result })
             }
-            Self::Peeked { task } => {
+            Self::Peeked { task, .. } => {
                 let ipc::Answer::Transcript { read, .. } = answer else {
                     return None;
                 };
@@ -1376,13 +1439,13 @@ impl Reading {
                 };
                 Some(Event::SessionsListed { cwd, sessions })
             }
-            Self::Worktree { id } => {
+            Self::Worktree { id, .. } => {
                 let ipc::Answer::Worktree(worktree) = answer else {
                     return None;
                 };
                 Some(Event::WorktreeRead { id, worktree })
             }
-            Self::Changes { session, scope } => {
+            Self::Changes { session, scope, .. } => {
                 let ipc::Answer::Changes(result) = answer else {
                     return None;
                 };
@@ -1396,6 +1459,7 @@ impl Reading {
                 session,
                 root,
                 path,
+                ..
             } => {
                 let ipc::Answer::Diff(result) = answer else {
                     return None;
@@ -1440,6 +1504,7 @@ impl Reading {
             Self::MarkdownFile {
                 display_path,
                 fallback,
+                ..
             } => {
                 let ipc::Answer::MarkdownFile(result) = answer else {
                     return None;
@@ -1454,38 +1519,35 @@ impl Reading {
     }
 }
 
-pub struct App<F: Frontend> {
-    view: Presenter<F>,
-    events: Sender<Event>,
+/// What a window holds for one live session pane: the conversation, the process or watch
+/// behind it, and the views opened on it.
+struct LivePane {
+    id: PaneId,
+    /// Project folder for this pane's session; empty when no session is open yet.
+    folder: PathBuf,
+    /// Per-pane redraw flags accumulated until the next render pass.
+    dirty: PaneDirty,
     chat: Chat,
     status: Status,
     asks: VecDeque<Ask>,
     requests: HashMap<RequestId, Request>,
     process: Option<Agent>,
-    generation: Generation,
-    location: Location,
-    sessions: Vec<SessionInfo>,
-    overview: Vec<ProjectOverview>,
-    built_overview: overview::Built,
+    /// The last lines the process wrote to its stderr, to show if it ends.
+    log: VecDeque<String>,
+    /// The request the window last asked your attention for (`Command::RequestAttention`).
+    attention_for: Option<RequestId>,
     /// The slash commands the draft could become, by their place in `status.commands`.
     command_matches: Vec<usize>,
+    /// What the pane's composer currently holds, kept in sync by `PaneAction::DraftEdited` and
+    /// `put_draft`.
+    draft: String,
     recall: Recall,
-    log: VecDeque<String>,
-    live: Vec<LiveSession>,
-    /// The sessions the daemon runs, which outlive their windows.
-    hosted: Vec<Hosted>,
     /// Images pasted into the composer, to go with the next message.
     attached: Vec<Picture>,
     /// The rows Claude Code replayed for the `!` commands run since the last prompt. It runs
     /// them beside the conversation, so we send them ahead of the next prompt, as the terminal
     /// does.
     shell_rows: Vec<String>,
-    /// The conversation's images, decoded for showing.
-    images: images::Images,
-    listing_live: Refresh,
-    listing_overview: Refresh,
-    /// When each session running elsewhere was last notified about.
-    notified: HashMap<SessionId, web_time::Instant>,
     watch: Option<Watch>,
     /// The subagent whose conversation the side panel follows.
     peek: Option<Peek>,
@@ -1500,6 +1562,120 @@ pub struct App<F: Frontend> {
     line_comments: Vec<LineComment>,
     /// The notes of Markdown reviews closed before they were sent.
     kept_review_notes: Vec<markdown_preview::ReviewNotes>,
+    side: SideChat,
+    /// How our session was last listed in the sidebar; `None` while no process runs it here.
+    own_listed: Option<OwnMark>,
+    /// The runs of tool calls opened, by their first call; the others are folded.
+    open_runs: HashSet<usize>,
+    /// A start held back until the folder is trusted.
+    trust_gate: TrustGate,
+    claude_trust_ask: ClaudeTrustAsk,
+    /// The command line's prompt for a continued session. We send it once the transcript is
+    /// shown, because showing it replaces the conversation, the prompt's bubble with it.
+    held_prompt: Option<String>,
+    /// Set when you signed in elsewhere while a restart would interrupt something (a question
+    /// waiting for its answers, say); the process restarts once nothing is under way.
+    restart_waits: bool,
+    /// The last prompt sent, for `SignIn::Refused` to keep if its turn fails for that.
+    last_prompt: Option<SentPrompt>,
+    /// Why Claude Code refused the turn under way, said before its result ends it.
+    turn_refusal: Option<Refusal>,
+    /// Runs while a turn is under way (see [`Event::Listen`]).
+    listen: Repeat,
+    /// Runs while a command's output is followed (see [`Event::PollOutput`]).
+    polling: Repeat,
+    /// When the process last said something.
+    heard: web_time::Instant,
+}
+
+impl LivePane {
+    fn new(
+        id: PaneId,
+        folder: PathBuf,
+        backend: provider::Backend,
+        model_choice: Option<ModelChoice>,
+    ) -> Self {
+        Self {
+            id,
+            folder,
+            dirty: PaneDirty::all(),
+            chat: Chat::default(),
+            status: Status {
+                backend,
+                model_choice,
+                // The menu offers the program's own modes at once, not only once its process
+                // says.
+                modes: Modes::of(backend),
+                ..Status::default()
+            },
+            asks: VecDeque::new(),
+            requests: HashMap::new(),
+            process: None,
+            log: VecDeque::new(),
+            attention_for: None,
+            command_matches: Vec::new(),
+            draft: String::new(),
+            recall: Recall::default(),
+            attached: Vec::new(),
+            shell_rows: Vec::new(),
+            watch: None,
+            peek: None,
+            changes: None,
+            markdown_preview: None,
+            last_reviewed_markdown: None,
+            line_comments: Vec::new(),
+            kept_review_notes: Vec::new(),
+            side: SideChat::default(),
+            own_listed: None,
+            open_runs: HashSet::new(),
+            trust_gate: TrustGate::Open,
+            claude_trust_ask: ClaudeTrustAsk::Not,
+            held_prompt: None,
+            restart_waits: false,
+            last_prompt: None,
+            turn_refusal: None,
+            listen: Repeat::default(),
+            polling: Repeat::default(),
+            heard: web_time::Instant::now(),
+        }
+    }
+}
+
+pub struct App<F: Frontend> {
+    view: Presenter<F>,
+    events: Sender<Event>,
+    /// The focused (or temporarily targeted) live session pane.
+    pane: LivePane,
+    /// Other live panes in the horizontal strip besides `pane` (in view or adjacent).
+    other_live: Vec<LivePane>,
+    /// Distant panes parked far from the viewport (holding only lightweight metadata).
+    parked_panes: Vec<panes::ParkedPane>,
+    /// Pure sans-IO horizontal strip layout engine for open panes.
+    strip: Strip,
+    /// Next unique pane identifier to allocate.
+    next_pane_id: PaneId,
+    /// Default value for side-by-side mode when `settings.side_by_side` is `None`.
+    side_by_side_default: bool,
+    /// Pending confirmation to close the oldest unfocused pane at the pane limit.
+    pending_close_oldest: Option<panes::PendingCloseOldest>,
+    /// Set when a pane parks so decoded images only used by it are released on the next render.
+    images_need_prune: bool,
+    /// The images of the conversations shown, decoded for showing.
+    images: images::Images,
+    /// The key the window gave its last process. Keys are the window's, not a pane's: the
+    /// daemon tells a window's processes apart by them.
+    last_key: Generation,
+    location: Location,
+    sessions: Vec<SessionInfo>,
+    overview: Vec<ProjectOverview>,
+    built_overview: overview::Built,
+    live: Vec<LiveSession>,
+    /// The sessions the daemon runs, which outlive their windows.
+    hosted: Vec<Hosted>,
+    listing_live: Refresh,
+    listing_overview: Refresh,
+    /// When each session running elsewhere was last notified about.
+    notified: HashMap<SessionId, web_time::Instant>,
     /// What each read's answer is for, by request.
     answers: HashMap<ActId, Reading>,
     /// The newest `Read::Sessions` request sent, so a slower earlier one doesn't overwrite it.
@@ -1508,11 +1684,8 @@ pub struct App<F: Frontend> {
     settings_problem: Option<String>,
     /// The watch on the running sessions' records.
     records: Option<Watched>,
-    side: SideChat,
     /// The session the frontend was last told it shows (`Command::SessionShown`).
     told_shown: Option<SessionId>,
-    /// The request the window last asked your attention for (`Command::RequestAttention`).
-    attention_for: Option<RequestId>,
     settings: Settings,
     /// The desktop's text size, in logical pixels, which the zoom scales.
     desktop_text_size: f32,
@@ -1546,28 +1719,11 @@ pub struct App<F: Frontend> {
     /// Whether sessions older than [`sidebar::RECENT_EARLIER`] are unfolded.
     show_older_sessions: bool,
     deleting: Deleting,
-    /// How our session was last listed in the sidebar; `None` while no process runs it here.
-    own_listed: Option<OwnMark>,
-    /// The runs of tool calls opened, by their first call; the others are folded.
-    open_runs: HashSet<usize>,
     usage: UsagePanel,
     program_defaults: ProgramDefaultsPanel,
-    /// A start held back until the folder is trusted.
-    trust_gate: TrustGate,
-    claude_trust_ask: ClaudeTrustAsk,
     /// Folders the daemon found trusted in the terminal; starting there again asks nothing.
     accepted_in_terminal: HashSet<PathBuf>,
-    /// The command line's prompt for a continued session. We send it once the transcript is
-    /// shown, because showing it replaces the conversation, the prompt's bubble with it.
-    held_prompt: Option<String>,
     daemon: Daemon,
-    /// Set when you signed in elsewhere while a restart would interrupt something (a question
-    /// waiting for its answers, say); the process restarts once nothing is under way.
-    restart_waits: bool,
-    /// The last prompt sent, for `SignIn::Refused` to keep if its turn fails for that.
-    last_prompt: Option<SentPrompt>,
-    /// Why Claude Code refused the turn under way, said before its result ends it.
-    turn_refusal: Option<Refusal>,
     /// Whether the keyring keeps an Anthropic API key, as the daemon last said.
     api_key: ApiKeyKept,
     /// What the keyring last said when the key was stored, removed or looked for, for the
@@ -1586,16 +1742,10 @@ pub struct App<F: Frontend> {
     acting: HashMap<ActId, Acting>,
     last_act: ActId,
     tick: Repeat,
-    /// Runs while a turn is under way (see [`Event::Listen`]).
-    listen: Repeat,
-    /// Runs while a command's output is followed (see [`Event::PollOutput`]).
-    polling: Repeat,
     /// Set for the next time a usage limit resets (see [`Event::LimitReset`]); stops as it
     /// fires.
     limit_reset: Repeat,
-    /// When the process last said something.
-    heard: web_time::Instant,
-    redraw: Redraw,
+    dirty: WindowDirty,
 }
 
 impl<F: Frontend> App<F> {
@@ -1623,6 +1773,7 @@ impl<F: Frontend> App<F> {
             stt_recorder: found_recorder,
             local_name,
             can_switch,
+            side_by_side_default,
         } = desktop_found;
         let mut view = Presenter::new(frontend, finds_windows);
         let (settings, settings_problem) = match settings {
@@ -1636,10 +1787,17 @@ impl<F: Frontend> App<F> {
             Reached::ThisMachine(_) => {}
             Reached::Paired(name) => view.set_machine(&name.to_string()),
         }
-        let location = match cwd {
-            Some(cwd) => Location::Session(cwd),
-            None => Location::Start,
+        let location = if cwd.is_some() {
+            Location::Workspace
+        } else {
+            Location::Start
         };
+        let initial_folder = cwd.unwrap_or_default();
+        let strip_config = StripConfig {
+            max_slots: settings.effective_column_cap(),
+            ..StripConfig::default()
+        };
+        let strip = Strip::new(1200.0, strip_config);
         let mut usage = UsagePanel {
             active_backend: backend,
             ..UsagePanel::default()
@@ -1652,18 +1810,22 @@ impl<F: Frontend> App<F> {
         view.set_installed(&available_backends);
         let mut app = Self {
             view,
-            images: images::Images::start(events.clone()),
-            events,
-            chat: Chat::default(),
-            status: Status {
+            pane: LivePane::new(
+                PaneId::FIRST,
+                initial_folder,
                 backend,
-                model_choice: model.map(|model| ModelChoice { backend, model }),
-                ..Status::default()
-            },
-            asks: VecDeque::new(),
-            requests: HashMap::new(),
-            process: None,
-            generation: Generation::default(),
+                model.map(|model| ModelChoice { backend, model }),
+            ),
+            other_live: Vec::new(),
+            parked_panes: Vec::new(),
+            strip,
+            next_pane_id: PaneId::FIRST.next(),
+            side_by_side_default,
+            pending_close_oldest: None,
+            images_need_prune: false,
+            images: images::Images::start(events.clone()),
+            last_key: Generation::default(),
+            events,
             location,
             sessions: Vec::new(),
             overview: Vec::new(),
@@ -1672,30 +1834,16 @@ impl<F: Frontend> App<F> {
                 waiting: Vec::new(),
                 open: Vec::new(),
             },
-            command_matches: Vec::new(),
-            recall: Recall::default(),
-            log: VecDeque::new(),
             live: Vec::new(),
             hosted: Vec::new(),
-            attached: Vec::new(),
-            shell_rows: Vec::new(),
             listing_live: Refresh::Idle,
             listing_overview: Refresh::Idle,
             notified: HashMap::new(),
-            watch: None,
-            peek: None,
-            changes: None,
-            markdown_preview: None,
-            last_reviewed_markdown: None,
-            line_comments: Vec::new(),
-            kept_review_notes: Vec::new(),
             answers: HashMap::new(),
             sessions_request: None,
             settings_problem,
             records: None,
-            side: SideChat::default(),
             told_shown: None,
-            attention_for: None,
             settings,
             desktop_text_size,
             reached,
@@ -1714,18 +1862,10 @@ impl<F: Frontend> App<F> {
             session_filter: String::new(),
             show_older_sessions: false,
             deleting: Deleting::Not,
-            own_listed: None,
-            open_runs: HashSet::new(),
             usage,
             program_defaults,
-            trust_gate: TrustGate::Open,
-            claude_trust_ask: ClaudeTrustAsk::Not,
             accepted_in_terminal: HashSet::new(),
-            held_prompt: None,
             daemon: Daemon::Running,
-            restart_waits: false,
-            last_prompt: None,
-            turn_refusal: None,
             api_key: ApiKeyKept::Unknown,
             api_key_note: String::new(),
             machines: devices::MachinesState::new(local_name, can_switch),
@@ -1736,11 +1876,8 @@ impl<F: Frontend> App<F> {
             acting: HashMap::new(),
             last_act: ActId::default(),
             tick: Repeat::default(),
-            listen: Repeat::default(),
-            polling: Repeat::default(),
             limit_reset: Repeat::default(),
-            heard: web_time::Instant::now(),
-            redraw: Redraw::default(),
+            dirty: WindowDirty::default(),
         };
         app.show_settings();
         app.init_machines_view();
@@ -1775,6 +1912,11 @@ impl<F: Frontend> App<F> {
         view.set_peer_messages(settings.peer_messages);
         view.set_notifications(settings.notifications);
         view.set_single_key_shortcuts(settings.single_key_shortcuts);
+        let side_by_side = settings.effective_side_by_side(self.side_by_side_default);
+        let column_cap = settings.effective_column_cap();
+        view.set_side_by_side(side_by_side);
+        view.set_pane_limit(u8::try_from(column_cap).unwrap_or(10));
+        self.strip.set_max_slots(column_cap);
         view.set_han_language(settings.han_language());
         let editor_choices =
             open_in::Choices::reached(&self.found_editors, settings.editor.as_ref(), &self.reached);
@@ -1845,7 +1987,7 @@ impl<F: Frontend> App<F> {
         self.settings = settings;
         self.show_settings();
         self.refresh_overview();
-        self.redraw = Redraw::everything();
+        self.mark_all_dirty();
     }
 
     /// Keeps the last settings that could be read, until the file is put right.
@@ -1864,7 +2006,7 @@ impl<F: Frontend> App<F> {
         mode: Option<PermissionMode>,
         prompt: Option<&str>,
     ) {
-        let starting_in_session = matches!(&self.location, Location::Session(_));
+        let starting_in_session = matches!(&self.location, Location::Workspace);
         if starting_in_session {
             self.load_sessions();
         }
@@ -1881,9 +2023,9 @@ impl<F: Frontend> App<F> {
         match resume {
             Some(id) => self.resume_after_key_check = Some(id),
             None if starting_in_session => {
-                self.new_session(self.status.backend, self.status.sign_in_with);
+                self.new_session(self.pane.status.backend, self.pane.status.sign_in_with);
             }
-            None => {}
+            None => self.restore_strip(),
         }
         self.check_api_key();
         // Said in the window, not only the log: what is changed now isn't kept.
@@ -1898,7 +2040,7 @@ impl<F: Frontend> App<F> {
         }
         match prompt {
             // Sent once the transcript is shown (see `session_loaded`).
-            Some(prompt) if resuming => self.held_prompt = Some(prompt.to_owned()),
+            Some(prompt) if resuming => self.pane.held_prompt = Some(prompt.to_owned()),
             Some(prompt) if starting_in_session => self.send(prompt),
             Some(_) | None => {}
         }
@@ -1921,17 +2063,35 @@ impl<F: Frontend> App<F> {
             if flow.is_break() {
                 break;
             }
-            if self.restart_waits && !self.under_way() {
-                self.restart();
-            }
+            self.for_each_live_pane(|app| {
+                if app.pane.restart_waits && !app.under_way() {
+                    app.restart();
+                }
+            });
             self.render();
         }
     }
 
     fn handle(&mut self, event: Event) -> ControlFlow<()> {
         match event {
-            Event::Action(action) => return self.act(action),
-            Event::Agent { generation, output } => self.take(generation, output),
+            Event::Action(action) => return self.act_window(action),
+            Event::PaneAction { pane, action } => {
+                if pane == self.pane.id || self.focus_pane(pane) {
+                    self.act_pane(action);
+                }
+                return ControlFlow::Continue(());
+            }
+            Event::FocusedPane(action) => {
+                self.act_pane(action);
+                return ControlFlow::Continue(());
+            }
+            Event::Agent { generation, output } => {
+                if let Some(pane_id) = self.pane_of_generation(generation) {
+                    self.with_live_pane(pane_id, |app| app.take(generation, output));
+                } else {
+                    self.take(generation, output);
+                }
+            }
             Event::SessionsListed { cwd, sessions } => self.sessions_listed(&cwd, sessions),
             Event::ProjectsListed(projects) => {
                 let shown: Vec<_> = projects
@@ -1970,8 +2130,14 @@ impl<F: Frontend> App<F> {
                     {
                         return ControlFlow::Continue(());
                     }
+                    let target_pane = reading.pane();
                     if let Some(event) = reading.answered(answer, lines) {
-                        return self.handle(event);
+                        return match target_pane {
+                            Some(pane_id) => self
+                                .with_live_pane(pane_id, |app| app.handle(event))
+                                .unwrap_or(ControlFlow::Continue(())),
+                            None => self.handle(event),
+                        };
                     }
                 }
             }
@@ -1982,10 +2148,10 @@ impl<F: Frontend> App<F> {
             } => {
                 if worktree.is_some()
                     && (replace
-                        || (self.status.worktree.is_none()
-                            && self.location.cwd() == Some(cwd.as_path())))
+                        || (self.pane.status.worktree.is_none()
+                            && self.pane_folder() == Some(cwd.as_path())))
                 {
-                    self.status.worktree = worktree;
+                    self.pane.status.worktree = worktree;
                 }
             }
             Event::FolderRead { typed, result } => match result {
@@ -2014,8 +2180,16 @@ impl<F: Frontend> App<F> {
                     }
                 }
             }
-            Event::Trusted { request, trust } => self.trust_read(request, trust),
-            Event::ClaudeTrustRead { request, trusted } => self.claude_trust_read(request, trusted),
+            Event::Trusted { request, trust } => {
+                if let Some(pane_id) = self.pane_of_trust_request(request) {
+                    self.with_live_pane(pane_id, |app| app.trust_read(request, trust));
+                }
+            }
+            Event::ClaudeTrustRead { request, trusted } => {
+                if let Some(pane_id) = self.pane_of_claude_trust_request(request) {
+                    self.with_live_pane(pane_id, |app| app.claude_trust_read(request, trusted));
+                }
+            }
             Event::CodeColoured => self.view.command(Command::DrawColouredCode),
             Event::SeatFailed(failure) => {
                 tracing::warn!(%failure, "the frontend's desktop didn't do it");
@@ -2040,7 +2214,10 @@ impl<F: Frontend> App<F> {
                         .view
                         .show_image(key, shown.as_ref().map_err(ToString::to_string))
                 {
-                    self.chat.image_shown(key);
+                    self.pane.chat.image_shown(key);
+                    for live in &mut self.other_live {
+                        live.chat.image_shown(key);
+                    }
                 }
             }
             Event::ImageEnlarged {
@@ -2056,8 +2233,8 @@ impl<F: Frontend> App<F> {
                 self.acting.remove(&request);
                 match pasted {
                     Ok(picture) => {
-                        self.attached.push(picture);
-                        self.view.render_attached(&self.attached);
+                        self.pane.attached.push(picture);
+                        self.view.render_attached(&self.pane.attached);
                     }
                     // Text was pasted, most likely; the composer took it.
                     Err(PasteFailure::NoImage) => {}
@@ -2067,10 +2244,12 @@ impl<F: Frontend> App<F> {
             Event::DaemonLost => {
                 // The line may write still as it can't be read: ending the session down it
                 // would end it in the daemon.
-                if let Some(process) = self.process.take() {
-                    process.lost();
-                }
-                self.forget_process();
+                self.for_each_live_pane(|app| {
+                    if let Some(process) = app.pane.process.take() {
+                        process.lost();
+                    }
+                    app.forget_process();
+                });
                 match self.daemon {
                     Daemon::Running => {
                         self.fail("Lost the Warte daemon. Restart Warte to go on.");
@@ -2080,10 +2259,12 @@ impl<F: Frontend> App<F> {
                 }
             }
             Event::LineLost => {
-                if let Some(process) = self.process.take() {
-                    process.lost();
-                }
-                self.forget_process();
+                self.for_each_live_pane(|app| {
+                    if let Some(process) = app.pane.process.take() {
+                        process.lost();
+                    }
+                    app.forget_process();
+                });
                 // Asked on the lost line: no answer comes.
                 self.answers.clear();
                 self.acting.clear();
@@ -2093,8 +2274,13 @@ impl<F: Frontend> App<F> {
             Event::Reconnected { hosted, live } => self.reconnected(hosted, live),
             Event::DaemonShuttingDown => {
                 self.daemon = Daemon::ShuttingDown;
-                self.chat
+                self.pane
+                    .chat
                     .info("Warte is shutting down. Every session ends.");
+                for live in &mut self.other_live {
+                    live.chat
+                        .info("Warte is shutting down. Every session ends.");
+                }
             }
             Event::Refused { asked, why } => self.refused(asked, why),
             Event::Hosted(hosted) => {
@@ -2102,21 +2288,29 @@ impl<F: Frontend> App<F> {
                 self.hosted = hosted;
                 self.pop_out_if_free();
                 self.refresh_overview();
-                self.refresh_hosted_peek();
-                self.redraw.sessions = true;
-                self.redraw.tasks = true;
-                self.redraw.peek = true;
+                self.sync_parked_statuses();
+                self.for_each_live_pane(|app| {
+                    app.refresh_hosted_peek();
+                    app.pane.dirty.tasks = true;
+                    app.pane.dirty.peek = true;
+                });
+                self.dirty.sessions = true;
             }
-            Event::HostedPeek { hosted, steps } => self.hosted_peek_read(hosted, steps),
+            Event::HostedPeek { hosted, steps } => {
+                self.for_each_live_pane(|app| app.hosted_peek_read(hosted, steps.clone()));
+            }
             Event::Changed(watched) => self.changed(watched),
             Event::Tick => self.tick(),
-            Event::Listen => self.listen(),
-            Event::PollOutput => self.poll_output(),
-            Event::LimitReset => self.limit_reset(),
+            Event::Listen => self.for_each_live_pane(Self::listen),
+            Event::PollOutput => self.for_each_live_pane(Self::poll_output),
+            Event::LimitReset => self.for_each_live_pane(Self::limit_reset),
             Event::ApiKeyStored(stored) => self.api_key_stored(stored),
             Event::OverviewListed(projects) => {
                 if self.listing_overview.done() {
                     self.load_overview();
+                }
+                for project in &projects {
+                    self.backfill_pane_titles(&project.sessions);
                 }
                 self.overview = projects;
                 self.refresh_overview();
@@ -2156,64 +2350,59 @@ impl<F: Frontend> App<F> {
         ControlFlow::Continue(())
     }
 
-    fn act(&mut self, action: Action) -> ControlFlow<()> {
+    fn act_window(&mut self, action: WindowAction) -> ControlFlow<()> {
         match action {
-            Action::Send(text) => {
-                self.stop_speaking();
-                self.send(&text);
-            }
-            Action::Interrupt => self.interrupt(),
-            Action::NewSession(backend, sign_in)
-            | Action::NewSessionInProject(backend, sign_in) => {
+            WindowAction::NewSession(backend, sign_in)
+            | WindowAction::NewSessionInProject(backend, sign_in) => {
                 self.new_session(backend, sign_in);
             }
-            Action::NewApiKeySession(model) => {
+            WindowAction::NewApiKeySession(model) => {
                 if let Some(model) = model {
-                    self.status.model_choice = Some(ModelChoice {
+                    self.pane.status.model_choice = Some(ModelChoice {
                         backend: provider::Backend::Claude,
                         model,
                     });
                 }
                 self.new_session(provider::Backend::Claude, provider::SignInWith::ApiKey);
             }
-            Action::ContinueWith(sign_in) => self.continue_with(sign_in),
-            Action::StoreApiKey(pasted) => self.store_api_key(&pasted.0),
-            Action::RemoveApiKey => self.ask_daemon_here(LocalAct::RemoveApiKey, Acting::ApiKey),
-            Action::OpenSession(id) => self.open_session(id),
-            Action::OpenSessionFolder(id) => {
+            WindowAction::ContinueWith(sign_in) => self.continue_with(sign_in),
+            WindowAction::StoreApiKey(pasted) => self.store_api_key(&pasted.0),
+            WindowAction::RemoveApiKey => {
+                self.ask_daemon_here(LocalAct::RemoveApiKey, Acting::ApiKey);
+            }
+            WindowAction::OpenSession(id) => self.open_session(id),
+            WindowAction::OpenSessionFolder(id) => {
                 if let Some(folder) = self.session_folder(&id) {
                     self.view.seat(Seat::OpenFolder(folder));
                 }
             }
-            Action::OpenSessionInEditor(id) => self.open_session_in_editor(&id),
-            Action::OpenInEditor => self.open_in_editor(),
-            Action::EndSession(id) => {
+            WindowAction::OpenSessionInEditor(id) => self.open_session_in_editor(&id),
+            WindowAction::EndSession(id) => {
                 if let Some(hosted) = self.hosted.iter().find(|hosted| hosted.session == id)
                     && link::send(&self.link, ToDaemon::EndHosted { hosted: hosted.id }).is_err()
                 {
                     self.fail("Lost the Warte daemon.");
                 }
             }
-            Action::CloseSession(id) => self.close_session(id),
-            Action::PopOut => self.pop_out(),
-            Action::ToggleOlderSessions => {
+            WindowAction::CloseSession(id) => self.close_session(id),
+            WindowAction::ToggleOlderSessions => {
                 self.show_older_sessions = !self.show_older_sessions;
-                self.redraw.sessions = true;
+                self.dirty.sessions = true;
             }
-            Action::CleanUpSessions(backend) => self.start_cleanup_session(backend),
-            Action::RequestDeleteSession(id) => self.request_delete_session(id),
-            Action::ConfirmDeleteSession => self.confirm_delete_session(),
-            Action::CancelDeleteSession => {
+            WindowAction::CleanUpSessions(backend) => self.start_cleanup_session(backend),
+            WindowAction::RequestDeleteSession(id) => self.request_delete_session(id),
+            WindowAction::ConfirmDeleteSession => self.confirm_delete_session(),
+            WindowAction::CancelDeleteSession => {
                 if let Deleting::Confirming(_) = self.deleting {
                     self.deleting = Deleting::Not;
-                    self.redraw.sessions = true;
+                    self.dirty.sessions = true;
                 }
             }
-            Action::OpenStart => self.open_start(),
-            Action::EnterProject(folder) => self.enter_project(folder),
-            Action::JumpTo(target) => self.jump_to(target),
-            Action::NextWaiting => self.next_waiting(),
-            Action::AnswerWaiting {
+            WindowAction::OpenStart => self.open_start(),
+            WindowAction::EnterProject(folder) => self.enter_project(folder),
+            WindowAction::JumpTo(target) => self.jump_to(target),
+            WindowAction::NextWaiting => self.next_waiting(),
+            WindowAction::AnswerWaiting {
                 hosted,
                 request_id,
                 digest,
@@ -2233,193 +2422,74 @@ impl<F: Frontend> App<F> {
                     self.fail("Lost the Warte daemon.");
                 }
             }
-            Action::Back => self.back(),
-            Action::BrowseNewProjectParent => self.pick_folder(PickingTarget::NewProjectParent),
-            Action::CreateProject { parent, name } => self.create_project(&parent, name),
-            Action::ClearNewProjectError => self.view.set_new_project_error(""),
-            Action::OpenProject(typed) => {
+            WindowAction::Back => self.back(),
+            WindowAction::BrowseNewProjectParent => {
+                self.pick_folder(PickingTarget::NewProjectParent);
+            }
+            WindowAction::CreateProject { parent, name } => self.create_project(&parent, name),
+            WindowAction::ClearNewProjectError => self.view.set_new_project_error(""),
+            WindowAction::OpenProject(typed) => {
                 self.read_here(
                     LocalRead::TypedFolder(typed),
                     Reading::Folder { typed: true },
                 );
             }
-            Action::BrowseProject => self.pick_folder(PickingTarget::OpenFolder),
-            Action::ListProjects => {
+            WindowAction::BrowseProject => self.pick_folder(PickingTarget::OpenFolder),
+            WindowAction::ListProjects => {
                 self.view.set_project_problem("");
                 self.read(Read::Projects, Reading::Projects);
             }
-            Action::ChooseModel(index) => self.choose_model(index),
-            Action::ChooseMode(index) => self.choose_mode(index),
-            Action::ChooseEffort(index) => self.choose_effort(index),
-            Action::RenameSession(title) => self.rename_session(&title),
-            Action::DraftEdited(draft) => self.draft_edited(&draft),
-            Action::PickCommand(index) => self.pick_command(index),
-            Action::RecallOlder => self.recall_older(),
-            Action::RecallNewer => self.recall_newer(),
-            Action::RunCommand(index) => self.run_command(index),
-            Action::Toggle(index) => self.chat.toggle(index),
-            Action::CopyEntry(index) => {
-                if let Some(entry) = self.chat.entries.get(index) {
-                    self.view.copy(entry.copy_text());
-                }
-            }
-            Action::PreviewEntry(index) => self.open_markdown_preview(index),
-            Action::PreviewChangedMarkdown => self.preview_changed_markdown(),
-            Action::CloseMarkdownPreview => self.close_markdown_preview(),
-            Action::SetPreviewLayout(layout) => self.set_preview_layout(layout),
-            Action::SetPreviewMode(mode) => self.set_preview_mode(mode),
-            Action::SelectPreviewSection { index, extend } => {
-                self.select_preview_section(index, extend);
-            }
-            Action::SelectPreviewHeadingSection { section_index } => {
-                self.select_preview_heading_section(section_index);
-            }
-            Action::AnnotatePreviewSelection {
-                owner,
-                selected,
-                kind,
-            } => self.annotate_preview_selection(&owner, &selected, kind),
-            Action::AnnotatePreviewSourceSelection {
-                anchor,
-                cursor,
-                kind,
-            } => self.annotate_preview_source_selection(anchor, cursor, kind),
-            Action::ClearPreviewRange => self.clear_preview_range(),
-            Action::StartPreviewAnnotation { section, kind } => {
-                self.start_preview_annotation(section, kind);
-            }
-            Action::SetPreviewDraftKind(kind) => self.set_preview_draft_kind(kind),
-            Action::SaveNewPreviewAnnotation(text) => self.save_new_preview_annotation(&text),
-            Action::CancelPreviewAnnotation => self.cancel_preview_annotation(),
-            Action::EditPreviewAnnotation(index) => self.edit_preview_annotation(index),
-            Action::UpdatePreviewAnnotation { index, kind, text } => {
-                self.update_preview_annotation(index, kind, &text);
-            }
-            Action::RemovePreviewAnnotation(index) => self.remove_preview_annotation(index),
-            Action::FlagPreviewLockViolations => self.flag_preview_lock_violations(),
-            Action::SendPreviewComments => self.send_preview_comments(),
-            Action::DiscardNotes => self.discard_notes(),
-            Action::SpeakEntry(index) => self.speak_entry(index),
-            Action::StopSpeaking => self.stop_speaking(),
-            Action::ToggleDictation => self.toggle_dictation(),
-            Action::EditQueuedPrompt(prompt) => self.edit_queued_prompt(prompt),
-            Action::EditLastQueuedPrompt => self.edit_last_queued_prompt(),
-            Action::SaveQueuedPrompt(prompt, text) => self.save_queued_prompt(prompt, &text),
-            Action::CancelEditQueuedPrompt => self.cancel_edit_queued_prompt(),
-            Action::CancelQueuedPrompt(prompt) => self.cancel_queued_prompt(prompt),
-            Action::RestoreQueuedPrompt(prompt) => self.restore_queued_prompt(prompt),
-            Action::Copy(text) => self.view.copy(&text),
-            Action::OpenUrl(url) => self.view.seat(Seat::OpenUrl(url)),
-            Action::Allow(request) => self.allow(&request, false),
-            Action::AllowAlways(request) => self.allow(&request, true),
-            Action::Deny { request, feedback } => self.deny(&request, &feedback),
-            Action::ToggleOption { question, option } => self.toggle_option(question, option),
-            Action::SetOther { question, text } => self.set_other(question, text),
-            Action::SetNotes { question, text } => self.set_notes(question, text),
-            Action::AnswerQuestions(request) => self.answer_questions(&request),
-            Action::ApprovePlan {
-                request,
-                mode,
-                overall,
-            } => self.approve_plan(&request, mode, &overall),
-            Action::EditComment(section) => self.edit_comment(Some(section)),
-            Action::CancelComment => self.edit_comment(None),
-            Action::SetComment { section, text } => self.set_comment(section, &text),
-            Action::ContinueHere => self.continue_here(),
-            Action::GoToWindow => self.go_to_window(),
-            Action::AskSide(question) => self.ask_side(&question),
-            Action::ToggleSide => self.toggle_side(),
-            Action::DismissSide => self.dismiss_side(),
-            Action::CopySide(index) => self.copy_side(index),
-            Action::SideToConversation => self.side_to_conversation(),
-            Action::BranchSide => self.branch_side(),
-            Action::ShowChanges => self.show_changes(),
-            Action::CloseChanges => self.close_changes(),
-            Action::ChangesScope(scope) => self.choose_changes_scope(scope),
-            Action::ChangesLayout(layout) => self.choose_changes_layout(layout),
-            Action::SelectChangedFile(index) => self.select_changed_file(index),
-            Action::ToggleReviewed => self.toggle_reviewed(),
-            Action::EditLineComment(row) => self.edit_line_comment(row),
-            Action::SetLineComment(row, text) => self.set_line_comment(row, &text),
-            Action::CancelLineComment => self.cancel_line_comment(),
-            Action::SendLineComments => self.send_line_comments(),
-            Action::OpenPeek(task) => self.open_peek(task),
-            Action::OpenHostedPeek(hosted) => self.open_hosted_peek(hosted),
-            Action::OpenPeekedSession => self.open_peeked_session(),
-            Action::EndHosted(hosted) => {
-                if link::send(&self.link, ToDaemon::EndHosted { hosted }).is_err() {
-                    self.fail("Lost the Warte daemon.");
-                }
-            }
-            Action::ClosePeek => self.close_peek(),
-            Action::StopTask(task) => self.stop_task(task),
-            Action::StopAllTasks => self.stop_all_tasks(),
-            Action::OpenWorktree => self.open_worktree(),
-            Action::ShowUsage => self.show_usage(),
-            Action::RefreshUsage => self.refresh_usage(),
-            Action::SelectUsageTab(index) => self.select_usage_tab(index),
-            Action::HideUsage => {
+            WindowAction::Copy(text) => self.view.copy(&text),
+            WindowAction::OpenUrl(url) => self.view.seat(Seat::OpenUrl(url)),
+            WindowAction::ShowUsage => self.show_usage(),
+            WindowAction::RefreshUsage => self.refresh_usage(),
+            WindowAction::SelectUsageTab(index) => self.select_usage_tab(index),
+            WindowAction::HideUsage => {
                 self.usage.open = false;
-                self.redraw.usage = true;
+                self.dirty.usage = true;
             }
-            Action::TogglePinProject(path) => {
+            WindowAction::TogglePinProject(path) => {
                 self.change_settings(settings::Change::TogglePinProject(path));
                 self.refresh_overview();
             }
-            Action::ToggleHideProject(path) => {
+            WindowAction::ToggleHideProject(path) => {
                 self.change_settings(settings::Change::ToggleHideProject(path));
                 self.refresh_overview();
             }
-            Action::RemoveProject(path) => {
+            WindowAction::RemoveProject(path) => {
                 self.change_settings(settings::Change::RemoveProject(path));
                 self.refresh_overview();
             }
-            Action::SetProjectSort(sort) => {
+            WindowAction::SetProjectSort(sort) => {
                 self.change_settings(settings::Change::ProjectSort(sort));
                 self.refresh_overview();
             }
-            Action::ToggleShowHiddenProjects => {
+            WindowAction::ToggleShowHiddenProjects => {
                 let show = !self.settings.show_hidden_projects;
                 self.change_settings(settings::Change::ShowHiddenProjects(show));
-                self.redraw.overview = true;
+                self.dirty.overview = true;
             }
-            Action::ToggleShowAllProjects => {
+            WindowAction::ToggleShowAllProjects => {
                 let show = !self.settings.show_all_projects;
                 self.change_settings(settings::Change::ShowAllProjects(show));
-                self.redraw.overview = true;
+                self.dirty.overview = true;
             }
-            Action::FilterStartProjects(filter) => {
+            WindowAction::FilterStartProjects(filter) => {
                 self.start_filter = filter;
-                self.redraw.overview = true;
+                self.dirty.overview = true;
             }
-            Action::TrySignInAgain => self.try_sign_in_again(),
-            Action::DismissSignIn => {
-                if self.status.sign_in.waits_for_user() {
-                    self.status.sign_in = SignIn::Unknown;
-                }
-            }
-            Action::TrustFolder => self.trust_folder(),
-            Action::TrustForClaudeCode => self.trust_for_claude_code(),
-            Action::NotForClaudeCode => self.not_for_claude_code(),
-            Action::StartWithoutFolderSettings => self.start_without_folder_settings(),
-            Action::ToggleRun(index) => {
-                if !self.open_runs.remove(&index) {
-                    self.open_runs.insert(index);
-                }
-                self.redraw.runs = true;
-            }
-            Action::FilterSessions(filter) => {
+            WindowAction::FilterSessions(filter) => {
                 self.session_filter = filter;
-                self.redraw.sessions = true;
+                self.dirty.sessions = true;
             }
-            Action::Zoom(zoom) => {
+            WindowAction::Zoom(zoom) => {
                 self.settings.zoom(zoom);
                 self.view
                     .set_text_size(self.desktop_text_size * self.settings.scale());
                 self.view.set_zoom_percent(self.settings.zoom_percent);
                 self.change_settings(settings::Change::ZoomPercent(self.settings.zoom_percent));
             }
-            Action::ChooseLook(look) => {
+            WindowAction::ChooseLook(look) => {
                 self.view.set_look(look);
                 match &self.reached {
                     Reached::ThisMachine(_) => self.change_settings(settings::Change::Look(look)),
@@ -2433,8 +2503,8 @@ impl<F: Frontend> App<F> {
                     }
                 }
             }
-            Action::DismissNotice => self.view.clear_notice(),
-            Action::UseUsualLook => {
+            WindowAction::DismissNotice => self.view.clear_notice(),
+            WindowAction::UseUsualLook => {
                 if let Reached::Paired(machine) = &self.reached {
                     let machine = machine.clone();
                     self.view.set_look(self.settings.look);
@@ -2445,120 +2515,149 @@ impl<F: Frontend> App<F> {
                     });
                 }
             }
-            Action::ChooseAppearance(appearance) => {
+            WindowAction::ChooseAppearance(appearance) => {
                 self.settings.appearance = appearance;
                 self.view.set_appearance(appearance);
                 self.change_settings(settings::Change::Appearance(appearance));
             }
-            Action::RecolourCode => {
+            WindowAction::RecolourCode => {
                 self.view.command(Command::RecolourCode);
                 // Messages already drawn, and the side panel's answers, are drawn again in them.
-                self.chat.touch_all();
-                self.redraw.side = true;
+                self.for_each_live_pane(|app| {
+                    app.pane.chat.touch_all();
+                    app.pane.dirty.side = true;
+                });
             }
-            Action::ImageWanted(key) => {
+            WindowAction::ImageWanted(key) => {
                 if !self.images.want(key)
                     && self
                         .view
                         .show_image(key, Err("the window's image decoder is gone".to_owned()))
                 {
-                    self.chat.image_shown(key);
+                    self.pane.chat.image_shown(key);
+                    for live in &mut self.other_live {
+                        live.chat.image_shown(key);
+                    }
                 }
             }
-            Action::ImageEnlarge(key) => {
+            WindowAction::ImageEnlarge(key) => {
                 if !self.images.enlarge(key) {
                     tracing::debug!(%key, "lightbox enlarge after the image decoder stopped");
                 }
             }
-            Action::SendWith(key) => {
+            WindowAction::SendWith(key) => {
                 self.view.set_send_key(key);
                 self.change_settings(settings::Change::SendWith(key));
             }
-            Action::PeerMessages(peer_messages) => {
+            WindowAction::PeerMessages(peer_messages) => {
                 self.view.set_peer_messages(peer_messages);
                 self.change_settings(settings::Change::PeerMessages(peer_messages));
             }
-            Action::Notifications(enabled) => {
+            WindowAction::Notifications(enabled) => {
                 self.settings.notifications = enabled;
                 self.view.set_notifications(enabled);
                 self.change_settings(settings::Change::Notifications(enabled));
             }
-            Action::SingleKeyShortcuts(enabled) => {
+            WindowAction::SingleKeyShortcuts(enabled) => {
                 self.view.set_single_key_shortcuts(enabled);
                 self.change_settings(settings::Change::SingleKeyShortcuts(enabled));
             }
-            Action::ChooseEditor(index) => self.choose_editor(index),
-            Action::TtsEnabled(enabled) => self.set_tts_enabled(enabled),
-            Action::TtsAutoRead(enabled) => self.set_tts_auto_read(enabled),
-            Action::TtsReplyInLanguage(enabled) => self.set_tts_reply_in_language(enabled),
-            Action::ChooseTtsLanguage(index) => self.choose_tts_language(index),
-            Action::SetTtsVoice(voice) => self.set_tts_voice(&voice),
-            Action::ChooseTtsEngine(index) => self.choose_tts_engine(index),
-            Action::SetTtsCommand(command) => self.set_tts_command(&command),
-            Action::SttEnabled(enabled) => self.set_stt_enabled(enabled),
-            Action::ChooseSttLanguage(language) => self.set_stt_language(language),
-            Action::ChooseSttDomain(domain) => self.set_stt_domain(domain),
-            Action::SetSttProjectTopic(topic) => self.set_stt_project_topic(&topic),
-            Action::ChooseSttEngine(index) => self.choose_stt_engine(index),
-            Action::SetSttCommand(command) => self.set_stt_command(&command),
-            Action::DownloadSpeechModel(model) => self.download_speech_model(model),
-            Action::RemoveSpeechModel(model) => self.remove_speech_model(model),
-            Action::LoadDoctor => self.load_doctor(),
-            Action::OpenConfig => {
+            WindowAction::ChooseEditor(index) => self.choose_editor(index),
+            WindowAction::TtsEnabled(enabled) => self.set_tts_enabled(enabled),
+            WindowAction::TtsAutoRead(enabled) => self.set_tts_auto_read(enabled),
+            WindowAction::TtsReplyInLanguage(enabled) => self.set_tts_reply_in_language(enabled),
+            WindowAction::ChooseTtsLanguage(index) => self.choose_tts_language(index),
+            WindowAction::SetTtsVoice(voice) => self.set_tts_voice(&voice),
+            WindowAction::ChooseTtsEngine(index) => self.choose_tts_engine(index),
+            WindowAction::SetTtsCommand(command) => self.set_tts_command(&command),
+            WindowAction::SttEnabled(enabled) => self.set_stt_enabled(enabled),
+            WindowAction::ChooseSttLanguage(language) => self.set_stt_language(language),
+            WindowAction::ChooseSttDomain(domain) => self.set_stt_domain(domain),
+            WindowAction::SetSttProjectTopic(topic) => self.set_stt_project_topic(&topic),
+            WindowAction::ChooseSttEngine(index) => self.choose_stt_engine(index),
+            WindowAction::SetSttCommand(command) => self.set_stt_command(&command),
+            WindowAction::DownloadSpeechModel(model) => self.download_speech_model(model),
+            WindowAction::RemoveSpeechModel(model) => self.remove_speech_model(model),
+            WindowAction::LoadDoctor => self.load_doctor(),
+            WindowAction::OpenConfig => {
                 if let Some(config) = self.config_file.clone() {
                     self.open_path_in_editor(config);
                 }
             }
-            Action::LoadDevices => self.load_devices(),
-            Action::ForgetDevice(index) => self.forget_device(index),
-            Action::OpenMachines => self.open_machines(),
-            Action::ConnectMachine(name) => self.connect_machine(name),
-            Action::ConnectLocalMachine => self.connect_local_machine(),
-            Action::RenameMachine { from, to } => self.rename_machine(from, to),
-            Action::ForgetMachine(name) => self.forget_machine(name),
-            Action::ScanBluetooth => self.scan_bluetooth(),
-            Action::OpenBluetoothSettings => self.open_bluetooth_settings(),
-            Action::PairMachine { target, code, name } => self.pair_machine(target, code, name),
-            Action::RequestInvite => self.request_invite(),
-            Action::ClearInvite => self.clear_invite(),
-            Action::CopyAddress(address) => self.copy_address(address),
-            Action::RefreshMachines => self.refresh_machines(),
-            Action::LoadProgramDefaults => self.load_program_defaults(),
-            Action::SetProgramDefaultModel { backend, index } => {
+            WindowAction::LoadDevices => self.load_devices(),
+            WindowAction::ForgetDevice(index) => self.forget_device(index),
+            WindowAction::OpenMachines => self.open_machines(),
+            WindowAction::ConnectMachine(name) => self.connect_machine(name),
+            WindowAction::ConnectLocalMachine => self.connect_local_machine(),
+            WindowAction::RenameMachine { from, to } => self.rename_machine(from, to),
+            WindowAction::ForgetMachine(name) => self.forget_machine(name),
+            WindowAction::ScanBluetooth => self.scan_bluetooth(),
+            WindowAction::OpenBluetoothSettings => self.open_bluetooth_settings(),
+            WindowAction::PairMachine { target, code, name } => {
+                self.pair_machine(target, code, name);
+            }
+            WindowAction::RequestInvite => self.request_invite(),
+            WindowAction::ClearInvite => self.clear_invite(),
+            WindowAction::CopyAddress(address) => self.copy_address(address),
+            WindowAction::RefreshMachines => self.refresh_machines(),
+            WindowAction::LoadProgramDefaults => self.load_program_defaults(),
+            WindowAction::SetProgramDefaultModel { backend, index } => {
                 self.set_program_default_model(backend, index);
             }
-            Action::SetProgramDefaultMode { backend, index } => {
+            WindowAction::SetProgramDefaultMode { backend, index } => {
                 self.set_program_default_mode(backend, index);
             }
-            Action::HanLanguage(language) => {
+            WindowAction::HanLanguage(language) => {
                 self.view.set_han_language(language);
                 self.change_settings(settings::Change::HanText(language));
                 // Messages already drawn are drawn again in it.
-                self.chat.touch_all();
+                self.pane.chat.touch_all();
+                for live in &mut self.other_live {
+                    live.chat.touch_all();
+                }
             }
-            Action::ComposerHeight(height_px) => {
+            WindowAction::ComposerHeight(height_px) => {
                 self.change_settings(settings::Change::ComposerHeight(height_px));
             }
-            Action::SetNewProjectsIn(dir) => {
+            WindowAction::SetNewProjectsIn(dir) => {
                 let trimmed = dir.trim();
                 let next = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
                 self.set_new_projects_in(next);
             }
-            Action::BrowseNewProjectsIn => self.pick_folder(PickingTarget::DefaultProjectsDir),
-            Action::PasteImage => self.view.seat(Seat::PasteImage),
-            Action::RemoveImage(index) => {
-                if index < self.attached.len() {
-                    self.attached.remove(index);
-                    self.view.render_attached(&self.attached);
-                }
+            WindowAction::BrowseNewProjectsIn => {
+                self.pick_folder(PickingTarget::DefaultProjectsDir)
             }
-            Action::ToggleShell => self.toggle_shell(),
-            Action::ShutDown => {
+            WindowAction::ShutDown => {
                 if link::send(&self.link, ToDaemon::Local(Local::ShutDown)).is_err() {
                     self.fail("Lost the Warte daemon.");
                 }
             }
-            Action::Quit => {
+            WindowAction::FocusPane(id) => {
+                self.focus_pane(id);
+            }
+            WindowAction::ClosePane(id) => self.close_pane(id),
+            WindowAction::CloseFocusedPane => {
+                let id = self.pane.id;
+                self.close_pane(id);
+            }
+            WindowAction::FocusPaneDelta(delta) => self.apply_strip_op(StripOp::FocusDelta(delta)),
+            WindowAction::FocusFirstPane => self.apply_strip_op(StripOp::FocusFirst),
+            WindowAction::FocusLastPane => self.apply_strip_op(StripOp::FocusLast),
+            WindowAction::MovePaneDelta(delta) => self.apply_strip_op(StripOp::MoveDelta(delta)),
+            WindowAction::CycleSlotWidth => self.apply_strip_op(StripOp::CyclePreset),
+            WindowAction::ToggleMaximizePane => self.apply_strip_op(StripOp::ToggleMaximize),
+            WindowAction::SetSlotWidth { pane, width_px } => {
+                self.apply_strip_op(StripOp::SetFixedWidth { id: pane, width_px });
+            }
+            WindowAction::ScrollStrip(delta_px) => self.apply_strip_op(StripOp::ScrollBy(delta_px)),
+            WindowAction::ViewportResized(width_px) => {
+                self.apply_strip_op(StripOp::SetViewportWidth(width_px));
+            }
+            WindowAction::SetSideBySide(enabled) => self.set_side_by_side(enabled),
+            WindowAction::SetPaneLimit(limit) => self.set_pane_limit(limit),
+            WindowAction::ConfirmCloseOldest => self.confirm_close_oldest(),
+            WindowAction::CancelCloseOldest => self.cancel_close_oldest(),
+            WindowAction::Quit => {
                 self.quit();
                 return ControlFlow::Break(());
             }
@@ -2566,10 +2665,275 @@ impl<F: Frontend> App<F> {
         ControlFlow::Continue(())
     }
 
-    fn render(&mut self) {
-        let redraw = std::mem::take(&mut self.redraw);
-        let cwd_buf = self.location.cwd().map_or_default(Path::to_path_buf);
+    fn act_pane(&mut self, action: PaneAction) {
+        match action {
+            PaneAction::Send(text) => {
+                self.stop_speaking();
+                self.send(&text);
+            }
+            PaneAction::Interrupt => self.interrupt(),
+            PaneAction::OpenInEditor => self.open_in_editor(),
+            PaneAction::PopOut => self.pop_out(),
+            PaneAction::ChooseModel(index) => self.choose_model(index),
+            PaneAction::ChooseMode(index) => self.choose_mode(index),
+            PaneAction::ChooseEffort(index) => self.choose_effort(index),
+            PaneAction::RenameSession(title) => self.rename_session(&title),
+            PaneAction::DraftEdited(draft) => self.draft_edited(&draft),
+            PaneAction::PickCommand(index) => self.pick_command(index),
+            PaneAction::RecallOlder => self.recall_older(),
+            PaneAction::RecallNewer => self.recall_newer(),
+            PaneAction::RunCommand(index) => self.run_command(index),
+            PaneAction::Toggle(index) => self.pane.chat.toggle(index),
+            PaneAction::CopyEntry(index) => {
+                if let Some(entry) = self.pane.chat.entries.get(index) {
+                    self.view.copy(entry.copy_text());
+                }
+            }
+            PaneAction::PreviewEntry(index) => self.open_markdown_preview(index),
+            PaneAction::PreviewChangedMarkdown => self.preview_changed_markdown(),
+            PaneAction::CloseMarkdownPreview => self.close_markdown_preview(),
+            PaneAction::SetPreviewLayout(layout) => self.set_preview_layout(layout),
+            PaneAction::SetPreviewMode(mode) => self.set_preview_mode(mode),
+            PaneAction::SelectPreviewSection { index, extend } => {
+                self.select_preview_section(index, extend);
+            }
+            PaneAction::SelectPreviewHeadingSection { section_index } => {
+                self.select_preview_heading_section(section_index);
+            }
+            PaneAction::AnnotatePreviewSelection {
+                owner,
+                selected,
+                kind,
+            } => self.annotate_preview_selection(&owner, &selected, kind),
+            PaneAction::AnnotatePreviewSourceSelection {
+                anchor,
+                cursor,
+                kind,
+            } => self.annotate_preview_source_selection(anchor, cursor, kind),
+            PaneAction::ClearPreviewRange => self.clear_preview_range(),
+            PaneAction::StartPreviewAnnotation { section, kind } => {
+                self.start_preview_annotation(section, kind);
+            }
+            PaneAction::SetPreviewDraftKind(kind) => self.set_preview_draft_kind(kind),
+            PaneAction::SaveNewPreviewAnnotation(text) => self.save_new_preview_annotation(&text),
+            PaneAction::CancelPreviewAnnotation => self.cancel_preview_annotation(),
+            PaneAction::EditPreviewAnnotation(index) => self.edit_preview_annotation(index),
+            PaneAction::UpdatePreviewAnnotation { index, kind, text } => {
+                self.update_preview_annotation(index, kind, &text);
+            }
+            PaneAction::RemovePreviewAnnotation(index) => self.remove_preview_annotation(index),
+            PaneAction::FlagPreviewLockViolations => self.flag_preview_lock_violations(),
+            PaneAction::SendPreviewComments => self.send_preview_comments(),
+            PaneAction::DiscardNotes => self.discard_notes(),
+            PaneAction::SpeakEntry(index) => self.speak_entry(index),
+            PaneAction::StopSpeaking => self.stop_speaking(),
+            PaneAction::ToggleDictation => self.toggle_dictation(),
+            PaneAction::EditQueuedPrompt(prompt) => self.edit_queued_prompt(prompt),
+            PaneAction::EditLastQueuedPrompt => self.edit_last_queued_prompt(),
+            PaneAction::SaveQueuedPrompt(prompt, text) => self.save_queued_prompt(prompt, &text),
+            PaneAction::CancelEditQueuedPrompt => self.cancel_edit_queued_prompt(),
+            PaneAction::CancelQueuedPrompt(prompt) => self.cancel_queued_prompt(prompt),
+            PaneAction::RestoreQueuedPrompt(prompt) => self.restore_queued_prompt(prompt),
+            PaneAction::Allow(request) => self.allow(&request, false),
+            PaneAction::AllowAlways(request) => self.allow(&request, true),
+            PaneAction::Deny { request, feedback } => self.deny(&request, &feedback),
+            PaneAction::ToggleOption { question, option } => self.toggle_option(question, option),
+            PaneAction::SetOther { question, text } => self.set_other(question, text),
+            PaneAction::SetNotes { question, text } => self.set_notes(question, text),
+            PaneAction::AnswerQuestions(request) => self.answer_questions(&request),
+            PaneAction::ApprovePlan {
+                request,
+                mode,
+                overall,
+            } => self.approve_plan(&request, mode, &overall),
+            PaneAction::EditComment(section) => self.edit_comment(Some(section)),
+            PaneAction::CancelComment => self.edit_comment(None),
+            PaneAction::SetComment { section, text } => self.set_comment(section, &text),
+            PaneAction::ContinueHere => self.continue_here(),
+            PaneAction::GoToWindow => self.go_to_window(),
+            PaneAction::AskSide(question) => self.ask_side(&question),
+            PaneAction::ToggleSide => self.toggle_side(),
+            PaneAction::DismissSide => self.dismiss_side(),
+            PaneAction::CopySide(index) => self.copy_side(index),
+            PaneAction::SideToConversation => self.side_to_conversation(),
+            PaneAction::BranchSide => self.branch_side(),
+            PaneAction::ShowChanges => self.show_changes(),
+            PaneAction::CloseChanges => self.close_changes(),
+            PaneAction::ChangesScope(scope) => self.choose_changes_scope(scope),
+            PaneAction::ChangesLayout(layout) => self.choose_changes_layout(layout),
+            PaneAction::SelectChangedFile(index) => self.select_changed_file(index),
+            PaneAction::ToggleReviewed => self.toggle_reviewed(),
+            PaneAction::EditLineComment(row) => self.edit_line_comment(row),
+            PaneAction::SetLineComment(row, text) => self.set_line_comment(row, &text),
+            PaneAction::CancelLineComment => self.cancel_line_comment(),
+            PaneAction::SendLineComments => self.send_line_comments(),
+            PaneAction::OpenPeek(task) => self.open_peek(task),
+            PaneAction::OpenHostedPeek(hosted) => self.open_hosted_peek(hosted),
+            PaneAction::OpenPeekedSession => self.open_peeked_session(),
+            PaneAction::EndHosted(hosted) => {
+                if link::send(&self.link, ToDaemon::EndHosted { hosted }).is_err() {
+                    self.fail("Lost the Warte daemon.");
+                }
+            }
+            PaneAction::ClosePeek => self.close_peek(),
+            PaneAction::StopTask(task) => self.stop_task(task),
+            PaneAction::StopAllTasks => self.stop_all_tasks(),
+            PaneAction::OpenWorktree => self.open_worktree(),
+            PaneAction::TrySignInAgain => self.try_sign_in_again(),
+            PaneAction::DismissSignIn => {
+                if self.pane.status.sign_in.waits_for_user() {
+                    self.pane.status.sign_in = SignIn::Unknown;
+                }
+            }
+            PaneAction::TrustFolder => self.trust_folder(),
+            PaneAction::TrustForClaudeCode => self.trust_for_claude_code(),
+            PaneAction::NotForClaudeCode => self.not_for_claude_code(),
+            PaneAction::StartWithoutFolderSettings => self.start_without_folder_settings(),
+            PaneAction::ToggleRun(index) => {
+                if !self.pane.open_runs.remove(&index) {
+                    self.pane.open_runs.insert(index);
+                }
+                self.pane.dirty.runs = true;
+            }
+            PaneAction::PasteImage => self.view.seat(Seat::PasteImage),
+            PaneAction::RemoveImage(index) => {
+                if index < self.pane.attached.len() {
+                    self.pane.attached.remove(index);
+                    self.view.render_attached(&self.pane.attached);
+                }
+            }
+            PaneAction::ToggleShell => self.toggle_shell(),
+        }
+    }
+
+    /// Renders the currently targeted live pane into `self.view`, returning whether its transcript
+    /// reset and whether its prompt state changed.
+    fn render_pane(&mut self) -> (bool, bool) {
+        let dirty = std::mem::take(&mut self.pane.dirty);
+        let cwd_buf = self.pane_folder().map_or_default(Path::to_path_buf);
         let cwd = cwd_buf.as_path();
+        // A question or permission request new at the front waits on you: the window asks for
+        // your attention, which it is given at once while you are in it.
+        let asking = self.pane.asks.front().map(|ask| ask.request.clone());
+        if asking.is_some() && asking != self.pane.attention_for {
+            self.view.command(Command::RequestAttention);
+        }
+        self.pane.attention_for = asking;
+        let changes = self.pane.chat.take_changes();
+        let reset = changes.contains(&Change::Reset);
+        for (key, bytes) in self.pane.chat.take_images() {
+            match bytes {
+                ImageBytes::Valid(bounded) => {
+                    if !self.images.ask(key, bounded)
+                        && self
+                            .view
+                            .show_image(key, Err("the window's image decoder is gone".to_owned()))
+                    {
+                        self.pane.chat.image_shown(key);
+                    }
+                }
+                ImageBytes::Invalid(reason) => {
+                    if self.view.show_image(key, Err(reason)) {
+                        self.pane.chat.image_shown(key);
+                    }
+                }
+            }
+        }
+        // Streamed text adds no message and folds no run.
+        let restructured = dirty.runs
+            || changes
+                .iter()
+                .any(|change| !matches!(change, Change::Grew(_)));
+        let editable_queue =
+            self.pane.watch.is_none() && self.pane.status.capabilities().editable_queue;
+        self.view.render_transcript(
+            &self.pane.chat,
+            changes,
+            cwd,
+            &self.pane.open_runs,
+            dirty.runs,
+            editable_queue,
+        );
+        if restructured {
+            self.view.render_pinned(&self.pane.chat);
+        }
+        if restructured || dirty.prompt {
+            let asked = self.pane.asks.front().and_then(|ask| ask.tool_use.as_ref());
+            self.view
+                .render_asked(asked.and_then(|id| self.pane.chat.tool_index(id)));
+        }
+        self.view.render_activity(
+            &self.pane.status,
+            !self.pane.asks.is_empty(),
+            self.pane.chat.shell_running(),
+        );
+        let asking = match &self.pane.trust_gate {
+            TrustGate::Asking { runs, .. } => Some(runs.as_slice()),
+            TrustGate::Open | TrustGate::Checking { .. } => None,
+        };
+        let worktree = self.current_worktree().cloned();
+        self.view.render_status(
+            &self.pane.status,
+            asking,
+            matches!(self.pane.claude_trust_ask, ClaudeTrustAsk::Asking(_)),
+            cwd,
+            self.pane.watch.as_ref(),
+            worktree.as_ref(),
+        );
+        self.view.render_plan_limits(self.plan_limits());
+        if dirty.menus {
+            self.view.render_menus(&self.pane.status);
+        }
+        if dirty.prompt {
+            self.view
+                .render_prompt(&self.pane.asks, cwd, self.pane.status.backend);
+        }
+        if dirty.tasks {
+            let task_cwd = (!cwd.as_os_str().is_empty()).then_some(cwd);
+            let children = child_sessions(
+                &self.hosted,
+                task_cwd,
+                self.pane.watch.as_ref(),
+                self.pane.status.session_id.as_ref(),
+            );
+            self.view.render_tasks(
+                &self.pane.status.tasks,
+                &children,
+                self.pane.status.tasks_left_running,
+                task_cwd,
+                &self.live,
+            );
+        }
+        if dirty.peek || dirty.tasks {
+            self.view.render_peek(
+                self.pane.peek.as_ref(),
+                &self.pane.status.tasks,
+                &self.hosted,
+            );
+        }
+        if dirty.changes {
+            self.view.render_changes(
+                self.pane.changes.as_ref(),
+                &self.pane.line_comments,
+                self.pane.status.turn_changed,
+            );
+        }
+        self.view.render_notes_waiting(self.notes_waiting());
+        if dirty.side {
+            let can_ask =
+                self.pane.watch.is_none() && self.pane.status.capabilities().side_questions;
+            let can_branch = can_ask
+                && !self.pane.status.turns.under_way()
+                && self.pane.status.session_id.is_some()
+                && self.pane.side.has_answers()
+                && !self.pane.side.pending();
+            self.view.render_side(&self.pane.side, can_ask, can_branch);
+        }
+        (reset, dirty.prompt)
+    }
+
+    fn render(&mut self) {
+        let dirty = std::mem::take(&mut self.dirty);
         let (project_name, project_folder, session_title, can_back) = match &self.location {
             Location::Start => (String::new(), String::new(), String::new(), false),
             Location::Machines => (String::new(), String::new(), String::new(), true),
@@ -2579,10 +2943,11 @@ impl<F: Frontend> App<F> {
                 String::new(),
                 true,
             ),
-            Location::Session(folder) => (
-                sessions::folder_name(folder),
-                folder.to_string_lossy().into_owned(),
-                self.status
+            Location::Workspace => (
+                sessions::folder_name(&self.pane.folder),
+                self.pane.folder.to_string_lossy().into_owned(),
+                self.pane
+                    .status
                     .title
                     .as_deref()
                     .unwrap_or("New session")
@@ -2597,88 +2962,40 @@ impl<F: Frontend> App<F> {
             &session_title,
             can_back,
         );
-        self.view.render_notes_waiting(self.notes_waiting());
-        if self.status.session_id != self.told_shown {
-            self.told_shown.clone_from(&self.status.session_id);
+        if self.pane.status.session_id != self.told_shown {
+            self.told_shown.clone_from(&self.pane.status.session_id);
             self.view
                 .command(Command::SessionShown(self.told_shown.clone()));
         }
-        // A question or permission request new at the front waits on you: the window asks for
-        // your attention, which it is given at once while you are in it.
-        let asking = self.asks.front().map(|ask| ask.request.clone());
-        if asking.is_some() && asking != self.attention_for {
-            self.view.command(Command::RequestAttention);
-        }
-        self.attention_for = asking;
-        let changes = self.chat.take_changes();
-        let reset = changes.contains(&Change::Reset);
-        let kept_images = reset.then(|| self.chat.image_keys());
-        if let Some(shown) = &kept_images {
-            self.images.keep(shown);
-        }
-        for (key, bytes) in self.chat.take_images() {
-            match bytes {
-                ImageBytes::Valid(bounded) => {
-                    if !self.images.ask(key, bounded)
-                        && self
-                            .view
-                            .show_image(key, Err("the window's image decoder is gone".to_owned()))
-                    {
-                        self.chat.image_shown(key);
-                    }
-                }
-                ImageBytes::Invalid(reason) => {
-                    if self.view.show_image(key, Err(reason)) {
-                        self.chat.image_shown(key);
-                    }
-                }
+
+        // Render every background live pane first, then the focused pane, and prune evicted
+        // image handles only against the union of all live panes' keys.
+        let mut any_reset = false;
+        let mut any_prompt_changed = false;
+        let other_ids: Vec<PaneId> = self.other_live.iter().map(|pane| pane.id).collect();
+        for id in other_ids {
+            if let Some((reset, prompt_changed)) = self.with_live_pane(id, Self::render_pane) {
+                any_reset |= reset;
+                any_prompt_changed |= prompt_changed;
             }
         }
-        // Streamed text adds no message and folds no run.
-        let restructured = redraw.runs
-            || changes
-                .iter()
-                .any(|change| !matches!(change, Change::Grew(_)));
-        let editable_queue = self.watch.is_none() && self.status.capabilities().editable_queue;
-        self.view.render_transcript(
-            &self.chat,
-            changes,
-            cwd,
-            &self.open_runs,
-            redraw.runs,
-            editable_queue,
-        );
-        // Drop evicted frontend image handles *after* EntriesChange::Reset unmounts old rows, so
-        // bumping `Transcript.images-shown` does not re-query the old session's rows.
-        if let Some(shown) = &kept_images {
-            self.view.keep_images(shown);
+        let (reset, prompt_changed) = self.render_pane();
+        any_reset |= reset;
+        any_prompt_changed |= prompt_changed;
+        if any_prompt_changed && self.strip.len() > 1 {
+            self.sync_strip();
         }
-        if restructured {
-            self.view.render_pinned(&self.chat);
+        if any_reset || std::mem::take(&mut self.images_need_prune) {
+            let mut kept = self.pane.chat.image_keys();
+            for live in &self.other_live {
+                kept.extend(live.chat.image_keys());
+            }
+            self.images.keep(&kept);
+            // Drop evicted frontend image handles *after* EntriesChange::Reset unmounts old rows,
+            // so bumping `Columns.images-shown` does not re-query an old session's rows.
+            self.view.keep_images(&kept);
         }
-        if restructured || redraw.prompt {
-            let asked = self.asks.front().and_then(|ask| ask.tool_use.as_ref());
-            self.view
-                .render_asked(asked.and_then(|id| self.chat.tool_index(id)));
-        }
-        self.view.render_activity(
-            &self.status,
-            !self.asks.is_empty(),
-            self.chat.shell_running(),
-        );
-        let asking = match &self.trust_gate {
-            TrustGate::Asking { runs, .. } => Some(runs.as_slice()),
-            TrustGate::Open | TrustGate::Checking { .. } => None,
-        };
-        let worktree = self.current_worktree().cloned();
-        self.view.render_status(
-            &self.status,
-            asking,
-            matches!(self.claude_trust_ask, ClaudeTrustAsk::Asking(_)),
-            cwd,
-            self.watch.as_ref(),
-            worktree.as_ref(),
-        );
+
         let choosing = self.choosing_sign_in.as_ref().map(|id| {
             self.sessions
                 .iter()
@@ -2687,62 +3004,22 @@ impl<F: Frontend> App<F> {
         });
         self.view
             .render_api_key(self.api_key, &self.api_key_note, choosing.as_deref());
-        if redraw.menus {
-            self.view.render_menus(&self.status);
+        if dirty.usage {
+            self.view.render_usage(&self.usage, &self.pane.status);
         }
-        if redraw.prompt {
-            self.view
-                .render_prompt(&self.asks, cwd, self.status.backend);
-        }
-        if redraw.usage {
-            self.view.render_usage(&self.usage, &self.status);
-        }
-        if redraw.tasks {
-            let children = child_sessions(
-                &self.hosted,
-                self.location.cwd(),
-                self.watch.as_ref(),
-                self.status.session_id.as_ref(),
-            );
-            self.view.render_tasks(
-                &self.status.tasks,
-                &children,
-                self.status.tasks_left_running,
-                self.location.cwd(),
-                &self.live,
-            );
-        }
-        if redraw.peek || redraw.tasks {
-            self.view
-                .render_peek(self.peek.as_ref(), &self.status.tasks, &self.hosted);
-        }
-        if redraw.changes {
-            self.view.render_changes(
-                self.changes.as_ref(),
-                &self.line_comments,
-                self.status.turn_changed,
-            );
-        }
-        if redraw.side {
-            let can_ask = self.watch.is_none() && self.status.capabilities().side_questions;
-            let can_branch = can_ask
-                && !self.status.turns.under_way()
-                && self.status.session_id.is_some()
-                && self.side.has_answers()
-                && !self.side.pending();
-            self.view.render_side(&self.side, can_ask, can_branch);
-        }
-        if redraw.overview || redraw.sessions {
+        if dirty.overview || dirty.sessions {
             let shown = self
+                .pane
                 .watch
                 .as_ref()
                 .map(|watch| &watch.session.id)
-                .or(self.status.session_id.as_ref());
-            let own_session = matches!(self.location, Location::Session(_))
+                .or(self.pane.status.session_id.as_ref());
+            let own_session = matches!(self.location, Location::Workspace)
                 .then(|| {
-                    self.watch
+                    self.pane
+                        .watch
                         .is_none()
-                        .then_some(self.status.session_id.as_ref())
+                        .then_some(self.pane.status.session_id.as_ref())
                         .flatten()
                 })
                 .flatten();
@@ -2761,14 +3038,15 @@ impl<F: Frontend> App<F> {
         // The own session's row changes with its turns, questions and agents, which no list
         // update says.
         let own = self.own_mark();
-        if redraw.sessions || own != self.own_listed {
-            self.own_listed = own;
-            if let Some(folder) = self.location.cwd() {
+        if dirty.sessions || own != self.pane.own_listed {
+            self.pane.own_listed = own;
+            if let Some(folder) = self.active_folder() {
                 let shown = self
+                    .pane
                     .watch
                     .as_ref()
                     .map(|watch| &watch.session.id)
-                    .or(self.status.session_id.as_ref());
+                    .or(self.pane.status.session_id.as_ref());
                 let listing = sidebar::Listing {
                     own: own.and_then(|mark| self.own_session(mark)),
                     live: &self.live,
@@ -2805,17 +3083,21 @@ impl<F: Frontend> App<F> {
 
     /// Returns how our own session is doing, while its process runs here.
     fn own_mark(&self) -> Option<OwnMark> {
-        if self.watch.is_some() || self.process.is_none() || self.status.session_id.is_none() {
+        if self.pane.watch.is_some()
+            || self.pane.process.is_none()
+            || self.pane.status.session_id.is_none()
+        {
             return None;
         }
-        let state = if !self.asks.is_empty() {
+        let state = if !self.pane.asks.is_empty() {
             LiveStatus::Waiting
-        } else if self.status.in_turn() {
+        } else if self.pane.status.in_turn() {
             LiveStatus::Busy
         } else {
             LiveStatus::Idle
         };
         let agents = self
+            .pane
             .status
             .tasks
             .running()
@@ -2826,9 +3108,10 @@ impl<F: Frontend> App<F> {
 
     /// Returns our own session as the session list shows it.
     fn own_session(&self, mark: OwnMark) -> Option<sidebar::Own<'_>> {
-        let cwd = self.location.cwd()?;
-        let id = self.status.session_id.as_ref()?;
+        let cwd = self.active_folder()?;
+        let id = self.pane.status.session_id.as_ref()?;
         let title = self
+            .pane
             .status
             .title
             .as_deref()
@@ -2845,12 +3128,13 @@ impl<F: Frontend> App<F> {
             name: MessagingName::of(id, cwd).to_string(),
             state: mark.state,
             worktree: self
+                .pane
                 .status
                 .worktree
                 .as_ref()
                 .map(|worktree| worktree.name.as_str()),
             agents: mark.agents,
-            program: provider::Program::of(self.status.backend, self.status.sign_in_with),
+            program: provider::Program::of(self.pane.status.backend, self.pane.status.sign_in_with),
         })
     }
 
@@ -2885,7 +3169,8 @@ impl<F: Frontend> App<F> {
     /// Reads whether the working folder is a linked git worktree.
     fn read_linked_worktree(&mut self, cwd: PathBuf, replace: bool) {
         let read = Read::LinkedWorktree { cwd: cwd.clone() };
-        self.read(read, Reading::LinkedWorktree { cwd, replace });
+        let pane = self.pane.id;
+        self.read(read, Reading::LinkedWorktree { pane, cwd, replace });
     }
 
     /// Asks the daemon to tell when what `target` names changes (`Event::Changed`).
@@ -3002,7 +3287,7 @@ impl<F: Frontend> App<F> {
     /// Says what failed: in the conversation where one shows, or else a moment in the top bar.
     fn fail(&mut self, failure: impl Into<String>) {
         match &self.location {
-            Location::Session(_) => self.chat.error(failure),
+            Location::Workspace => self.pane.chat.error(failure),
             Location::Start | Location::Project(_) | Location::Machines => {
                 self.view.set_notice(&failure.into());
             }
@@ -3019,41 +3304,41 @@ impl<F: Frontend> App<F> {
 
     fn quit(&mut self) {
         self.tick.stop();
-        self.generation = self.generation.next();
-        self.let_go();
+        self.for_each_live_pane(Self::let_go);
         self.view.command(crate::present::Command::Quit);
     }
 
     fn tick(&mut self) {
         self.list_live();
         self.load_overview();
-        self.read_on();
+        self.for_each_live_pane(Self::read_on);
     }
 
     /// Starts checking whether Claude Code has gone quiet (see [`Self::listen`]), counting
     /// from now.
     fn start_listening(&mut self) {
-        self.heard = web_time::Instant::now();
-        if self.listen.running() {
+        self.pane.heard = web_time::Instant::now();
+        if self.pane.listen.running() {
             return;
         }
-        self.listen
+        self.pane
+            .listen
             .start(LISTEN, self.events.clone(), || Event::Listen);
     }
 
     /// Says how long Claude Code has been quiet while a turn waits on the API, so that a
     /// blocked network doesn't look like "Starting" for ever. Stops once no turn is under way.
     fn listen(&mut self) {
-        if !self.status.turns.under_way() {
-            self.listen.stop();
+        if !self.pane.status.turns.under_way() {
+            self.pane.listen.stop();
             return;
         }
         if let Some(quiet) = gone_quiet(
-            &self.status.doing,
-            !self.asks.is_empty(),
-            self.heard.elapsed(),
+            &self.pane.status.doing,
+            !self.pane.asks.is_empty(),
+            self.pane.heard.elapsed(),
         ) {
-            self.status.doing = Doing::Silent(quiet);
+            self.pane.status.doing = Doing::Silent(quiet);
         }
     }
 
@@ -3061,14 +3346,19 @@ impl<F: Frontend> App<F> {
         if self.records == Some(watched) {
             self.list_live();
             self.load_overview();
-        } else if self
-            .watch
-            .as_ref()
-            .is_some_and(|watch| watch.watched == Some(watched))
-        {
-            self.read_on();
-        } else if self.peeks_at(watched) {
-            self.read_peek();
+        } else if let Some(pane_id) = self.pane_of_watched(watched) {
+            self.with_live_pane(pane_id, |app| {
+                if app
+                    .pane
+                    .watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.watched == Some(watched))
+                {
+                    app.read_on();
+                } else if app.peeks_at(watched) {
+                    app.read_peek();
+                }
+            });
         } else {
             // A transcript no longer followed.
             self.unwatch(watched);
@@ -3084,18 +3374,22 @@ impl<F: Frontend> App<F> {
 
     /// Reads what the followed session's transcript says after what is shown.
     fn read_on(&mut self) {
-        let Some(watch) = self.watch.as_mut() else {
+        let Some(watch) = self.pane.watch.as_mut() else {
             return;
         };
         if watch.reading.wanted() {
             let (id, place, from) = (watch.session.id.clone(), watch.place.clone(), watch.offset);
-            self.read(Read::Transcript { place, from }, Reading::Followed { id });
+            let pane = self.pane.id;
+            self.read(
+                Read::Transcript { place, from },
+                Reading::Followed { pane, id },
+            );
         }
     }
 
     /// Stops watching the followed session's transcript.
     fn forget_watch(&self) {
-        if let Some(watched) = self.watch.as_ref().and_then(|watch| watch.watched) {
+        if let Some(watched) = self.pane.watch.as_ref().and_then(|watch| watch.watched) {
             self.unwatch(watched);
         }
     }
@@ -3106,8 +3400,8 @@ impl<F: Frontend> App<F> {
         if self.listing_live.done() {
             self.list_live();
         }
-        let own = self.process.as_ref().and_then(Agent::pid);
-        live.retain(|session| Some(session.pid) != own);
+        let own = self.own_pids();
+        live.retain(|session| !own.contains(&session.pid));
         for session in &live {
             let was = self
                 .live
@@ -3130,15 +3424,23 @@ impl<F: Frontend> App<F> {
                 self.view.seat(Seat::Notify { summary, body });
             }
         }
-        if let Some(watch) = self.watch.as_mut()
+        if let Some(watch) = self.pane.watch.as_mut()
             && let Some(session) = live.iter().find(|session| session.id == watch.session.id)
         {
             watch.session.clone_from(session);
         }
+        for live_pane in &mut self.other_live {
+            if let Some(watch) = live_pane.watch.as_mut()
+                && let Some(session) = live.iter().find(|session| session.id == watch.session.id)
+            {
+                watch.session.clone_from(session);
+            }
+        }
         if live != self.live {
             self.live = live;
             self.refresh_overview();
-            self.redraw.sessions = true;
+            self.sync_parked_statuses();
+            self.dirty.sessions = true;
         }
     }
 }
@@ -3199,6 +3501,8 @@ pub struct Desktop {
     local_name: String,
     /// Whether this window can switch to another wartend or pair with one.
     can_switch: bool,
+    /// Default value for side-by-side columns when `Settings::side_by_side` is `None`.
+    side_by_side_default: bool,
 }
 
 /// Speech engines and microphone recorder found on the window's PATH.
@@ -3258,6 +3562,7 @@ impl Desktop {
             stt_recorder: speech.recorder,
             local_name: String::new(),
             can_switch: false,
+            side_by_side_default: false,
         }
     }
 
@@ -3266,6 +3571,13 @@ impl Desktop {
     pub fn with_switching(mut self, local_name: String, can_switch: bool) -> Self {
         self.local_name = local_name;
         self.can_switch = can_switch;
+        self
+    }
+
+    /// Sets whether side-by-side columns default to on when the user has not chosen in Settings.
+    #[must_use]
+    pub fn with_side_by_side_default(mut self, enabled: bool) -> Self {
+        self.side_by_side_default = enabled;
         self
     }
 
@@ -3283,6 +3595,7 @@ impl Desktop {
             stt_recorder: None,
             local_name: String::new(),
             can_switch: false,
+            side_by_side_default: false,
         }
     }
 }
@@ -3327,19 +3640,20 @@ mod tests {
     struct Recorder {
         sessions: std::sync::mpsc::Sender<present::model::Session>,
         commands: std::sync::mpsc::Sender<present::Command>,
-        draft: String,
     }
 
     impl Frontend for Recorder {
         fn nav(&mut self, _old: Option<&present::model::Nav>, _nav: &present::model::Nav) {}
         fn changes(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&present::model::Changes>,
             _changes: &present::model::Changes,
         ) {
         }
         fn session(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&present::model::Session>,
             session: &present::model::Session,
         ) {
@@ -3349,6 +3663,7 @@ mod tests {
         }
         fn composer(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&present::model::Composer>,
             _composer: &present::model::Composer,
         ) {
@@ -3359,15 +3674,28 @@ mod tests {
             _sessions: &present::model::Sessions,
         ) {
         }
-        fn entries(&mut self, _change: present::EntriesChange) {}
+        fn entries(&mut self, _column: crate::ids::PaneId, _change: present::EntriesChange) {}
         fn prompt(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&present::model::Prompt>,
             _prompt: &present::model::Prompt,
         ) {
         }
-        fn peek(&mut self, _old: Option<&present::model::Peek>, _peek: &present::model::Peek) {}
-        fn side(&mut self, _old: Option<&present::model::Side>, _side: &present::model::Side) {}
+        fn peek(
+            &mut self,
+            _column: crate::ids::PaneId,
+            _old: Option<&present::model::Peek>,
+            _peek: &present::model::Peek,
+        ) {
+        }
+        fn side(
+            &mut self,
+            _column: crate::ids::PaneId,
+            _old: Option<&present::model::Side>,
+            _side: &present::model::Side,
+        ) {
+        }
         fn preferences(
             &mut self,
             _old: Option<&present::model::Preferences>,
@@ -3377,12 +3705,14 @@ mod tests {
         fn usage(&mut self, _old: Option<&present::model::Usage>, _usage: &present::model::Usage) {}
         fn transcript(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&present::model::Transcript>,
             _transcript: &present::model::Transcript,
         ) {
         }
         fn markdown_preview(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&present::model::MarkdownPreview>,
             _preview: &present::model::MarkdownPreview,
         ) {
@@ -3396,15 +3726,9 @@ mod tests {
         fn show_image(&mut self, _key: ImageKey, _shown: Result<&crate::decode::Pixels, String>) {}
         fn keep_images(&mut self, _shown: &HashSet<ImageKey>) {}
         fn command(&mut self, command: present::Command) {
-            if let present::Command::SetDraft(text) = &command {
-                self.draft.clone_from(text);
-            }
             if self.commands.send(command).is_err() {
                 tracing::debug!("the test stopped listening");
             }
-        }
-        fn draft(&self) -> String {
-            self.draft.clone()
         }
     }
 
@@ -3429,7 +3753,6 @@ mod tests {
                 Recorder {
                     sessions: shown_sessions,
                     commands: shown_commands,
-                    draft: String::new(),
                 },
                 events,
                 link,
@@ -3444,6 +3767,7 @@ mod tests {
                     stt_recorder: None,
                     local_name: String::new(),
                     can_switch: false,
+                    side_by_side_default: false,
                 },
                 Ok(Settings::default()),
                 Start {
@@ -3488,8 +3812,7 @@ mod tests {
 
         /// Writes `text` in the composer in place of what it holds, as the user does.
         fn write(&mut self, text: &str) {
-            self.app.view.set_draft(text);
-            self.take(Event::Action(Action::DraftEdited(text.to_owned())));
+            self.take(Event::FocusedPane(PaneAction::DraftEdited(text.to_owned())));
         }
     }
 
@@ -3531,7 +3854,7 @@ mod tests {
         assert!(asking.needs_trust);
         assert_eq!(asking.trust_runs, ["Hook on SessionStart: ./setup.sh"]);
         assert!(driven.sent().is_empty(), "still nothing starts");
-        driven.take(Event::Action(Action::TrustFolder));
+        driven.take(Event::FocusedPane(PaneAction::TrustFolder));
         let sent = driven.sent();
         assert!(sent.iter().any(|message| matches!(
             message,
@@ -3549,7 +3872,10 @@ mod tests {
                 .any(|message| matches!(message, ToDaemon::Start { .. }))
         );
         assert!(!driven.session().needs_trust);
-        assert!(driven.commands().contains(&present::Command::FocusComposer));
+        assert!(driven.commands().contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::FocusComposer,
+        )));
     }
 
     #[test]
@@ -3616,7 +3942,7 @@ mod tests {
         });
         assert!(driven.session().asks_claude_trust);
 
-        driven.take(Event::Action(Action::NotForClaudeCode));
+        driven.take(Event::FocusedPane(PaneAction::NotForClaudeCode));
         assert!(!driven.session().asks_claude_trust);
         assert!(driven.sent().iter().any(|message| matches!(
             message,
@@ -3694,7 +4020,9 @@ mod tests {
         generation: Generation,
         reset: jiff::Timestamp,
     ) -> Vec<ToDaemon> {
-        driven.take(Event::Action(Action::Send("Count the lines".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Count the lines".to_owned(),
+        )));
         driven.sent();
         claude_says(
             driven,
@@ -3758,7 +4086,7 @@ mod tests {
             panic!("a wake's line is a prompt: {}", wake.line);
         };
         assert!(text.contains("usage limit has reset"), "{text}");
-        assert_eq!(driven.app.status.limit_wait, LimitWait::Until(at));
+        assert_eq!(driven.app.pane.status.limit_wait, LimitWait::Until(at));
         driven.app.open_start();
         assert!(
             !driven
@@ -3781,7 +4109,13 @@ mod tests {
             steps: 0,
         };
         driven.app.attach(&hosted);
-        let generation = driven.app.generation;
+        let generation = driven
+            .app
+            .pane
+            .process
+            .as_ref()
+            .map(Agent::key)
+            .expect("a process runs");
         for output in [
             Output::Started {
                 pid: 7,
@@ -3794,7 +4128,7 @@ mod tests {
         ] {
             driven.take(Event::Agent { generation, output });
         }
-        assert_eq!(driven.app.status.limit_wait, LimitWait::Until(at));
+        assert_eq!(driven.app.pane.status.limit_wait, LimitWait::Until(at));
         assert!(driven.session().busy, "shown as waiting");
         driven.take(Event::Agent {
             generation,
@@ -3803,15 +4137,16 @@ mod tests {
                 prompt,
             },
         });
-        assert_eq!(driven.app.status.limit_wait, LimitWait::Idle);
+        assert_eq!(driven.app.pane.status.limit_wait, LimitWait::Idle);
         assert_eq!(
-            driven.app.status.turns.count(),
+            driven.app.pane.status.turns.count(),
             1,
             "the wake's prompt started a turn"
         );
         assert!(
             driven
                 .app
+                .pane
                 .chat
                 .entries
                 .iter()
@@ -3824,18 +4159,20 @@ mod tests {
         let (mut driven, generation) = started();
         let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60 * 60);
         limited(&mut driven, generation, reset);
-        driven.take(Event::Action(Action::Interrupt));
+        driven.take(Event::FocusedPane(PaneAction::Interrupt));
         assert!(driven.sent().iter().any(|message| matches!(
             message,
             ToDaemon::Wake { key, wake: None } if *key == generation
         )));
-        assert_eq!(driven.app.status.limit_wait, LimitWait::Idle);
+        assert_eq!(driven.app.pane.status.limit_wait, LimitWait::Idle);
     }
 
     #[test]
     fn a_turn_whose_result_cant_be_read_ends() {
         let (mut driven, generation) = started();
-        driven.take(Event::Action(Action::Send("Count the lines".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Count the lines".to_owned(),
+        )));
         assert!(driven.session().busy, "the turn is under way");
         let error = serde_json::from_str::<wire::TurnResult>("{")
             .expect_err("a line cut short doesn't parse");
@@ -3850,6 +4187,7 @@ mod tests {
         assert!(
             driven
                 .app
+                .pane
                 .chat
                 .entries
                 .iter()
@@ -3922,7 +4260,7 @@ mod tests {
     #[test]
     fn a_new_session_shows_no_model_of_the_session_before() {
         let (mut driven, _generation) = started();
-        driven.take(Event::Action(Action::NewSession(
+        driven.take(Event::Action(WindowAction::NewSession(
             provider::Backend::Agy,
             provider::SignInWith::Account,
         )));
@@ -3956,7 +4294,7 @@ mod tests {
         };
         assert_eq!(model_titles(&driven), ["gemini-4-neon"]);
 
-        driven.take(Event::Action(Action::NewSession(
+        driven.take(Event::Action(WindowAction::NewSession(
             provider::Backend::Claude,
             provider::SignInWith::Account,
         )));
@@ -3981,11 +4319,14 @@ mod tests {
         assert!(driven.session().can_rename);
         driven.sent();
 
-        driven.take(Event::Action(Action::Send("/rename".to_owned())));
-        assert!(driven.commands().contains(&present::Command::AskRename));
+        driven.take(Event::FocusedPane(PaneAction::Send("/rename".to_owned())));
+        assert!(driven.commands().contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::AskRename,
+        )));
         assert_eq!(control_requests(&driven), [], "nothing named yet");
 
-        driven.take(Event::Action(Action::Send(
+        driven.take(Event::FocusedPane(PaneAction::Send(
             "/rename  SP-2727 thumbprint pinning ".to_owned(),
         )));
         let asked = control_requests(&driven);
@@ -4034,9 +4375,11 @@ mod tests {
         };
         driven.take(asks("req-1"));
         assert_eq!(attention(driven.commands()), 1, "a request waits on you");
-        driven.take(Event::Action(Action::DraftEdited("thinking".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::DraftEdited(
+            "thinking".to_owned(),
+        )));
         assert_eq!(attention(driven.commands()), 0, "the same request, once");
-        driven.take(Event::Action(Action::Allow(
+        driven.take(Event::FocusedPane(PaneAction::Allow(
             RequestId::try_from("req-1".to_owned()).expect("a request id"),
         )));
         assert_eq!(attention(driven.commands()), 0, "nothing waits");
@@ -4094,10 +4437,12 @@ mod tests {
         });
         driven.sent();
 
-        driven.take(Event::Action(Action::ChooseEffort(4)));
+        driven.take(Event::FocusedPane(PaneAction::ChooseEffort(4)));
         assert_eq!(control_requests(&driven), [], "no process to ask");
 
-        driven.take(Event::Action(Action::Send("Count the lines".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Count the lines".to_owned(),
+        )));
         let asked = control_requests(&driven);
         assert!(
             asked.iter().any(|(_, request)| *request
@@ -4148,19 +4493,17 @@ mod tests {
             effort_titles(&driven),
             ["Low", "Medium", "High", "Extra high", "Max"]
         );
-        assert!(
-            driven
-                .commands()
-                .contains(&present::Command::EffortIndex(2))
-        );
+        assert!(driven.commands().contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::EffortIndex(2),
+        )));
 
         driven.sent();
-        driven.take(Event::Action(Action::Send("/effort".to_owned())));
-        assert!(
-            driven
-                .commands()
-                .contains(&present::Command::OpenMenu(present::Menu::Effort))
-        );
+        driven.take(Event::FocusedPane(PaneAction::Send("/effort".to_owned())));
+        assert!(driven.commands().contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::OpenMenu(present::Menu::Effort),
+        )));
         let sent = driven.sent();
         assert!(
             !sent
@@ -4169,7 +4512,7 @@ mod tests {
             "nothing goes to the process: {sent:?}"
         );
 
-        driven.take(Event::Action(Action::ChooseEffort(0)));
+        driven.take(Event::FocusedPane(PaneAction::ChooseEffort(0)));
         let asked = control_requests(&driven);
         assert_eq!(
             asked.iter().map(|(_, request)| request).collect::<Vec<_>>(),
@@ -4184,13 +4527,14 @@ mod tests {
             "apply_flag_settings",
             serde_json::Value::Null,
         );
-        assert!(
-            driven
-                .commands()
-                .contains(&present::Command::EffortIndex(0))
-        );
+        assert!(driven.commands().contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::EffortIndex(0),
+        )));
 
-        driven.take(Event::Action(Action::Send("/effort MAX".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "/effort MAX".to_owned(),
+        )));
         assert_eq!(
             control_requests(&driven)
                 .iter()
@@ -4203,7 +4547,7 @@ mod tests {
         );
 
         // A model without effort: the menu goes once the process says none is in force.
-        driven.take(Event::Action(Action::ChooseModel(1)));
+        driven.take(Event::FocusedPane(PaneAction::ChooseModel(1)));
         let asked = control_requests(&driven);
         answer(
             &mut driven,
@@ -4249,7 +4593,9 @@ mod tests {
         };
         driven.sent();
 
-        driven.take(Event::Action(Action::Send("Count the lines".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Count the lines".to_owned(),
+        )));
         assert_eq!(changed(driven.sent()), [], "a new session has no id yet");
         driven.take(init(&driven.cwd.clone()));
         let open = settings::OpenSession {
@@ -4262,13 +4608,15 @@ mod tests {
             [settings::Change::KeepOpen(open.clone())]
         );
 
-        driven.take(Event::Action(Action::Send("And the words".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "And the words".to_owned(),
+        )));
         driven.take(init(&driven.cwd.clone()));
         assert_eq!(changed(driven.sent()), [], "kept once");
         assert_eq!(driven.app.settings.open_sessions, [open]);
 
         // Left for the start page, it runs on in the daemon, which no window shows it in.
-        driven.take(Event::Action(Action::OpenStart));
+        driven.take(Event::Action(WindowAction::OpenStart));
         let hosted = Hosted {
             id: ipc::HostedId::default().next(),
             session: id.clone(),
@@ -4284,7 +4632,7 @@ mod tests {
         driven.take(Event::Hosted(vec![hosted.clone()]));
         driven.sent();
 
-        driven.take(Event::Action(Action::CloseSession(id.clone())));
+        driven.take(Event::Action(WindowAction::CloseSession(id.clone())));
         let sent = driven.sent();
         assert!(
             sent.iter().any(
@@ -4333,7 +4681,7 @@ mod tests {
         driven.commands();
 
         // Opened only to read, it would end as it is left: it is let go of all the same.
-        driven.take(Event::Action(Action::PopOut));
+        driven.take(Event::FocusedPane(PaneAction::PopOut));
         let sent = driven.sent();
         assert!(
             sent.iter()
@@ -4406,9 +4754,9 @@ mod tests {
         };
         let first = SessionId::new_random();
         driven.take(init(first_generation, &first, &cwd));
-        driven.take(Event::Action(Action::PopOut));
+        driven.take(Event::FocusedPane(PaneAction::PopOut));
 
-        driven.take(Event::Action(Action::NewSession(
+        driven.take(Event::Action(WindowAction::NewSession(
             provider::Backend::Claude,
             provider::SignInWith::Account,
         )));
@@ -4425,7 +4773,7 @@ mod tests {
             .expect("the second session starts");
         let second = SessionId::new_random();
         driven.take(init(second_generation, &second, &cwd));
-        driven.take(Event::Action(Action::PopOut));
+        driven.take(Event::FocusedPane(PaneAction::PopOut));
         driven.commands();
 
         driven.take(Event::Hosted(vec![
@@ -4443,7 +4791,9 @@ mod tests {
     #[test]
     fn an_agents_request_is_answered_with_its_choices() {
         let (mut driven, generation) = started();
-        driven.take(Event::Action(Action::Send("Count the lines".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Count the lines".to_owned(),
+        )));
         driven.sent();
         let option = |id: &str, kind| AcpOption {
             id: call::OptionId::from(id.to_owned()),
@@ -4477,7 +4827,7 @@ mod tests {
         ask("p2");
         ask("p3");
         let mut answer = |action| {
-            driven.take(Event::Action(action));
+            driven.take(Event::FocusedPane(action));
             driven
                 .sent()
                 .into_iter()
@@ -4495,24 +4845,24 @@ mod tests {
             other => panic!("a choice, not {other:?}"),
         };
         assert_eq!(
-            chosen(&answer(Action::Allow(
+            chosen(&answer(PaneAction::Allow(
                 RequestId::try_from("p1".to_owned()).expect("request id")
             ))),
             "once"
         );
         assert_eq!(
-            chosen(&answer(Action::AllowAlways(
+            chosen(&answer(PaneAction::AllowAlways(
                 RequestId::try_from("p2".to_owned()).expect("request id")
             ))),
             "always"
         );
-        let denied = answer(Action::Deny {
+        let denied = answer(PaneAction::Deny {
             request: RequestId::try_from("p3".to_owned()).expect("request id"),
             feedback: String::new(),
         });
         assert_eq!(chosen(&denied), "reject");
         assert_eq!(denied.len(), 1, "the reject alone: {denied:?}");
-        assert!(!driven.app.status.stop_asked);
+        assert!(!driven.app.pane.status.stop_asked);
     }
 
     #[test]
@@ -4537,7 +4887,7 @@ mod tests {
                 generation,
                 output: crate::claude::output_of_line(line.to_string()),
             });
-            match driven.app.asks.front().map(|ask| &ask.kind) {
+            match driven.app.pane.asks.front().map(|ask| &ask.kind) {
                 Some(AskKind::Tool { suggestions, .. }) => suggestions.len(),
                 other => panic!("a tool's request, not {other:?}"),
             }
@@ -4550,7 +4900,9 @@ mod tests {
     fn a_lost_line_leaves_the_session_running() {
         for lost in [Event::DaemonLost, Event::LineLost] {
             let (mut driven, _generation) = started();
-            driven.take(Event::Action(Action::Send("Run the tests".to_owned())));
+            driven.take(Event::FocusedPane(PaneAction::Send(
+                "Run the tests".to_owned(),
+            )));
             driven.sent();
             driven.take(lost);
             let sent = driven.sent();
@@ -4568,7 +4920,7 @@ mod tests {
     fn a_prompt_sent_during_a_turn_ends_with_it() {
         let (mut driven, generation) = started();
         let prompted = |driven: &mut Driven, text: &str| {
-            driven.take(Event::Action(Action::Send(text.to_owned())));
+            driven.take(Event::FocusedPane(PaneAction::Send(text.to_owned())));
             driven
                 .sent()
                 .into_iter()
@@ -4607,14 +4959,16 @@ mod tests {
             r#"{"type":"result","subtype":"success","is_error":false,"result":"Done"}"#.to_owned(),
         );
         told(&mut driven, lifecycle(first, "completed"));
-        assert!(!driven.app.status.turns.under_way());
+        assert!(!driven.app.pane.status.turns.under_way());
         assert!(!driven.session().busy, "the turn ended");
     }
 
     #[test]
     fn a_message_turned_down_stops_nothing() {
         let (mut driven, generation) = started();
-        driven.take(Event::Action(Action::Send("Count the lines".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Count the lines".to_owned(),
+        )));
         driven.sent();
         driven.take(Event::Agent {
             generation,
@@ -4623,7 +4977,7 @@ mod tests {
                     .to_owned(),
             ),
         });
-        driven.take(Event::Action(Action::Deny {
+        driven.take(Event::FocusedPane(PaneAction::Deny {
             request: RequestId::try_from("m1".to_owned()).expect("request id"),
             feedback: String::new(),
         }));
@@ -4651,14 +5005,14 @@ mod tests {
                 }
             }
         ));
-        assert!(!driven.app.status.stop_asked);
+        assert!(!driven.app.pane.status.stop_asked);
         assert!(driven.session().busy, "the turn goes on");
     }
 
     #[test]
     fn a_denial_tells_claude_what_claude_code_tells_it() {
         let (mut driven, generation) = started();
-        driven.take(Event::Action(Action::Send("Plan it".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send("Plan it".to_owned())));
         driven.sent();
         let mut deny = |tool: &str, input: &str, feedback: &str| {
             driven.take(Event::Agent {
@@ -4667,7 +5021,7 @@ mod tests {
                     r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input}}}}}"#
                 )),
             });
-            driven.take(Event::Action(Action::Deny {
+            driven.take(Event::FocusedPane(PaneAction::Deny {
                 request: RequestId::try_from("r".to_owned()).expect("request id"),
                 feedback: feedback.to_owned(),
             }));
@@ -4719,6 +5073,7 @@ mod tests {
         let said = |driven: &Driven| -> Vec<String> {
             driven
                 .app
+                .pane
                 .chat
                 .entries
                 .iter()
@@ -4764,6 +5119,7 @@ mod tests {
         }
         let shown: Vec<_> = driven
             .app
+            .pane
             .chat
             .entries
             .iter()
@@ -4781,7 +5137,7 @@ mod tests {
 
     #[test]
     fn a_pasted_key_isnt_written_out() {
-        let action = Action::StoreApiKey(PastedKey::new("sk-ant-abc_DEF"));
+        let action = WindowAction::StoreApiKey(PastedKey::new("sk-ant-abc_DEF"));
         assert!(!format!("{action:?}").contains("abc_DEF"));
     }
 
@@ -4800,32 +5156,78 @@ mod tests {
     }
 
     #[test]
-    fn each_session_shows_its_own_plans_limits() {
+    fn each_program_keeps_its_own_plans_limits() {
+        use provider::{Backend, SignInWith};
         let used = LimitUse {
             used: 0.9,
             resets_at: None,
         };
-        let five_hours = |status: &Status| status.plan_limits().and_then(|limits| limits.five_hour);
-        let mut status = Status::default();
-        if let Some(limits) = status.limits_mut() {
+        let five_hours = |panel: &UsagePanel, backend| {
+            panel
+                .plan_limits(backend, SignInWith::Account)
+                .and_then(|limits| limits.five_hour)
+        };
+        let mut panel = UsagePanel::default();
+        if let Some(limits) = panel.limits_mut(Backend::Claude) {
             limits.five_hour = Some(used);
         }
-        assert!(five_hours(&status).is_some());
-        status.sign_in_with = provider::SignInWith::ApiKey;
-        assert!(status.plan_limits().is_none());
-        status.backend = provider::Backend::Agy;
-        status.sign_in_with = provider::SignInWith::Account;
+        assert!(five_hours(&panel, Backend::Claude).is_some());
         assert!(
-            five_hours(&status).is_none(),
+            panel
+                .plan_limits(Backend::Claude, SignInWith::ApiKey)
+                .is_none(),
+            "an API key pays for the session, not the plan"
+        );
+        assert!(
+            five_hours(&panel, Backend::Agy).is_none(),
             "Claude Code's limits aren't agy's"
         );
-        if let Some(limits) = status.limits_mut() {
+        if let Some(limits) = panel.limits_mut(Backend::Agy) {
             limits.five_hour = Some(used);
         }
-        assert!(five_hours(&status).is_some());
-        status.backend = provider::Backend::Opencode;
-        assert!(status.plan_limits().is_none());
-        assert!(status.limits_mut().is_none());
+        assert!(five_hours(&panel, Backend::Agy).is_some());
+        assert!(
+            panel
+                .plan_limits(Backend::Opencode, SignInWith::Account)
+                .is_none()
+        );
+        assert!(panel.limits_mut(Backend::Opencode).is_none());
+    }
+
+    #[test]
+    fn a_session_opened_keeps_nothing_of_the_one_before_but_the_windows() {
+        let (mut driven, _generation) = started();
+        let before = &mut driven.app.pane;
+        before.status.model_choice = Some(ModelChoice {
+            backend: provider::Backend::Claude,
+            model: "sonnet".to_owned(),
+        });
+        before.status.sign_in = SignIn::Refused { failed: None };
+        before.status.context_tokens = 50_000;
+        before.status.commands = vec![wire::CommandInfo {
+            name: "review".into(),
+            description: String::new(),
+            argument_hint: String::new(),
+        }];
+        before.open_runs.insert(3);
+        before.shell_rows.push("ls".to_owned());
+        before.turn_refusal = Some(Refusal::UsageLimit);
+
+        driven
+            .app
+            .new_session(provider::Backend::Claude, provider::SignInWith::Account);
+
+        let after = &driven.app.pane;
+        assert_eq!(after.status.context_tokens, 0);
+        assert!(
+            after.status.commands.is_empty(),
+            "the new process says its own"
+        );
+        assert!(after.open_runs.is_empty());
+        assert!(after.shell_rows.is_empty());
+        assert!(after.turn_refusal.is_none());
+        assert_eq!(after.status.chosen_model(), Some("sonnet"));
+        assert_eq!(after.status.sign_in, SignIn::Refused { failed: None });
     }
 
     #[test]
@@ -4983,8 +5385,14 @@ mod tests {
             serde_json::json!({"applied": {"model": "claude-opus-5-6", "effort": "medium"}}),
         );
         let commands = driven.commands();
-        assert!(commands.contains(&present::Command::ModelIndex(0)));
-        assert!(commands.contains(&present::Command::EffortIndex(1)));
+        assert!(commands.contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::ModelIndex(0),
+        )));
+        assert!(commands.contains(&present::Command::Pane(
+            crate::ids::PaneId::FIRST,
+            present::PaneCommand::EffortIndex(1),
+        )));
         // Switching via get_settings to a resolvedModel also updates the active model.
         driven.take(Event::Agent {
             generation,
@@ -5047,15 +5455,17 @@ mod tests {
     #[test]
     fn down_brings_your_draft_back_after_an_edit_to_a_recalled_prompt() {
         let (mut driven, _generation) = started();
-        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "run the tests".to_owned(),
+        )));
         driven.write("half a thought");
 
-        driven.take(Event::Action(Action::RecallOlder));
-        assert_eq!(driven.app.view.draft(), "run the tests");
+        driven.take(Event::FocusedPane(PaneAction::RecallOlder));
+        assert_eq!(driven.app.pane.draft, "run the tests");
         driven.write("");
-        driven.take(Event::Action(Action::RecallNewer));
+        driven.take(Event::FocusedPane(PaneAction::RecallNewer));
 
-        assert_eq!(driven.app.view.draft(), "half a thought");
+        assert_eq!(driven.app.pane.draft, "half a thought");
     }
 
     #[test_case("run the tests"; "a prompt")]
@@ -5063,28 +5473,36 @@ mod tests {
     #[test_case("/model"; "a command of the window")]
     fn sending_a_recalled_prompt_brings_your_draft_back(sent: &str) {
         let (mut driven, _generation) = started();
-        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "run the tests".to_owned(),
+        )));
         driven.write("half a thought");
-        driven.take(Event::Action(Action::RecallOlder));
+        driven.take(Event::FocusedPane(PaneAction::RecallOlder));
 
         driven.write(sent);
-        driven.take(Event::Action(Action::Send(sent.to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(sent.to_owned())));
 
-        assert_eq!(driven.app.view.draft(), "half a thought");
-        assert!(!driven.app.recall.recalling());
+        assert_eq!(driven.app.pane.draft, "half a thought");
+        assert!(!driven.app.pane.recall.recalling());
     }
 
     #[test]
     fn a_draft_sent_once_does_not_come_back() {
         let (mut driven, _generation) = started();
-        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "run the tests".to_owned(),
+        )));
         driven.write("half a thought");
-        driven.take(Event::Action(Action::RecallOlder));
-        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::RecallOlder));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "run the tests".to_owned(),
+        )));
 
-        driven.take(Event::Action(Action::Send("half a thought".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "half a thought".to_owned(),
+        )));
 
-        assert_eq!(driven.app.view.draft(), "");
+        assert_eq!(driven.app.pane.draft, "");
     }
 
     #[test]
@@ -5328,12 +5746,14 @@ mod tests {
         }
         fn session(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Session>,
             _session: &crate::present::model::Session,
         ) {
         }
         fn composer(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Composer>,
             _composer: &crate::present::model::Composer,
         ) {
@@ -5344,27 +5764,32 @@ mod tests {
             _sessions: &crate::present::model::Sessions,
         ) {
         }
-        fn entries(&mut self, _change: crate::present::EntriesChange) {}
+        fn entries(&mut self, _column: crate::ids::PaneId, _change: crate::present::EntriesChange) {
+        }
         fn prompt(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Prompt>,
             _prompt: &crate::present::model::Prompt,
         ) {
         }
         fn peek(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Peek>,
             _peek: &crate::present::model::Peek,
         ) {
         }
         fn changes(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Changes>,
             _changes: &crate::present::model::Changes,
         ) {
         }
         fn side(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Side>,
             _side: &crate::present::model::Side,
         ) {
@@ -5386,12 +5811,14 @@ mod tests {
         }
         fn transcript(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::Transcript>,
             _transcript: &crate::present::model::Transcript,
         ) {
         }
         fn markdown_preview(
             &mut self,
+            _column: crate::ids::PaneId,
             _old: Option<&crate::present::model::MarkdownPreview>,
             _preview: &crate::present::model::MarkdownPreview,
         ) {
@@ -5416,9 +5843,6 @@ mod tests {
             if self.seats.send(seat).is_err() {
                 // Tests stop reading seat actions when the harness drops.
             }
-        }
-        fn draft(&self) -> String {
-            String::new()
         }
     }
 
@@ -5492,6 +5916,7 @@ mod tests {
                     stt_recorder: None,
                     local_name: "kibou".to_owned(),
                     can_switch: true,
+                    side_by_side_default: false,
                 },
                 Ok(settings),
                 Start {
@@ -5593,7 +6018,7 @@ mod tests {
         drop(test.drain_commands());
 
         let proj = PathBuf::from("/tmp/proj-a");
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
         assert!(matches!(&test.app.location, Location::Project(path) if path == &proj));
         let nav = test.latest_nav();
         assert_eq!(nav.view, PlaceView::Project);
@@ -5623,11 +6048,12 @@ mod tests {
                 }
         )));
 
-        test.send(Event::Action(Action::NewSession(
+        test.send(Event::Action(WindowAction::NewSession(
             provider::Backend::Claude,
             provider::SignInWith::Account,
         )));
-        assert!(matches!(&test.app.location, Location::Session(path) if path == &proj));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(proj.as_path()));
         assert_eq!(test.latest_nav().view, PlaceView::Session);
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
@@ -5648,7 +6074,7 @@ mod tests {
         };
         let mut test = TestApp::start(None, settings);
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
         drop(test.drain_daemon());
 
         test.send(Event::LineLost);
@@ -5677,16 +6103,17 @@ mod tests {
         let mut test = TestApp::start(Some(proj.clone()), settings);
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
 
-        assert!(matches!(&test.app.location, Location::Session(path) if path == &proj));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(proj.as_path()));
         assert_eq!(test.latest_nav().view, PlaceView::Session);
         assert!(test.latest_nav().can_back);
 
-        test.send(Event::Action(Action::Back));
+        test.send(Event::Action(WindowAction::Back));
         assert!(matches!(&test.app.location, Location::Project(path) if path == &proj));
         assert_eq!(test.latest_nav().view, PlaceView::Project);
         assert!(test.latest_nav().can_back);
 
-        test.send(Event::Action(Action::Back));
+        test.send(Event::Action(WindowAction::Back));
         assert!(matches!(&test.app.location, Location::Start));
         assert_eq!(test.latest_nav().view, PlaceView::Start);
         assert!(!test.latest_nav().can_back);
@@ -5701,7 +6128,7 @@ mod tests {
         drop(test.drain_commands());
 
         // A name that isn't one folder is refused here, under the field, without the daemon.
-        test.send(Event::Action(Action::CreateProject {
+        test.send(Event::Action(WindowAction::CreateProject {
             parent: "/tmp".to_owned(),
             name: " .. ".to_owned(),
         }));
@@ -5716,7 +6143,7 @@ mod tests {
             crate::ipc::NotAProjectName::Dots.to_string()
         );
 
-        test.send(Event::Action(Action::CreateProject {
+        test.send(Event::Action(WindowAction::CreateProject {
             parent: "/tmp".to_owned(),
             name: " fresh-app ".to_owned(),
         }));
@@ -5747,7 +6174,7 @@ mod tests {
         assert!(matches!(&test.app.location, Location::Start));
         assert!(!test.latest_nav().new_project_error.is_empty());
 
-        test.send(Event::Action(Action::CreateProject {
+        test.send(Event::Action(WindowAction::CreateProject {
             parent: "/tmp".to_owned(),
             name: "fresh-app".to_owned(),
         }));
@@ -5772,7 +6199,8 @@ mod tests {
             result: Ok(created_path.clone()),
         });
         assert!(test.app.settings.trusted_folders.contains(&created_path));
-        assert!(matches!(&test.app.location, Location::Session(path) if path == &created_path));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(created_path.as_path()));
         assert_eq!(test.latest_nav().view, PlaceView::Session);
         assert!(
             test.drain_commands()
@@ -5822,11 +6250,12 @@ mod tests {
         }]));
         assert_eq!(test.latest_nav().needs_you, 1);
 
-        test.send(Event::Action(Action::NextWaiting));
-        assert!(matches!(&test.app.location, Location::Session(path) if path == &proj));
+        test.send(Event::Action(WindowAction::NextWaiting));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(proj.as_path()));
         assert_eq!(test.latest_nav().view, PlaceView::Session);
         assert_eq!(
-            test.app.watch.as_ref().map(|watch| &watch.session.id),
+            test.app.pane.watch.as_ref().map(|watch| &watch.session.id),
             Some(&wait_id)
         );
 
@@ -5844,7 +6273,7 @@ mod tests {
                 path: PathBuf::from("/nowhere/s.jsonl"),
                 result: Ok((Chat::from_transcript(&waiting_call), 0)),
             });
-            test.app.chat.entries.iter().find_map(|entry| {
+            test.app.pane.chat.entries.iter().find_map(|entry| {
                 if let crate::chat::Body::Tool { tool, .. } = &entry.body {
                     Some(tool.state)
                 } else {
@@ -5856,7 +6285,7 @@ mod tests {
             loaded(&mut test, &wait_id),
             Some(crate::chat::ToolState::Running)
         );
-        test.app.watch = None;
+        test.app.pane.watch = None;
         assert_eq!(
             loaded(&mut test, &wait_id),
             Some(crate::chat::ToolState::Cancelled)
@@ -5885,12 +6314,12 @@ mod tests {
         test.send(Event::Hosted(vec![hosted.clone()]));
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::OpenSession(id.clone())));
+        test.send(Event::Action(WindowAction::OpenSession(id.clone())));
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::Attach { hosted: attached, .. } if *attached == hosted.id
         )));
-        assert!(test.app.watch.is_none());
+        assert!(test.app.pane.watch.is_none());
 
         let path = PathBuf::from("/nowhere/8e1c72c8-83ea-4639-a986-1ad80b839271.jsonl");
         test.send(Event::SessionLoaded {
@@ -5898,13 +6327,13 @@ mod tests {
             path: path.clone(),
             result: Err(ipc::Unread::NotWritten),
         });
-        assert!(test.app.chat.entries.is_empty());
+        assert!(test.app.pane.chat.entries.is_empty());
         test.send(Event::SessionLoaded {
             id,
             path,
             result: Err(ipc::Unread::Failed("Permission denied".to_owned())),
         });
-        assert_eq!(test.app.chat.entries.len(), 1);
+        assert_eq!(test.app.pane.chat.entries.len(), 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -5917,10 +6346,10 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         let session = SessionId::try_from("8e1c72c8-83ea-4639-a986-1ad80b839271".to_owned())
             .expect("a session id");
-        test.app.status.session_id = Some(session.clone());
+        test.app.pane.status.session_id = Some(session.clone());
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::ShowChanges));
+        test.send(Event::FocusedPane(PaneAction::ShowChanges));
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::Read {
@@ -5970,22 +6399,26 @@ mod tests {
                 cut: false,
             }),
         });
-        test.send(Event::Action(Action::SetLineComment(
+        test.send(Event::FocusedPane(PaneAction::SetLineComment(
             0,
             "Use a docstring.".to_owned(),
         )));
-        assert_eq!(test.app.line_comments.len(), 1);
+        assert_eq!(test.app.pane.line_comments.len(), 1);
         // The row of the gap between hunks, or past the end, takes no comment.
-        test.send(Event::Action(Action::SetLineComment(5, "Lost.".to_owned())));
-        assert_eq!(test.app.line_comments.len(), 1);
+        test.send(Event::FocusedPane(PaneAction::SetLineComment(
+            5,
+            "Lost.".to_owned(),
+        )));
+        assert_eq!(test.app.pane.line_comments.len(), 1);
 
         test.app
             .settings
             .apply(settings::Change::Trust(PathBuf::from("/code/beep")));
-        test.app.location = Location::Session(PathBuf::from("/code/beep"));
-        test.send(Event::Action(Action::SendLineComments));
-        assert!(test.app.line_comments.is_empty());
-        assert!(test.app.changes.is_none());
+        test.app.location = Location::Workspace;
+        test.app.pane.folder = PathBuf::from("/code/beep");
+        test.send(Event::FocusedPane(PaneAction::SendLineComments));
+        assert!(test.app.pane.line_comments.is_empty());
+        assert!(test.app.pane.changes.is_none());
         let sent = test.drain_daemon();
         let prompts = prompts_in(&sent);
         assert!(
@@ -6007,9 +6440,9 @@ mod tests {
         let mut test = TestApp::start(None, Settings::default());
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         let session = SessionId::new_random();
-        test.app.status.session_id = Some(session.clone());
+        test.app.pane.status.session_id = Some(session.clone());
         drop(test.drain_daemon());
-        test.send(Event::Action(Action::ShowChanges));
+        test.send(Event::FocusedPane(PaneAction::ShowChanges));
         drop(test.drain_daemon());
         let root = PathBuf::from("/app");
         let read = |scope| Event::ChangesRead {
@@ -6054,9 +6487,10 @@ mod tests {
                 cut: false,
             }),
         });
-        test.send(Event::Action(Action::EditLineComment(0)));
+        test.send(Event::FocusedPane(PaneAction::EditLineComment(0)));
         assert!(
             test.app
+                .pane
                 .changes
                 .as_ref()
                 .is_some_and(|view| view.editing == Some(0))
@@ -6071,12 +6505,13 @@ mod tests {
         )));
         assert!(
             test.app
+                .pane
                 .changes
                 .as_ref()
                 .is_some_and(|view| view.editing == Some(0))
         );
         // Switching scope changes the diff baseline even when `file.now` is unchanged.
-        test.send(Event::Action(Action::ChangesScope(Scope::Session)));
+        test.send(Event::FocusedPane(PaneAction::ChangesScope(Scope::Session)));
         drop(test.drain_daemon());
         test.send(read(Scope::Session));
         assert!(test.drain_daemon().iter().any(|msg| matches!(
@@ -6099,10 +6534,10 @@ mod tests {
         drop(test.drain_daemon());
         test.drain_seats();
 
-        test.send(Event::Action(Action::ChooseLook(
+        test.send(Event::Action(WindowAction::ChooseLook(
             settings::Look::Catppuccin,
         )));
-        test.send(Event::Action(Action::ChooseAppearance(
+        test.send(Event::Action(WindowAction::ChooseAppearance(
             settings::Appearance::Dark,
         )));
 
@@ -6140,7 +6575,7 @@ mod tests {
         test.send(Event::ApiKeyStored(Ok(true)));
         let proj = PathBuf::from("/tmp/proj-signin");
         let id = SessionId::new_random();
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
         test.send(Event::SessionsListed {
             cwd: proj.clone(),
             sessions: vec![sessions::SessionInfo {
@@ -6154,9 +6589,10 @@ mod tests {
         });
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::OpenSession(id.clone())));
+        test.send(Event::Action(WindowAction::OpenSession(id.clone())));
         assert_eq!(test.app.choosing_sign_in.as_ref(), Some(&id));
-        assert!(matches!(&test.app.location, Location::Session(path) if path == &proj));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(proj.as_path()));
         assert_eq!(test.latest_nav().view, PlaceView::Session);
     }
 
@@ -6166,7 +6602,7 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         let proj = PathBuf::from("/tmp/proj-switch");
         let id = SessionId::new_random();
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
         test.send(Event::SessionsListed {
             cwd: proj,
             sessions: vec![sessions::SessionInfo {
@@ -6178,9 +6614,11 @@ mod tests {
                 last_said: None,
             }],
         });
-        test.send(Event::Action(Action::FilterSessions("Chat".to_owned())));
+        test.send(Event::Action(WindowAction::FilterSessions(
+            "Chat".to_owned(),
+        )));
 
-        test.send(Event::Action(Action::OpenSession(id)));
+        test.send(Event::Action(WindowAction::OpenSession(id)));
         assert_eq!(test.app.session_filter, "");
     }
 
@@ -6206,7 +6644,7 @@ mod tests {
         test.send(Event::Hosted(vec![hosted.clone()]));
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::OpenSession(id.clone())));
+        test.send(Event::Action(WindowAction::OpenSession(id.clone())));
         let attach_key = test
             .drain_daemon()
             .into_iter()
@@ -6231,7 +6669,7 @@ mod tests {
         });
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::EnterProject(proj)));
+        test.send(Event::Action(WindowAction::EnterProject(proj)));
         assert!(
             test.app
                 .hosted
@@ -6240,8 +6678,8 @@ mod tests {
         );
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::OpenSession(id)));
-        assert!(test.app.watch.is_none());
+        test.send(Event::Action(WindowAction::OpenSession(id)));
+        assert!(test.app.pane.watch.is_none());
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::Attach { hosted: attached, .. } if *attached == hosted.id
@@ -6253,22 +6691,26 @@ mod tests {
     fn entering_project_resets_backend_and_new_session_in_project_starts_cleanly() {
         let mut test = TestApp::start(None, Settings::default());
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        test.app.status.backend = provider::Backend::Agy;
-        test.app.status.sign_in_with = provider::SignInWith::ApiKey;
+        test.app.pane.status.backend = provider::Backend::Agy;
+        test.app.pane.status.sign_in_with = provider::SignInWith::ApiKey;
         test.app.choosing_sign_in = Some(SessionId::new_random());
 
         let proj = PathBuf::from("/tmp/proj-reset");
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
-        assert_eq!(test.app.status.backend, provider::Backend::Claude);
-        assert_eq!(test.app.status.sign_in_with, provider::SignInWith::Account);
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
+        assert_eq!(test.app.pane.status.backend, provider::Backend::Claude);
+        assert_eq!(
+            test.app.pane.status.sign_in_with,
+            provider::SignInWith::Account
+        );
         assert!(test.app.choosing_sign_in.is_none());
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::NewSessionInProject(
+        test.send(Event::Action(WindowAction::NewSessionInProject(
             provider::Backend::Claude,
             provider::SignInWith::Account,
         )));
-        assert!(matches!(&test.app.location, Location::Session(path) if path == &proj));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(proj.as_path()));
         assert!(test.app.choosing_sign_in.is_none());
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
@@ -6300,12 +6742,12 @@ mod tests {
             backend: provider::Backend::Agy,
         };
         test.send(Event::LiveListed(vec![live]));
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
-        test.send(Event::Action(Action::OpenSession(id.clone())));
-        assert_eq!(test.app.status.backend, provider::Backend::Agy);
-        assert!(test.app.watch.is_some());
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
+        test.send(Event::Action(WindowAction::OpenSession(id.clone())));
+        assert_eq!(test.app.pane.status.backend, provider::Backend::Agy);
+        assert!(test.app.pane.watch.is_some());
 
-        test.send(Event::Action(Action::ShowChanges));
+        test.send(Event::FocusedPane(PaneAction::ShowChanges));
         test.send(Event::ChangesRead {
             session: id.clone(),
             scope: Scope::Turn,
@@ -6340,13 +6782,13 @@ mod tests {
                 cut: false,
             }),
         });
-        test.send(Event::Action(Action::SetLineComment(
+        test.send(Event::FocusedPane(PaneAction::SetLineComment(
             0,
             "Keep this note.".to_owned(),
         )));
-        assert_eq!(test.app.line_comments.len(), 1);
-        test.send(Event::Action(Action::SendLineComments));
-        assert_eq!(test.app.line_comments.len(), 1);
+        assert_eq!(test.app.pane.line_comments.len(), 1);
+        test.send(Event::FocusedPane(PaneAction::SendLineComments));
+        assert_eq!(test.app.pane.line_comments.len(), 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -6355,8 +6797,9 @@ mod tests {
         let mut test = TestApp::start(None, Settings::default());
         let proj = PathBuf::from("/tmp/proj-ask-guard");
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        test.app.location = Location::Session(proj);
-        test.app.asks.push_back(Ask {
+        test.app.pane.folder = proj;
+        test.app.location = Location::Workspace;
+        test.app.pane.asks.push_back(Ask {
             request: RequestId::try_from("req-1".to_owned()).expect("request id"),
             tool_use: None,
             kind: AskKind::Tool {
@@ -6369,13 +6812,15 @@ mod tests {
         drop(test.drain_daemon());
         drop(test.drain_commands());
 
-        test.send(Event::Action(Action::Send("queued thought".to_owned())));
+        test.send(Event::FocusedPane(PaneAction::Send(
+            "queued thought".to_owned(),
+        )));
         assert!(test.drain_daemon().is_empty());
         let drafts: Vec<String> = test
             .drain_commands()
             .into_iter()
             .filter_map(|cmd| {
-                if let Command::SetDraft(text) = cmd {
+                if let Command::Pane(_, crate::present::PaneCommand::SetDraft(text)) = cmd {
                     Some(text)
                 } else {
                     None
@@ -6383,7 +6828,7 @@ mod tests {
             })
             .collect();
         assert_eq!(drafts, ["queued thought"]);
-        assert!(!test.app.chat.entries.is_empty());
+        assert!(!test.app.pane.chat.entries.is_empty());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -6394,7 +6839,7 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::ShowUsage));
+        test.send(Event::Action(WindowAction::ShowUsage));
         let daemon_msgs = test.drain_daemon();
         assert!(daemon_msgs.iter().any(|msg| matches!(
             msg,
@@ -6445,7 +6890,7 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::ShowUsage));
+        test.send(Event::Action(WindowAction::ShowUsage));
         let asked: Vec<provider::Backend> = test
             .drain_daemon()
             .into_iter()
@@ -6469,7 +6914,7 @@ mod tests {
             test.app.usage.tabs,
             [provider::Backend::Claude, provider::Backend::Opencode]
         );
-        test.send(Event::Action(Action::SelectUsageTab(1)));
+        test.send(Event::Action(WindowAction::SelectUsageTab(1)));
         assert_eq!(test.app.usage.active_backend, provider::Backend::Opencode);
     }
 
@@ -6494,7 +6939,7 @@ mod tests {
             modified: None,
             sessions: vec![info(s1.clone(), "From overview")],
         }]));
-        test.send(Event::Action(Action::EnterProject(proj.clone())));
+        test.send(Event::Action(WindowAction::EnterProject(proj.clone())));
         assert_eq!(
             test.app
                 .sessions
@@ -6510,9 +6955,10 @@ mod tests {
         assert_eq!(test.app.sessions.len(), 2);
 
         // Open one session, then click Back into the same project: Earlier must not clear.
-        test.send(Event::Action(Action::OpenSession(s1)));
-        assert!(matches!(&test.app.location, Location::Session(p) if p == &proj));
-        test.send(Event::Action(Action::Back));
+        test.send(Event::Action(WindowAction::OpenSession(s1)));
+        assert!(matches!(&test.app.location, Location::Workspace));
+        assert_eq!(test.app.active_folder(), Some(proj.as_path()));
+        test.send(Event::Action(WindowAction::Back));
         assert!(matches!(&test.app.location, Location::Project(p) if p == &proj));
         assert_eq!(test.app.sessions.len(), 2);
     }
@@ -6542,18 +6988,18 @@ mod tests {
             backend: provider::Backend::Opencode,
         };
         test.send(Event::LiveListed(vec![live]));
-        test.send(Event::Action(Action::EnterProject(proj)));
-        test.send(Event::Action(Action::OpenSession(id)));
-        assert!(test.app.watch.is_some());
+        test.send(Event::Action(WindowAction::EnterProject(proj)));
+        test.send(Event::Action(WindowAction::OpenSession(id)));
+        assert!(test.app.pane.watch.is_some());
         drop(test.drain_daemon());
 
         // Go to window with pid 0 is a no-op.
-        test.send(Event::Action(Action::GoToWindow));
+        test.send(Event::FocusedPane(PaneAction::GoToWindow));
         assert!(test.drain_daemon().is_empty());
 
         // Forking watched opencode session emits Start with Fork.
-        test.send(Event::Action(Action::ContinueHere));
-        assert!(test.app.watch.is_none());
+        test.send(Event::FocusedPane(PaneAction::ContinueHere));
+        assert!(test.app.pane.watch.is_none());
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::Start {
@@ -6566,7 +7012,13 @@ mod tests {
             }
         )));
 
-        let generation = test.app.generation;
+        let generation = test
+            .app
+            .pane
+            .process
+            .as_ref()
+            .map(Agent::key)
+            .expect("a process runs");
         test.send(Event::Agent {
             generation,
             output: agent::Output::Event(agent::Event::System(wire::System::Commands {
@@ -6586,6 +7038,7 @@ mod tests {
         });
         let names: Vec<&str> = test
             .app
+            .pane
             .status
             .commands
             .iter()
@@ -6609,7 +7062,7 @@ mod tests {
         assert_eq!(preferences.editors, Vec::<String>::new());
         assert_eq!(preferences.open_in, "");
         test.drain_seats();
-        test.send(Event::Action(Action::OpenInEditor));
+        test.send(Event::FocusedPane(PaneAction::OpenInEditor));
         assert_eq!(test.drain_seats(), []);
     }
 
@@ -6662,7 +7115,9 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         test.drain_seats();
 
-        test.send(Event::Action(Action::ChooseLook(settings::Look::Nord)));
+        test.send(Event::Action(WindowAction::ChooseLook(
+            settings::Look::Nord,
+        )));
         assert_eq!(
             test.drain_seats(),
             [Seat::KeepSetting(settings::Change::MachineLook {
@@ -6673,7 +7128,7 @@ mod tests {
         assert_eq!(test.app.settings.look, settings::Look::default());
         assert!(test.latest_nav().machine_look);
 
-        test.send(Event::Action(Action::UseUsualLook));
+        test.send(Event::Action(WindowAction::UseUsualLook));
         assert_eq!(
             test.drain_seats(),
             [Seat::KeepSetting(settings::Change::MachineLook {
@@ -6712,7 +7167,7 @@ mod tests {
         assert_eq!(preferences.editor_index, 0);
         assert_eq!(preferences.open_in, "Open in VS Code");
         test.drain_seats();
-        test.send(Event::Action(Action::OpenInEditor));
+        test.send(Event::FocusedPane(PaneAction::OpenInEditor));
         assert_eq!(
             test.drain_seats(),
             [Seat::OpenInEditor {
@@ -6721,14 +7176,14 @@ mod tests {
             }]
         );
 
-        test.send(Event::Action(Action::ChooseEditor(1)));
+        test.send(Event::Action(WindowAction::ChooseEditor(1)));
         assert_eq!(
             test.drain_seats(),
             [Seat::KeepSetting(settings::Change::Editor(Editor::Zed))]
         );
         assert_eq!(test.latest_preferences().editor_index, 1);
         assert_eq!(test.latest_preferences().open_in, "Open in Zed");
-        test.send(Event::Action(Action::OpenInEditor));
+        test.send(Event::FocusedPane(PaneAction::OpenInEditor));
         assert_eq!(
             test.drain_seats(),
             [Seat::OpenInEditor {
@@ -6744,7 +7199,7 @@ mod tests {
         let mut test = TestApp::start_with_editors(None, Settings::default(), vec![Editor::Zed]);
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         test.drain_daemon();
-        test.send(Event::Action(Action::LoadDoctor));
+        test.send(Event::Action(WindowAction::LoadDoctor));
         assert!(test.drain_daemon().iter().any(|sent| matches!(
             sent,
             ToDaemon::Read {
@@ -6825,7 +7280,7 @@ mod tests {
         // This window has no Claude Code folder of wartend's machine: it may be another one.
         assert!(!preferences.can_open_config);
         test.drain_seats();
-        test.send(Event::Action(Action::OpenConfig));
+        test.send(Event::Action(WindowAction::OpenConfig));
         assert_eq!(test.drain_seats(), []);
 
         test.app.reached = Reached::ThisMachine(Some(ClaudeHome::moved_to(PathBuf::from(
@@ -6833,7 +7288,7 @@ mod tests {
         ))));
         test.send(Event::DoctorRead(doctor));
         assert!(test.latest_preferences().can_open_config);
-        test.send(Event::Action(Action::OpenConfig));
+        test.send(Event::Action(WindowAction::OpenConfig));
         assert_eq!(
             test.drain_seats(),
             [Seat::OpenInEditor {
@@ -6881,7 +7336,7 @@ mod tests {
                 )
             })
         };
-        test.send(Event::Action(Action::LoadDevices));
+        test.send(Event::Action(WindowAction::LoadDevices));
         assert!(reads_devices(&test.drain_daemon()));
         assert!(test.latest_machines().devices_loading);
 
@@ -6910,7 +7365,7 @@ mod tests {
             ["laptop", "phone"]
         );
 
-        test.send(Event::Action(Action::ForgetDevice(1)));
+        test.send(Event::Action(WindowAction::ForgetDevice(1)));
         let request = test
             .drain_daemon()
             .into_iter()
@@ -6932,7 +7387,7 @@ mod tests {
         assert!(!test.latest_machines().devices_note.is_empty());
         assert!(!reads_devices(&test.drain_daemon()));
 
-        test.send(Event::Action(Action::ForgetDevice(1)));
+        test.send(Event::Action(WindowAction::ForgetDevice(1)));
         let request = test
             .drain_daemon()
             .into_iter()
@@ -6958,7 +7413,7 @@ mod tests {
         assert_eq!(machines.devices_note, "");
 
         // A window on another machine is told why; it has nothing to forget.
-        test.send(Event::Action(Action::LoadDevices));
+        test.send(Event::Action(WindowAction::LoadDevices));
         let request = test.drain_daemon().into_iter().find_map(|sent| {
             let ToDaemon::Local(Local::Read {
                 request,
@@ -6977,7 +7432,7 @@ mod tests {
         let machines = test.latest_machines().clone();
         assert_eq!(machines.devices, []);
         assert!(!machines.devices_note.is_empty());
-        test.send(Event::Action(Action::ForgetDevice(0)));
+        test.send(Event::Action(WindowAction::ForgetDevice(0)));
         assert!(!test.drain_daemon().iter().any(|sent| matches!(
             sent,
             ToDaemon::Local(Local::Act {
@@ -6991,7 +7446,7 @@ mod tests {
     #[test]
     fn machines_page_requests_invite_generates_qr_and_switches_in_place() {
         let mut test = TestApp::start(None, Settings::default());
-        test.send(Event::Action(Action::OpenMachines));
+        test.send(Event::Action(WindowAction::OpenMachines));
         assert_eq!(test.latest_nav().view, PlaceView::Machines);
         assert!(
             test.drain_seats()
@@ -7000,7 +7455,7 @@ mod tests {
         );
 
         // Not serving: shows instructions and does not call Invite.
-        test.send(Event::Action(Action::RequestInvite));
+        test.send(Event::Action(WindowAction::RequestInvite));
         assert!(!test.drain_daemon().is_empty());
         test.send(Event::ServingRead(ipc::Serving::default()));
         assert!(
@@ -7010,7 +7465,7 @@ mod tests {
         );
 
         // Serving: asks Invite, shows short code, resolves QR code, and switches on PairMachine.
-        test.send(Event::Action(Action::RequestInvite));
+        test.send(Event::Action(WindowAction::RequestInvite));
         assert!(!test.drain_daemon().is_empty());
         test.send(Event::ServingRead(ipc::Serving {
             network: Some("127.0.0.1:7878".parse().expect("addr")),
@@ -7042,7 +7497,9 @@ mod tests {
             crate::present::Image::Pixels(_)
         ));
 
-        test.send(Event::Action(Action::ConnectMachine("notebook".to_owned())));
+        test.send(Event::Action(WindowAction::ConnectMachine(
+            "notebook".to_owned(),
+        )));
         assert!(test.latest_machines().busy);
         assert!(test.drain_commands().iter().any(|cmd| matches!(
             cmd,
@@ -7058,26 +7515,26 @@ mod tests {
     fn a_failure_shows_in_the_conversation_only_where_one_shows() {
         let mut test = TestApp::start(None, Settings::default());
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        let entries = test.app.chat.entries.len();
+        let entries = test.app.pane.chat.entries.len();
 
         test.send(Event::SeatFailed("couldn't open the link".to_owned()));
         assert_eq!(test.latest_nav().notice, "Couldn't open the link");
-        assert_eq!(test.app.chat.entries.len(), entries);
+        assert_eq!(test.app.pane.chat.entries.len(), entries);
 
-        test.send(Event::Action(Action::EnterProject(PathBuf::from(
+        test.send(Event::Action(WindowAction::EnterProject(PathBuf::from(
             "/tmp/proj-a",
         ))));
         test.send(Event::SeatFailed("couldn't open the folder".to_owned()));
         assert_eq!(test.latest_nav().notice, "Couldn't open the folder");
 
-        test.send(Event::Action(Action::DismissNotice));
-        test.send(Event::Action(Action::NewSession(
+        test.send(Event::Action(WindowAction::DismissNotice));
+        test.send(Event::Action(WindowAction::NewSession(
             provider::Backend::Claude,
             provider::SignInWith::Account,
         )));
-        let entries = test.app.chat.entries.len();
+        let entries = test.app.pane.chat.entries.len();
         test.send(Event::SeatFailed("couldn't open the editor".to_owned()));
-        assert_eq!(test.app.chat.entries.len(), entries + 1);
+        assert_eq!(test.app.pane.chat.entries.len(), entries + 1);
         assert_eq!(test.latest_nav().notice, "");
     }
 
@@ -7086,7 +7543,7 @@ mod tests {
     fn a_refusal_shows_once_in_the_top_bar_and_not_in_the_conversation() {
         let mut test = TestApp::start(None, Settings::default());
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        let entries = test.app.chat.entries.len();
+        let entries = test.app.pane.chat.entries.len();
         let refused = || Event::Refused {
             asked: ipc::Asked::Watch(ipc::Watched::default()),
             why: ipc::Refused::FolderNotOffered,
@@ -7096,10 +7553,10 @@ mod tests {
             test.latest_nav().notice,
             "wartend offers a device only the projects its machine has worked in"
         );
-        assert_eq!(test.app.chat.entries.len(), entries);
+        assert_eq!(test.app.pane.chat.entries.len(), entries);
         test.send(refused());
         assert_eq!(test.navs.try_iter().count(), 0, "shown once");
-        test.send(Event::Action(Action::DismissNotice));
+        test.send(Event::Action(WindowAction::DismissNotice));
         assert_eq!(test.latest_nav().notice, "");
     }
 
@@ -7125,7 +7582,7 @@ mod tests {
         assert!(preferences.editors.is_empty());
         assert_eq!(preferences.open_in, "");
         test.drain_seats();
-        test.send(Event::Action(Action::OpenInEditor));
+        test.send(Event::FocusedPane(PaneAction::OpenInEditor));
         assert_eq!(test.drain_seats(), []);
     }
 
@@ -7136,7 +7593,7 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         assert!(test.latest_preferences().single_keys);
 
-        test.send(Event::Action(Action::SingleKeyShortcuts(false)));
+        test.send(Event::Action(WindowAction::SingleKeyShortcuts(false)));
         assert!(!test.latest_preferences().single_keys);
         assert!(test.drain_seats().iter().any(|seat| matches!(
             seat,
@@ -7152,13 +7609,13 @@ mod tests {
         assert_eq!(test.latest_preferences().zoom_percent, 100);
         assert!(test.latest_preferences().notifications);
 
-        test.send(Event::Action(Action::Zoom(Zoom::In)));
+        test.send(Event::Action(WindowAction::Zoom(Zoom::In)));
         assert_eq!(test.latest_preferences().zoom_percent, 110);
-        test.send(Event::Action(Action::Zoom(Zoom::Reset)));
+        test.send(Event::Action(WindowAction::Zoom(Zoom::Reset)));
         assert_eq!(test.latest_preferences().zoom_percent, 100);
 
         // Turning notifications off suppresses desktop alerts when another session starts waiting.
-        test.send(Event::Action(Action::Notifications(false)));
+        test.send(Event::Action(WindowAction::Notifications(false)));
         assert!(!test.latest_preferences().notifications);
         let id = SessionId::new_random();
         let make_live = |status| LiveSession {
@@ -7184,7 +7641,7 @@ mod tests {
         );
 
         // Turning notifications back on restores alerts on the next waiting transition.
-        test.send(Event::Action(Action::Notifications(true)));
+        test.send(Event::Action(WindowAction::Notifications(true)));
         assert!(test.latest_preferences().notifications);
         test.send(Event::LiveListed(vec![make_live(LiveStatus::Busy)]));
         test.send(Event::LiveListed(vec![make_live(LiveStatus::Waiting)]));
@@ -7202,7 +7659,7 @@ mod tests {
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
         drop(test.drain_daemon());
 
-        test.send(Event::Action(Action::LoadProgramDefaults));
+        test.send(Event::Action(WindowAction::LoadProgramDefaults));
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::Read {
@@ -7242,7 +7699,7 @@ mod tests {
         assert_eq!(claude.mode_index, 1);
 
         // Selecting index 1 writes the listed option; index 0 clears to program default.
-        test.send(Event::Action(Action::SetProgramDefaultModel {
+        test.send(Event::Action(WindowAction::SetProgramDefaultModel {
             backend: provider::Backend::Claude,
             index: 1,
         }));
@@ -7257,7 +7714,7 @@ mod tests {
             }) if model == "sonnet"
         )));
 
-        test.send(Event::Action(Action::SetProgramDefaultMode {
+        test.send(Event::Action(WindowAction::SetProgramDefaultMode {
             backend: provider::Backend::Claude,
             index: 0,
         }));
@@ -7283,8 +7740,9 @@ mod tests {
 
         let mut test = TestApp::start(Some(PathBuf::from("/tmp/proj-own")), Settings::default());
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        test.app.location = Location::Session(PathBuf::from("/tmp/proj-own"));
-        test.app.status.session_id = Some(own_id.clone());
+        test.app.pane.folder = PathBuf::from("/tmp/proj-own");
+        test.app.location = Location::Workspace;
+        test.app.pane.status.session_id = Some(own_id.clone());
         drop(test.drain_daemon());
 
         test.send(Event::Hosted(vec![
@@ -7360,7 +7818,7 @@ mod tests {
         let item_digest: ipc::ApprovalDigest = item.digest.parse().expect("valid approval digest");
         assert_eq!(item.allow_label, "Allow once");
 
-        test.send(Event::Action(Action::AnswerWaiting {
+        test.send(Event::Action(WindowAction::AnswerWaiting {
             hosted: other_hosted,
             request_id: req_id.clone(),
             digest: item_digest,
@@ -7380,8 +7838,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn request_resolved_elsewhere_dismisses_prompt_and_updates_tool_state() {
-        let mut test = TestApp::start(Some(PathBuf::from("/tmp/proj")), Settings::default());
-        let generation = test.app.generation;
+        let (mut driven, generation) = started();
         let req_id = RequestId::try_from("req-1".to_owned()).expect("request id");
         let tool_id = crate::ids::ToolUseId::from("tu-1".to_owned());
 
@@ -7390,7 +7847,7 @@ mod tests {
             "content": [{ "type": "tool_use", "id": "tu-1", "name": "Bash", "input": { "command": "cargo test" } }]
         }))
         .expect("assistant message");
-        test.send(Event::Agent {
+        driven.take(Event::Agent {
             generation,
             output: Output::Event(crate::agent::Event::Assistant {
                 message,
@@ -7398,7 +7855,7 @@ mod tests {
                 error: None,
             }),
         });
-        test.send(Event::Agent {
+        driven.take(Event::Agent {
             generation,
             output: Output::Event(crate::agent::Event::ControlRequest {
                 request_id: req_id.clone(),
@@ -7412,18 +7869,18 @@ mod tests {
                 },
             }),
         });
-        assert!(!test.app.asks.is_empty());
+        assert!(!driven.app.pane.asks.is_empty());
 
         // Another window approved the request: prompt clears and tool transitions to Running.
-        test.send(Event::Agent {
+        driven.take(Event::Agent {
             generation,
             output: Output::Event(crate::agent::Event::RequestResolved {
                 request_id: req_id,
                 allowed: true,
             }),
         });
-        assert!(test.app.asks.is_empty());
-        let state = test.app.chat.entries.iter().find_map(|entry| {
+        assert!(driven.app.pane.asks.is_empty());
+        let state = driven.app.pane.chat.entries.iter().find_map(|entry| {
             if let crate::chat::Body::Tool { tool, .. } = &entry.body {
                 Some(tool.state)
             } else {
@@ -7444,8 +7901,9 @@ mod tests {
 
         let mut test = TestApp::start(Some(proj.clone()), Settings::default());
         test.app.begin(Vec::new(), Vec::new(), None, None, None);
-        test.app.location = Location::Session(proj.clone());
-        test.app.status.session_id = Some(parent_id);
+        test.app.pane.folder = proj.clone();
+        test.app.location = Location::Workspace;
+        test.app.pane.status.session_id = Some(parent_id);
         drop(test.drain_daemon());
 
         test.send(Event::Hosted(vec![Hosted {
@@ -7461,7 +7919,7 @@ mod tests {
             state: ipc::HostedState::Busy,
         }]));
 
-        test.send(Event::Action(Action::OpenHostedPeek(child_hosted)));
+        test.send(Event::FocusedPane(PaneAction::OpenHostedPeek(child_hosted)));
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::PeekHosted { hosted, .. } if *hosted == child_hosted
@@ -7486,15 +7944,15 @@ mod tests {
             target: PeekTarget::Hosted(id),
             view: PeekView::Hosted(peek),
             ..
-        }) = &test.app.peek
+        }) = &test.app.pane.peek
         else {
             panic!("expected hosted peek");
         };
         assert_eq!(*id, child_hosted);
         assert_eq!(peek.steps.len(), 2);
 
-        test.send(Event::Action(Action::OpenPeekedSession));
-        assert!(test.app.peek.is_none());
+        test.send(Event::FocusedPane(PaneAction::OpenPeekedSession));
+        assert!(test.app.pane.peek.is_none());
         assert!(test.drain_daemon().iter().any(|msg| matches!(
             msg,
             ToDaemon::Attach { hosted, .. } if *hosted == child_hosted
@@ -7508,7 +7966,9 @@ mod tests {
 
         // Claude Code preserves mid-turn steering: shows Waiting -> Queued -> Seen, no queue edit.
         let (mut driven, generation) = started();
-        driven.take(Event::Action(Action::Send("First prompt".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "First prompt".to_owned(),
+        )));
         let sent = driven.sent();
         let first_id = sent
             .iter()
@@ -7523,13 +7983,13 @@ mod tests {
             })
             .expect("first prompt");
         assert!(matches!(
-            driven.app.chat.entries.last().map(|entry| &entry.body),
+            driven.app.pane.chat.entries.last().map(|entry| &entry.body),
             Some(Body::User {
                 delivery: Some(Delivery::Waiting),
                 ..
             })
         ));
-        assert!(!driven.app.status.capabilities().editable_queue);
+        assert!(!driven.app.pane.status.capabilities().editable_queue);
 
         driven.take(Event::Agent {
             generation,
@@ -7539,7 +7999,7 @@ mod tests {
             }),
         });
         assert!(matches!(
-            driven.app.chat.entries.last().map(|entry| &entry.body),
+            driven.app.pane.chat.entries.last().map(|entry| &entry.body),
             Some(Body::User {
                 delivery: Some(Delivery::Queued),
                 ..
@@ -7553,7 +8013,7 @@ mod tests {
             }),
         });
         assert!(matches!(
-            driven.app.chat.entries.last().map(|entry| &entry.body),
+            driven.app.pane.chat.entries.last().map(|entry| &entry.body),
             Some(Body::User {
                 delivery: Some(Delivery::Seen),
                 ..
@@ -7562,21 +8022,24 @@ mod tests {
 
         // On ACP (opencode), follow-ups sent while a turn is running stay pinned in `chat.queued`
         // (never polluting `chat.entries` or hijacking `last_prompt`) until picked up or cancelled.
-        driven.app.status.backend = provider::Backend::Opencode;
-        assert!(driven.app.status.capabilities().editable_queue);
-        let entries_before = driven.app.chat.entries.len();
-        driven.take(Event::Action(Action::Send("Queued follow-up".to_owned())));
-        assert_eq!(driven.app.chat.entries.len(), entries_before);
-        assert_eq!(driven.app.chat.queued.len(), 1);
+        driven.app.pane.status.backend = provider::Backend::Opencode;
+        assert!(driven.app.pane.status.capabilities().editable_queue);
+        let entries_before = driven.app.pane.chat.entries.len();
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Queued follow-up".to_owned(),
+        )));
+        assert_eq!(driven.app.pane.chat.entries.len(), entries_before);
+        assert_eq!(driven.app.pane.chat.queued.len(), 1);
         let follow_id = driven
             .app
+            .pane
             .chat
             .queued
             .first()
             .map(|item| item.id)
             .expect("queued item");
         assert_eq!(
-            driven.app.chat.queued.first().map(|item| item.status),
+            driven.app.pane.chat.queued.first().map(|item| item.status),
             Some(crate::chat::QueuedStatus::Sending)
         );
         driven.sent();
@@ -7588,17 +8051,17 @@ mod tests {
             }),
         });
         assert_eq!(
-            driven.app.chat.queued.first().map(|item| item.status),
+            driven.app.pane.chat.queued.first().map(|item| item.status),
             Some(crate::chat::QueuedStatus::Queued)
         );
 
-        driven.take(Event::Action(Action::EditLastQueuedPrompt));
-        assert_eq!(driven.app.chat.editing_queued, Some(follow_id));
-        driven.take(Event::Action(Action::SaveQueuedPrompt(
+        driven.take(Event::FocusedPane(PaneAction::EditLastQueuedPrompt));
+        assert_eq!(driven.app.pane.chat.editing_queued, Some(follow_id));
+        driven.take(Event::FocusedPane(PaneAction::SaveQueuedPrompt(
             follow_id,
             "Revised follow-up".to_owned(),
         )));
-        assert!(driven.app.chat.editing_queued.is_none());
+        assert!(driven.app.pane.chat.editing_queued.is_none());
         assert!(driven.sent().iter().any(|msg| matches!(
             msg,
             ToDaemon::Command { text, .. }
@@ -7620,6 +8083,7 @@ mod tests {
         assert_eq!(
             driven
                 .app
+                .pane
                 .chat
                 .queued
                 .first()
@@ -7627,7 +8091,9 @@ mod tests {
             Some("Revised follow-up")
         );
 
-        driven.take(Event::Action(Action::CancelQueuedPrompt(follow_id)));
+        driven.take(Event::FocusedPane(PaneAction::CancelQueuedPrompt(
+            follow_id,
+        )));
         assert!(driven.sent().iter().any(|msg| matches!(
             msg,
             ToDaemon::Command { text, .. }
@@ -7643,13 +8109,16 @@ mod tests {
                 state: wire::CommandState::Cancelled,
             }),
         });
-        assert!(driven.app.chat.queued.is_empty());
-        assert_eq!(driven.app.chat.entries.len(), entries_before);
+        assert!(driven.app.pane.chat.queued.is_empty());
+        assert_eq!(driven.app.pane.chat.entries.len(), entries_before);
 
         // A queued follow-up promoted on `Started` enters the transcript at the tail as `Seen`.
-        driven.take(Event::Action(Action::Send("Promoted follow-up".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Promoted follow-up".to_owned(),
+        )));
         let promoted_id = driven
             .app
+            .pane
             .chat
             .queued
             .first()
@@ -7663,9 +8132,9 @@ mod tests {
                 state: wire::CommandState::Started,
             }),
         });
-        assert!(driven.app.chat.queued.is_empty());
+        assert!(driven.app.pane.chat.queued.is_empty());
         assert!(matches!(
-            driven.app.chat.entries.last().map(|entry| &entry.body),
+            driven.app.pane.chat.entries.last().map(|entry| &entry.body),
             Some(Body::User {
                 text,
                 delivery: Some(Delivery::Seen),
@@ -7674,9 +8143,12 @@ mod tests {
         ));
 
         // An unrequested cancel (e.g. Stop) keeps the item as `NotSent` and Restore puts it back.
-        driven.take(Event::Action(Action::Send("Stopped follow-up".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Stopped follow-up".to_owned(),
+        )));
         let stopped_id = driven
             .app
+            .pane
             .chat
             .queued
             .first()
@@ -7691,32 +8163,37 @@ mod tests {
             }),
         });
         assert_eq!(
-            driven.app.chat.queued.first().map(|item| item.status),
+            driven.app.pane.chat.queued.first().map(|item| item.status),
             Some(crate::chat::QueuedStatus::NotSent)
         );
         driven.commands();
-        driven.take(Event::Action(Action::RestoreQueuedPrompt(stopped_id)));
-        assert!(driven.app.chat.queued.is_empty());
+        driven.take(Event::FocusedPane(PaneAction::RestoreQueuedPrompt(
+            stopped_id,
+        )));
+        assert!(driven.app.pane.chat.queued.is_empty());
         let commands = driven.commands();
-        assert!(commands.iter().any(
-            |cmd| matches!(cmd, present::Command::SetDraft(text) if text == "Stopped follow-up")
-        ));
-        assert!(
-            commands
-                .iter()
-                .any(|cmd| matches!(cmd, present::Command::FocusComposer))
-        );
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            present::Command::Pane(_, present::PaneCommand::SetDraft(text))
+                if text == "Stopped follow-up"
+        )));
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            present::Command::Pane(_, present::PaneCommand::FocusComposer)
+        )));
 
         // If the session process ends while a follow-up is still queued, it stays visible as
         // `NotSent` rather than disappearing.
-        driven.take(Event::Action(Action::Send("After exit".to_owned())));
-        assert_eq!(driven.app.chat.queued.len(), 1);
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "After exit".to_owned(),
+        )));
+        assert_eq!(driven.app.pane.chat.queued.len(), 1);
         driven.take(Event::Agent {
             generation,
             output: Output::Ended(Some(0)),
         });
         assert_eq!(
-            driven.app.chat.queued.first().map(|item| item.status),
+            driven.app.pane.chat.queued.first().map(|item| item.status),
             Some(crate::chat::QueuedStatus::NotSent)
         );
     }
@@ -7727,7 +8204,9 @@ mod tests {
             .app
             .settings
             .apply(settings::Change::Trust(driven.cwd.clone()));
-        driven.take(Event::Action(Action::EnterProject(driven.cwd.clone())));
+        driven.take(Event::Action(WindowAction::EnterProject(
+            driven.cwd.clone(),
+        )));
         driven.sent();
         driven
     }
@@ -7751,11 +8230,11 @@ mod tests {
         }];
         driven.sent();
 
-        driven.take(Event::Action(Action::CleanUpSessions(
+        driven.take(Event::Action(WindowAction::CleanUpSessions(
             provider::Backend::Agy,
         )));
 
-        assert_eq!(driven.app.status.backend, provider::Backend::Agy);
+        assert_eq!(driven.app.pane.status.backend, provider::Backend::Agy);
         let sent = driven.sent();
         assert!(sent.iter().any(|msg| matches!(
             msg,
@@ -7807,24 +8286,26 @@ mod tests {
         driven.sent();
 
         // Claude Code has no clean single-session delete, so requesting delete is ignored.
-        driven.take(Event::Action(Action::RequestDeleteSession(claude_id)));
+        driven.take(Event::Action(WindowAction::RequestDeleteSession(claude_id)));
         assert_eq!(driven.app.deleting, Deleting::Not);
 
         // Requesting delete for agy opens confirmation and cancel clears it without IPC.
-        driven.take(Event::Action(Action::RequestDeleteSession(agy_id.clone())));
+        driven.take(Event::Action(WindowAction::RequestDeleteSession(
+            agy_id.clone(),
+        )));
         assert!(matches!(
             &driven.app.deleting,
             Deleting::Confirming(pending) if pending.id == agy_id
         ));
-        driven.take(Event::Action(Action::CancelDeleteSession));
+        driven.take(Event::Action(WindowAction::CancelDeleteSession));
         assert_eq!(driven.app.deleting, Deleting::Not);
         assert!(driven.sent().is_empty());
 
         // Confirming delete for opencode sends Act::DeleteSession and removes it on Ok(()).
-        driven.take(Event::Action(Action::RequestDeleteSession(
+        driven.take(Event::Action(WindowAction::RequestDeleteSession(
             opencode_id.clone(),
         )));
-        driven.take(Event::Action(Action::ConfirmDeleteSession));
+        driven.take(Event::Action(WindowAction::ConfirmDeleteSession));
         let request = driven
             .sent()
             .into_iter()
@@ -7851,8 +8332,10 @@ mod tests {
         assert_eq!(driven.app.deleting, Deleting::Not);
 
         // A failure surfaces the error message and keeps the session listed.
-        driven.take(Event::Action(Action::RequestDeleteSession(agy_id.clone())));
-        driven.take(Event::Action(Action::ConfirmDeleteSession));
+        driven.take(Event::Action(WindowAction::RequestDeleteSession(
+            agy_id.clone(),
+        )));
+        driven.take(Event::Action(WindowAction::ConfirmDeleteSession));
         let request = driven
             .sent()
             .into_iter()
@@ -7888,9 +8371,9 @@ mod tests {
     fn toggle_older_sessions_flips_and_resets_on_project_entry() {
         let mut driven = in_trusted_project();
         assert!(!driven.app.show_older_sessions);
-        driven.take(Event::Action(Action::ToggleOlderSessions));
+        driven.take(Event::Action(WindowAction::ToggleOlderSessions));
         assert!(driven.app.show_older_sessions);
-        driven.take(Event::Action(Action::EnterProject(PathBuf::from(
+        driven.take(Event::Action(WindowAction::EnterProject(PathBuf::from(
             "/work/other",
         ))));
         assert!(!driven.app.show_older_sessions);
@@ -7928,14 +8411,14 @@ mod tests {
     fn note_kept() -> (Driven, Generation) {
         let (mut driven, generation) = started();
         review(&mut driven, "docs/plan.md", "# Plan\n\nShip it on Friday.");
-        driven.take(Event::Action(Action::StartPreviewAnnotation {
+        driven.take(Event::FocusedPane(PaneAction::StartPreviewAnnotation {
             section: Some(1),
             kind: crate::plan::AnnotationKind::Comment,
         }));
-        driven.take(Event::Action(Action::SaveNewPreviewAnnotation(
+        driven.take(Event::FocusedPane(PaneAction::SaveNewPreviewAnnotation(
             "Which Friday?".to_owned(),
         )));
-        driven.take(Event::Action(Action::CloseMarkdownPreview));
+        driven.take(Event::FocusedPane(PaneAction::CloseMarkdownPreview));
         driven.sent();
         (driven, generation)
     }
@@ -7945,7 +8428,9 @@ mod tests {
         let (mut driven, _generation) = note_kept();
         assert_eq!(driven.app.notes_waiting(), 1);
 
-        driven.take(Event::Action(Action::Send("Please revise.".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "Please revise.".to_owned(),
+        )));
 
         let prompt = the_one_prompt(&driven);
         let (words, notes) = prompt
@@ -7961,7 +8446,7 @@ mod tests {
     fn an_empty_message_sends_the_notes_alone() {
         let (mut driven, _generation) = note_kept();
 
-        driven.take(Event::Action(Action::Send(String::new())));
+        driven.take(Event::FocusedPane(PaneAction::Send(String::new())));
 
         let prompt = the_one_prompt(&driven);
         assert!(prompt.contains("Which Friday?"), "{prompt}");
@@ -7973,22 +8458,22 @@ mod tests {
     fn sending_from_the_review_leaves_your_draft() {
         let (mut driven, _generation) = started();
         review(&mut driven, "docs/plan.md", "# Plan\n\nShip it on Friday.");
-        driven.take(Event::Action(Action::StartPreviewAnnotation {
+        driven.take(Event::FocusedPane(PaneAction::StartPreviewAnnotation {
             section: Some(1),
             kind: crate::plan::AnnotationKind::Comment,
         }));
-        driven.take(Event::Action(Action::SaveNewPreviewAnnotation(
+        driven.take(Event::FocusedPane(PaneAction::SaveNewPreviewAnnotation(
             "Which Friday?".to_owned(),
         )));
         driven.write("half a thought");
         driven.sent();
 
-        driven.take(Event::Action(Action::SendPreviewComments));
+        driven.take(Event::FocusedPane(PaneAction::SendPreviewComments));
 
         let prompt = the_one_prompt(&driven);
         assert!(prompt.contains("Which Friday?"), "{prompt}");
         assert!(!prompt.contains("half a thought"), "{prompt}");
-        assert_eq!(driven.app.view.draft(), "half a thought");
+        assert_eq!(driven.app.pane.draft, "half a thought");
         assert_eq!(driven.app.notes_waiting(), 0);
     }
 
@@ -7997,13 +8482,13 @@ mod tests {
         let (mut driven, _generation) = note_kept();
         let request = ActId::default();
         driven.app.stop();
-        driven.app.trust_gate = TrustGate::Checking {
+        driven.app.pane.trust_gate = TrustGate::Checking {
             request,
             resume: None,
             held: None,
         };
 
-        driven.take(Event::Action(Action::Send(String::new())));
+        driven.take(Event::FocusedPane(PaneAction::Send(String::new())));
         assert_eq!(driven.app.notes_waiting(), 1);
         assert!(prompts_in(&driven.sent()).is_empty());
         driven.take(Event::Trusted {
@@ -8021,7 +8506,7 @@ mod tests {
         let (mut driven, _generation) = started();
         driven.sent();
 
-        driven.take(Event::Action(Action::Send(String::new())));
+        driven.take(Event::FocusedPane(PaneAction::Send(String::new())));
 
         assert!(prompts_in(&driven.sent()).is_empty());
     }
@@ -8030,7 +8515,7 @@ mod tests {
     fn a_command_to_the_program_goes_without_the_notes() {
         let (mut driven, _generation) = note_kept();
 
-        driven.take(Event::Action(Action::Send("/compact".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::Send("/compact".to_owned())));
 
         assert_eq!(prompts_in(&driven.sent()), ["/compact"]);
         assert_eq!(driven.app.notes_waiting(), 1);
@@ -8040,8 +8525,8 @@ mod tests {
     fn discarded_notes_go_nowhere() {
         let (mut driven, _generation) = note_kept();
 
-        driven.take(Event::Action(Action::DiscardNotes));
-        driven.take(Event::Action(Action::Send("Hello".to_owned())));
+        driven.take(Event::FocusedPane(PaneAction::DiscardNotes));
+        driven.take(Event::FocusedPane(PaneAction::Send("Hello".to_owned())));
 
         assert_eq!(prompts_in(&driven.sent()), ["Hello"]);
     }
@@ -8050,19 +8535,389 @@ mod tests {
     fn opening_another_document_keeps_the_notes_of_the_first() {
         let (mut driven, _generation) = started();
         review(&mut driven, "docs/plan.md", "# Plan\n\nShip it on Friday.");
-        driven.take(Event::Action(Action::StartPreviewAnnotation {
+        driven.take(Event::FocusedPane(PaneAction::StartPreviewAnnotation {
             section: Some(1),
             kind: crate::plan::AnnotationKind::Comment,
         }));
-        driven.take(Event::Action(Action::SaveNewPreviewAnnotation(
+        driven.take(Event::FocusedPane(PaneAction::SaveNewPreviewAnnotation(
             "Which Friday?".to_owned(),
         )));
 
         review(&mut driven, "docs/other.md", "# Other\n\nText.");
         driven.sent();
-        driven.take(Event::Action(Action::Send(String::new())));
+        driven.take(Event::FocusedPane(PaneAction::Send(String::new())));
 
         let prompt = the_one_prompt(&driven);
         assert!(prompt.contains("Which Friday?"), "{prompt}");
+    }
+
+    #[test]
+    fn side_by_side_opens_two_columns_and_streams_background_without_stealing_focus() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::SetSideBySide(true)));
+        driven.sent();
+
+        // Start the first session in pane 1 and give it a session id + user turn so it isn't
+        // treated as a blank stub.
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let pane1 = driven.app.pane.id;
+        let gen1 = driven
+            .app
+            .pane
+            .process
+            .as_ref()
+            .expect("pane1 process")
+            .key();
+        let sess1 = SessionId::new_random();
+        driven.take(Event::Agent {
+            generation: gen1,
+            output: Output::Event(crate::agent::Event::System(wire::System::Init {
+                session_id: sess1.clone(),
+                model: "claude-opus".to_owned(),
+                permission_mode: Mode::Known(PermissionMode::Default),
+                cwd: driven.app.pane.folder.clone(),
+            })),
+        });
+        driven.take(Event::FocusedPane(PaneAction::Send("hello one".to_owned())));
+        driven.sent();
+
+        // Open a second session: pane 1 stays alive in other_live while pane 2 focuses.
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let pane2 = driven.app.pane.id;
+        assert_ne!(pane1, pane2);
+        assert_eq!(driven.app.strip.len(), 2);
+        assert_eq!(driven.app.strip.focused_id(), Some(pane2));
+        assert_eq!(driven.app.other_live.len(), 1);
+        assert_eq!(
+            driven.app.other_live.first().map(|pane| pane.id),
+            Some(pane1)
+        );
+
+        // Background pane 1 receives an assistant reply while pane 2 remains focused.
+        let message: wire::ApiMessage = serde_json::from_value(serde_json::json!({
+            "id": "msg-1",
+            "content": [{ "type": "text", "text": "reply for column one" }]
+        }))
+        .expect("assistant message");
+        driven.take(Event::Agent {
+            generation: gen1,
+            output: Output::Event(crate::agent::Event::Assistant {
+                message,
+                parent_tool_use_id: None,
+                error: None,
+            }),
+        });
+        assert_eq!(driven.app.pane.id, pane2);
+        assert!(driven.app.pane.chat.entries.is_empty());
+        assert!(
+            driven
+                .app
+                .other_live
+                .first()
+                .expect("pane1")
+                .chat
+                .entries
+                .iter()
+                .any(|entry| entry.copy_text().contains("reply for column one"))
+        );
+
+        // Opening sess1 again focuses pane 1 instead of creating a third pane.
+        driven.take(Event::Action(WindowAction::OpenSession(sess1)));
+        assert_eq!(driven.app.strip.len(), 2);
+        assert_eq!(driven.app.pane.id, pane1);
+
+        // An action sent for pane 2 focuses pane 2 and runs on it.
+        driven.take(Event::PaneAction {
+            pane: pane2,
+            action: PaneAction::DraftEdited("draft in two".to_owned()),
+        });
+        assert_eq!(driven.app.pane.id, pane2);
+        assert_eq!(driven.app.pane.draft, "draft in two");
+
+        // Closing pane 2 returns focus to pane 1; closing pane 1 returns to the project page.
+        driven.take(Event::Action(WindowAction::ClosePane(pane2)));
+        assert_eq!(driven.app.strip.len(), 1);
+        assert_eq!(driven.app.pane.id, pane1);
+        driven.take(Event::Action(WindowAction::CloseFocusedPane));
+        assert!(driven.app.strip.is_empty());
+        assert!(matches!(driven.app.location, Location::Project(_)));
+    }
+
+    #[test]
+    fn disabling_side_by_side_collapses_extra_columns_to_focused() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::SetSideBySide(true)));
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        driven.take(Event::FocusedPane(PaneAction::Send("first".to_owned())));
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let focused = driven.app.pane.id;
+        assert_eq!(driven.app.strip.len(), 2);
+
+        driven.take(Event::Action(WindowAction::SetSideBySide(false)));
+        assert_eq!(driven.app.strip.len(), 1);
+        assert_eq!(driven.app.pane.id, focused);
+        assert!(driven.app.other_live.is_empty());
+        assert!(driven.app.parked_panes.is_empty());
+    }
+
+    #[test]
+    fn offscreen_waiting_column_appears_in_strip_waiting_markers() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::SetSideBySide(true)));
+        driven.take(Event::Action(WindowAction::ViewportResized(1000.0)));
+
+        // Open 3 panes (each 500px wide -> 3rd pushes 1st off-screen left).
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let pane1 = driven.app.pane.id;
+        let gen1 = driven
+            .app
+            .pane
+            .process
+            .as_ref()
+            .expect("pane1 process")
+            .key();
+        driven.take(Event::FocusedPane(PaneAction::Send("one".to_owned())));
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        driven.take(Event::FocusedPane(PaneAction::Send("two".to_owned())));
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        assert_eq!(driven.app.strip.len(), 3);
+
+        // Background pane 1 asks for tool permission while scrolled off-screen left.
+        driven.take(Event::Agent {
+            generation: gen1,
+            output: Output::Event(crate::agent::Event::ControlRequest {
+                request_id: RequestId::try_from("req-bg".to_owned()).expect("req id"),
+                request: wire::IncomingRequest::CanUseTool {
+                    tool_name: ToolName::Bash,
+                    input: serde_json::json!({ "command": "ls" }),
+                    permission_suggestions: Vec::new(),
+                    description: String::new(),
+                    tool_use_id: None,
+                    suppress_always_allow_rule: false,
+                },
+            }),
+        });
+        let layout = crate::present::PresentedStrip::from_geometry(
+            &driven.app.strip.geometry(),
+            |id| driven.app.pane_waiting(id),
+            |id| driven.app.pane_parked(id),
+        );
+        assert_eq!(layout.waiting_left, vec![pane1]);
+        assert!(layout.waiting_right.is_empty());
+
+        // Focusing pane1 via the waiting marker brings it back into view and clears waiting_left.
+        driven.take(Event::Action(WindowAction::FocusPane(pane1)));
+        let layout = crate::present::PresentedStrip::from_geometry(
+            &driven.app.strip.geometry(),
+            |id| driven.app.pane_waiting(id),
+            |id| driven.app.pane_parked(id),
+        );
+        assert!(layout.waiting_left.is_empty());
+    }
+
+    #[test]
+    fn far_column_parks_drops_chat_keeps_waiting_status_and_unparks_on_focus() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::SetSideBySide(true)));
+        driven.take(Event::Action(WindowAction::ViewportResized(1000.0)));
+
+        // Open 4 panes (each 500px; viewport fits 2 -> panes 2 & 3 in view, 1 adjacent, 0 distant).
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let pane0 = driven.app.pane.id;
+        let gen0 = driven
+            .app
+            .pane
+            .process
+            .as_ref()
+            .expect("pane0 process")
+            .key();
+        let sess0 = SessionId::new_random();
+        driven.take(Event::Agent {
+            generation: gen0,
+            output: Output::Event(crate::agent::Event::System(wire::System::Init {
+                session_id: sess0.clone(),
+                model: "claude-opus".to_owned(),
+                permission_mode: Mode::Known(PermissionMode::Default),
+                cwd: driven.app.pane.folder.clone(),
+            })),
+        });
+        driven.take(Event::FocusedPane(PaneAction::Send(
+            "hello zero".to_owned(),
+        )));
+        for prompt in ["one", "two", "three"] {
+            driven.take(Event::Action(WindowAction::NewSession(
+                provider::Backend::Claude,
+                provider::SignInWith::Account,
+            )));
+            driven.take(Event::FocusedPane(PaneAction::Send(prompt.to_owned())));
+        }
+
+        // Pane 0 is beyond live_buffer (1) to the left of the viewport -> parked automatically.
+        assert!(driven.app.parked_panes.iter().any(|pane| pane.id == pane0));
+        assert!(!driven.app.other_live.iter().any(|pane| pane.id == pane0));
+
+        // Daemon reports the parked session started waiting -> off-screen waiting_left lights up.
+        driven.take(Event::Hosted(vec![Hosted {
+            id: ipc::HostedId::default().next(),
+            session: sess0,
+            cwd: driven.app.pane.folder.clone(),
+            backend: provider::Backend::Claude,
+            sign_in: provider::SignInWith::Account,
+            attached: false,
+            parent: None,
+            doing: String::new(),
+            steps: 0,
+            state: ipc::HostedState::Waiting {
+                question: "Allow Bash?".to_owned(),
+                since: web_time::SystemTime::now(),
+                approval: None,
+            },
+        }]));
+        let layout = crate::present::PresentedStrip::from_geometry(
+            &driven.app.strip.geometry(),
+            |id| driven.app.pane_waiting(id),
+            |id| driven.app.pane_parked(id),
+        );
+        assert_eq!(layout.waiting_left, vec![pane0]);
+
+        // Focusing pane0 brings it into view and unparks it automatically (attaching to hosted).
+        driven.take(Event::Action(WindowAction::FocusPane(pane0)));
+        assert_eq!(driven.app.pane.id, pane0);
+        assert!(!driven.app.pane_parked(pane0));
+        assert!(driven.app.pane.process.is_some());
+    }
+
+    #[test]
+    fn column_cap_prompts_to_evict_lru_column_and_opens_on_confirm() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::SetSideBySide(true)));
+        driven.take(Event::Action(WindowAction::SetPaneLimit(2)));
+
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let pane1 = driven.app.pane.id;
+        driven.take(Event::FocusedPane(PaneAction::Send("first".to_owned())));
+
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        let pane2 = driven.app.pane.id;
+        driven.take(Event::FocusedPane(PaneAction::Send("second".to_owned())));
+        assert_eq!(driven.app.strip.len(), 2);
+
+        // Opening a 3rd pane hits cap (2) and defers until confirmed.
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        assert_eq!(driven.app.strip.len(), 2);
+        assert!(driven.app.pending_close_oldest.is_some());
+
+        // Cancelling keeps both existing panes untouched.
+        driven.take(Event::Action(WindowAction::CancelCloseOldest));
+        assert!(driven.app.pending_close_oldest.is_none());
+        assert_eq!(driven.app.strip.len(), 2);
+
+        // Trying again and confirming closes oldest (pane1) and opens pane3 beside pane2.
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        driven.take(Event::Action(WindowAction::ConfirmCloseOldest));
+        assert!(driven.app.pending_close_oldest.is_none());
+        assert_eq!(driven.app.strip.len(), 2);
+        assert!(!driven.app.has_pane(pane1));
+        assert!(driven.app.has_pane(pane2));
+        assert_ne!(driven.app.pane.id, pane1);
+        assert_ne!(driven.app.pane.id, pane2);
+    }
+
+    #[test]
+    fn saved_strip_persists_and_restores_widths_focus_and_far_parking() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::SetSideBySide(true)));
+        driven.take(Event::Action(WindowAction::ViewportResized(1000.0)));
+
+        let mut sessions = Vec::new();
+        for _ in 0..4 {
+            driven.take(Event::Action(WindowAction::NewSession(
+                provider::Backend::Claude,
+                provider::SignInWith::Account,
+            )));
+            let generation = driven.app.pane.process.as_ref().expect("process").key();
+            let sid = SessionId::new_random();
+            driven.take(Event::Agent {
+                generation,
+                output: Output::Event(crate::agent::Event::System(wire::System::Init {
+                    session_id: sid.clone(),
+                    model: "claude-opus".to_owned(),
+                    permission_mode: Mode::Known(PermissionMode::Default),
+                    cwd: driven.app.pane.folder.clone(),
+                })),
+            });
+            driven.take(Event::FocusedPane(PaneAction::Send("hi".to_owned())));
+            sessions.push(sid);
+        }
+        // Resize the focused pane (slot 3) to 2/3 preset and maximize it.
+        driven.take(Event::Action(WindowAction::CycleSlotWidth));
+        driven.take(Event::Action(WindowAction::ToggleMaximizePane));
+
+        let saved = driven.app.settings.saved_strip.clone();
+        assert_eq!(saved.columns.len(), 4);
+        assert_eq!(saved.focused, 3);
+        assert!(saved.columns.get(3).is_some_and(|col| col.maximized));
+
+        // Simulate a fresh window starting up on the start page with that saved strip.
+        let mut restarted = Driven::new();
+        restarted.app.location = Location::Start;
+        restarted.app.settings = Settings {
+            side_by_side: Some(true),
+            saved_strip: saved,
+            trusted_folders: vec![driven.cwd.clone()],
+            ..Settings::default()
+        };
+        restarted.app.strip.apply(StripOp::SetViewportWidth(1000.0));
+        restarted
+            .app
+            .begin(Vec::new(), Vec::new(), None, None, None);
+
+        assert_eq!(restarted.app.strip.len(), 4);
+        assert_eq!(restarted.app.strip.focused_index(), Some(3));
+        assert!(matches!(restarted.app.location, Location::Workspace));
+        assert_eq!(
+            restarted.app.pane.status.session_id.as_ref(),
+            sessions.get(3)
+        );
+        assert!(!restarted.app.pane_parked(restarted.app.pane.id));
+        // Slot 0 is distant off-screen left (beyond live_buffer) -> stays parked right from startup.
+        let slot0_id = restarted.app.strip.slots().first().expect("slot 0").id;
+        assert!(restarted.app.pane_parked(slot0_id));
     }
 }

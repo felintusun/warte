@@ -11,6 +11,7 @@ use crate::cjk::CjkLanguage;
 use crate::editor::Editor;
 use crate::ids::SessionId;
 use crate::provider::Backend;
+use crate::strip::{DEFAULT_SLOT_CAP, SLOT_CAP_RANGE};
 use crate::stt::{SttDomain, SttEngine};
 use crate::tts::{SpeechLanguage, TtsEngine};
 
@@ -48,6 +49,11 @@ pub struct Settings {
     pub notifications: bool,
     /// Whether letters without a modifier move and act in the diff and the Markdown review.
     pub single_key_shortcuts: bool,
+    /// Whether sessions open side by side as columns in this window; `None` chooses automatically
+    /// (off under a scrolling or tiling window manager on Linux, on elsewhere).
+    pub side_by_side: Option<bool>,
+    /// Maximum number of open columns before opening another asks to close one (`2..=16`).
+    pub column_cap: u8,
     /// The editor a session's folder opens in; `None` for the first one found on PATH.
     pub editor: Option<Editor>,
     /// Whether text-to-speech output is opted into in Settings.
@@ -89,6 +95,9 @@ pub struct Settings {
     /// The sessions you have open, in the order you opened them. One stays until you close it,
     /// whether its process runs or not, so the start page lists it after a restart too.
     pub open_sessions: Vec<OpenSession>,
+    /// The side-by-side column strip last open in this window, restored on restart when
+    /// side-by-side mode is enabled.
+    pub saved_strip: SavedStrip,
     /// The colours chosen for a window reaching a paired machine, by the name it was paired as;
     /// one with none has `look`.
     pub machine_looks: BTreeMap<MachineName, Look>,
@@ -114,6 +123,39 @@ pub struct OpenSession {
     #[cfg_attr(test, generator(crate::ipc::generate::path()))]
     pub folder: PathBuf,
     pub backend: Backend,
+}
+
+/// How wide a persisted slot was on the horizontal strip.
+#[cfg_attr(test, derive(bolero::TypeGenerator))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedSlotWidth {
+    /// Width share in basis points (`1000..=10_000`, e.g. `5000` for half the viewport).
+    ProportionBps(u16),
+    /// Fixed width in logical pixels.
+    FixedPx(u16),
+}
+
+/// One open pane kept in `state.json` so restarting Warte restores the strip.
+#[cfg_attr(test, derive(bolero::TypeGenerator))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPane {
+    pub session: SessionId,
+    #[cfg_attr(test, generator(crate::ipc::generate::path()))]
+    pub folder: PathBuf,
+    pub backend: Backend,
+    pub width: SavedSlotWidth,
+    pub maximized: bool,
+}
+
+/// The persisted strip of open panes and which slot held focus.
+#[cfg_attr(test, derive(bolero::TypeGenerator))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedStrip {
+    pub columns: Vec<SavedPane>,
+    pub focused: usize,
 }
 
 /// How projects on the start page are ordered.
@@ -218,6 +260,8 @@ impl Default for Settings {
             peer_messages: PeerMessages::default(),
             notifications: true,
             single_key_shortcuts: true,
+            side_by_side: None,
+            column_cap: default_column_cap(),
             editor: None,
             tts_enabled: false,
             allow_model_downloads: true,
@@ -236,6 +280,7 @@ impl Default for Settings {
             show_all_projects: false,
             recent_projects: Vec::new(),
             open_sessions: Vec::new(),
+            saved_strip: SavedStrip::default(),
             machine_looks: BTreeMap::new(),
         }
     }
@@ -244,6 +289,37 @@ impl Default for Settings {
 /// How far the text zooms, in percent, and in what steps.
 const ZOOM_RANGE: std::ops::RangeInclusive<u16> = 70..=200;
 const ZOOM_STEP: u16 = 10;
+
+fn default_column_cap() -> u8 {
+    u8::try_from(DEFAULT_SLOT_CAP).unwrap_or(10)
+}
+
+fn clamp_column_cap(cap: u8) -> u8 {
+    let min = u8::try_from(*SLOT_CAP_RANGE.start()).unwrap_or(2);
+    let max = u8::try_from(*SLOT_CAP_RANGE.end()).unwrap_or(16);
+    cap.clamp(min, max)
+}
+
+/// Returns whether the desktop runs a scrolling or tiling window manager on Linux (niri, Sway,
+/// Hyprland, or i3), where side-by-side columns inside Warte's window default to off.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tiling_wm_present() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        [
+            "NIRI_SOCKET",
+            "SWAYSOCK",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "I3SOCK",
+        ]
+        .iter()
+        .any(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zoom {
@@ -268,6 +344,16 @@ impl Settings {
 
     pub fn scale(&self) -> f32 {
         f32::from(self.zoom_percent) / 100.0
+    }
+
+    /// Returns whether side-by-side columns are active, falling back to `default` when unset.
+    pub fn effective_side_by_side(&self, default: bool) -> bool {
+        self.side_by_side.unwrap_or(default)
+    }
+
+    /// Returns the clamped maximum number of open columns.
+    pub fn effective_column_cap(&self) -> usize {
+        usize::from(clamp_column_cap(self.column_cap))
     }
 
     /// Returns the folder for new projects: the one you set, else `~/code` if it exists, else
@@ -379,6 +465,8 @@ pub enum Change {
     PeerMessages(PeerMessages),
     Notifications(bool),
     SingleKeyShortcuts(bool),
+    SideBySide(Option<bool>),
+    ColumnCap(u8),
     Editor(Editor),
     TtsEnabled(bool),
     TtsAutoRead(bool),
@@ -414,6 +502,8 @@ pub enum Change {
     KeepOpen(OpenSession),
     /// A session you closed: off the list of open ones.
     Close(SessionId),
+    /// Updates the persisted side-by-side column strip in `state.json`.
+    SaveStrip(SavedStrip),
     /// The colours of a window reaching `machine`; `None` for those of every other window.
     MachineLook {
         machine: MachineName,
@@ -436,6 +526,8 @@ impl Change {
             | Self::HanText(_)
             | Self::Notifications(_)
             | Self::SingleKeyShortcuts(_)
+            | Self::SideBySide(_)
+            | Self::ColumnCap(_)
             | Self::Editor(_)
             | Self::TtsEnabled(_)
             | Self::TtsAutoRead(_)
@@ -464,7 +556,8 @@ impl Change {
             | Self::ShowAllProjects(_)
             | Self::TouchProject { .. }
             | Self::KeepOpen(_)
-            | Self::Close(_) => false,
+            | Self::Close(_)
+            | Self::SaveStrip(_) => false,
         }
     }
 }
@@ -481,6 +574,8 @@ impl Settings {
             han_text,
             notifications,
             single_key_shortcuts,
+            side_by_side,
+            column_cap,
             editor,
             tts_enabled,
             allow_model_downloads,
@@ -505,6 +600,8 @@ impl Settings {
         self.han_text = *han_text;
         self.notifications = *notifications;
         self.single_key_shortcuts = *single_key_shortcuts;
+        self.side_by_side = *side_by_side;
+        self.column_cap = clamp_column_cap(*column_cap);
         self.editor.clone_from(editor);
         self.tts_enabled = *tts_enabled;
         self.allow_model_downloads = *allow_model_downloads;
@@ -552,6 +649,8 @@ impl Settings {
             Change::PeerMessages(peer_messages) => self.peer_messages = peer_messages,
             Change::Notifications(enabled) => self.notifications = enabled,
             Change::SingleKeyShortcuts(enabled) => self.single_key_shortcuts = enabled,
+            Change::SideBySide(enabled) => self.side_by_side = enabled,
+            Change::ColumnCap(cap) => self.column_cap = clamp_column_cap(cap),
             Change::Editor(editor) => self.editor = Some(editor),
             Change::TtsEnabled(enabled) => self.tts_enabled = enabled,
             Change::TtsAutoRead(enabled) => self.tts_auto_read = enabled,
@@ -599,6 +698,7 @@ impl Settings {
                 }
             }
             Change::Close(session) => self.open_sessions.retain(|kept| kept.session != session),
+            Change::SaveStrip(strip) => self.saved_strip = strip,
             Change::MachineLook {
                 machine,
                 look: Some(look),
@@ -707,6 +807,8 @@ struct Config {
     peer_messages: PeerMessages,
     notifications: bool,
     single_key_shortcuts: bool,
+    side_by_side: Option<bool>,
+    column_cap: u8,
     editor: Option<Editor>,
     tts_enabled: bool,
     allow_model_downloads: bool,
@@ -755,6 +857,8 @@ impl From<&Settings> for Config {
             peer_messages: settings.peer_messages,
             notifications: settings.notifications,
             single_key_shortcuts: settings.single_key_shortcuts,
+            side_by_side: settings.side_by_side,
+            column_cap: clamp_column_cap(settings.column_cap),
             editor: settings.editor.clone(),
             tts_enabled: settings.tts_enabled,
             allow_model_downloads: settings.allow_model_downloads,
@@ -793,6 +897,8 @@ enum ConfigKey {
     PeerMessages,
     Notifications,
     SingleKeyShortcuts,
+    SideBySide,
+    ColumnCap,
     Editor,
     TtsEnabled,
     TtsAutoRead,
@@ -824,6 +930,7 @@ struct State {
     show_all_projects: bool,
     recent_projects: Vec<RecentProject>,
     open_sessions: Vec<OpenSession>,
+    saved_strip: SavedStrip,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -846,6 +953,7 @@ impl From<&Settings> for State {
             show_all_projects: settings.show_all_projects,
             recent_projects: settings.recent_projects.clone(),
             open_sessions: settings.open_sessions.clone(),
+            saved_strip: settings.saved_strip.clone(),
         }
     }
 }
@@ -866,6 +974,8 @@ impl Settings {
             peer_messages: config.peer_messages,
             notifications: config.notifications,
             single_key_shortcuts: config.single_key_shortcuts,
+            side_by_side: config.side_by_side,
+            column_cap: clamp_column_cap(config.column_cap),
             editor: config.editor,
             tts_enabled: config.tts_enabled,
             allow_model_downloads: config.allow_model_downloads,
@@ -884,6 +994,7 @@ impl Settings {
             show_all_projects: state.show_all_projects,
             recent_projects: state.recent_projects,
             open_sessions: state.open_sessions,
+            saved_strip: state.saved_strip,
             machine_looks: config
                 .servers
                 .into_iter()
@@ -914,6 +1025,8 @@ impl Change {
             Self::PeerMessages(_) => Some(ConfigKey::PeerMessages),
             Self::Notifications(_) => Some(ConfigKey::Notifications),
             Self::SingleKeyShortcuts(_) => Some(ConfigKey::SingleKeyShortcuts),
+            Self::SideBySide(_) => Some(ConfigKey::SideBySide),
+            Self::ColumnCap(_) => Some(ConfigKey::ColumnCap),
             Self::Editor(_) => Some(ConfigKey::Editor),
             Self::TtsEnabled(_) => Some(ConfigKey::TtsEnabled),
             Self::TtsAutoRead(_) => Some(ConfigKey::TtsAutoRead),
@@ -940,7 +1053,8 @@ impl Change {
             | Self::TouchProject { .. }
             | Self::KeepOpen(_)
             | Self::SttProjectTopic { .. }
-            | Self::Close(_) => None,
+            | Self::Close(_)
+            | Self::SaveStrip(_) => None,
         }
     }
 }
@@ -1012,6 +1126,8 @@ impl From<Legacy> for Settings {
             peer_messages: legacy.peer_messages,
             notifications: true,
             single_key_shortcuts: true,
+            side_by_side: None,
+            column_cap: default_column_cap(),
             editor: None,
             tts_enabled: false,
             allow_model_downloads: true,
@@ -1030,6 +1146,7 @@ impl From<Legacy> for Settings {
             show_all_projects: legacy.show_all_projects,
             recent_projects: legacy.recent_projects,
             open_sessions: Vec::new(),
+            saved_strip: SavedStrip::default(),
             machine_looks: BTreeMap::new(),
         }
     }

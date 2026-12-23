@@ -15,16 +15,17 @@ use crate::ipc::Generation;
 use crate::present::{Command, Frontend};
 
 impl<F: Frontend> App<F> {
-    /// Takes what process `generation` said; an earlier process's output is dropped.
+    /// Takes what process `generation` said; output of a process the window no longer holds is
+    /// dropped.
     pub(super) fn take(&mut self, generation: Generation, output: Output) {
-        if generation != self.generation {
+        if self.pane.process.as_ref().map(agent::Agent::key) != Some(generation) {
             return;
         }
         match output {
             Output::Event(event) => {
-                self.heard = web_time::Instant::now();
-                if matches!(self.status.doing, Doing::Silent(_)) {
-                    self.status.doing = Doing::Working;
+                self.pane.heard = web_time::Instant::now();
+                if matches!(self.pane.status.doing, Doing::Silent(_)) {
+                    self.pane.status.doing = Doing::Working;
                 }
                 self.agent_event(event);
             }
@@ -37,7 +38,7 @@ impl<F: Frontend> App<F> {
                 result: None,
                 errors: vec![serde_json::Value::String(format!(
                     "{} ended the turn with a line Warte can't read: {error}",
-                    self.status.backend.program()
+                    self.pane.status.backend.program()
                 ))],
                 total_cost_usd: None,
                 model_usage: std::collections::HashMap::new(),
@@ -52,45 +53,45 @@ impl<F: Frontend> App<F> {
                 self.write(|process| process.refuse(&request, "Warte can't read this request"));
                 self.fail(format!(
                     "{} asked something Warte can't read, and was told so: {error}",
-                    self.status.backend.program()
+                    self.pane.status.backend.program()
                 ));
             }
             Output::Log(line) => {
                 tracing::debug!(target: "claude", "{line}");
-                self.log.push_back(line);
-                if self.log.len() > super::LOG_LINES {
-                    self.log.pop_front();
+                self.pane.log.push_back(line);
+                if self.pane.log.len() > super::LOG_LINES {
+                    self.pane.log.pop_front();
                 }
             }
             Output::Started { pid, turns } => {
-                if let Some(process) = self.process.as_mut() {
+                if let Some(process) = self.pane.process.as_mut() {
                     process.started(pid);
                 }
                 // Attached in the middle of a turn: it runs, doing what isn't told yet. A
                 // process just started counts none; the window's own prompt may be on its way.
-                if turns.count() > self.status.turns.count() {
-                    self.status.turns = turns;
-                    self.status.doing = Doing::Working;
+                if turns.count() > self.pane.status.turns.count() {
+                    self.pane.status.turns = turns;
+                    self.pane.status.doing = Doing::Working;
                     self.start_listening();
                 }
             }
             Output::Failed(failure) => {
-                self.process = None;
+                self.pane.process = None;
                 self.forget_process();
-                if self.chat.cancel_waiting_prompts() {
+                if self.pane.chat.cancel_waiting_prompts() {
                     self.view.focus_composer();
                 }
                 self.fail(failure.to_string());
             }
             Output::TurnChanged(summary) => {
-                self.status.turn_changed = Some(summary);
-                self.chat.turn_changed(summary);
+                self.pane.status.turn_changed = Some(summary);
+                self.pane.chat.turn_changed(summary);
                 self.turn_changed();
             }
             Output::Waking { at, why } => self.waking(at, why),
             Output::Woke { why, prompt } => self.woke(why, prompt),
             Output::Ended(code) => {
-                if self.chat.cancel_waiting_prompts() {
+                if self.pane.chat.cancel_waiting_prompts() {
                     self.view.focus_composer();
                 }
                 self.ended(code);
@@ -104,7 +105,9 @@ impl<F: Frontend> App<F> {
                 event,
                 parent_tool_use_id,
             } => {
-                self.chat.stream_event(&event, parent_tool_use_id.as_ref());
+                self.pane
+                    .chat
+                    .stream_event(&event, parent_tool_use_id.as_ref());
                 if parent_tool_use_id.is_none() {
                     self.stream_activity(&event);
                 }
@@ -116,14 +119,15 @@ impl<F: Frontend> App<F> {
                 parent_tool_use_id,
                 error: Some(AssistantError::AuthenticationFailed),
             } => {
-                if self.status.turns.under_way() {
-                    self.turn_refusal = Some(Refusal::SignIn);
+                if self.pane.status.turns.under_way() {
+                    self.pane.turn_refusal = Some(Refusal::SignIn);
                 } else {
-                    self.status.sign_in = SignIn::Refused {
-                        failed: self.last_prompt.take(),
+                    self.pane.status.sign_in = SignIn::Refused {
+                        failed: self.pane.last_prompt.take(),
                     };
                     if !message.content.is_empty() {
-                        self.chat
+                        self.pane
+                            .chat
                             .assistant_message(&message, parent_tool_use_id.as_ref());
                     }
                 }
@@ -135,14 +139,15 @@ impl<F: Frontend> App<F> {
             } => {
                 // Its text says which limit and when it resets; the result then waits for it.
                 if error == Some(AssistantError::RateLimit) {
-                    self.turn_refusal = Some(Refusal::UsageLimit);
+                    self.pane.turn_refusal = Some(Refusal::UsageLimit);
                 }
-                self.chat
+                self.pane
+                    .chat
                     .assistant_message(&message, parent_tool_use_id.as_ref());
                 if parent_tool_use_id.is_none() {
                     let context = message.usage.context();
                     if context > 0 {
-                        self.status.context_tokens = context;
+                        self.pane.status.context_tokens = context;
                     }
                 }
                 let running = message.content.iter().rev().find_map(|block| match block {
@@ -155,25 +160,27 @@ impl<F: Frontend> App<F> {
                     | ContentBlock::Other => None,
                 });
                 if let Some(name) = running {
-                    self.status.doing = Doing::Running(name.clone());
+                    self.pane.status.doing = Doing::Running(name.clone());
                 }
             }
             agent::Event::AgentMessageChunk { text } => {
-                self.chat.agent_message_chunk(&text);
-                self.status.doing = Doing::Writing;
+                self.pane.chat.agent_message_chunk(&text);
+                self.pane.status.doing = Doing::Writing;
             }
             agent::Event::AgentThoughtChunk { text } => {
-                self.chat.agent_thought_chunk(&text);
-                self.status.doing = Doing::Thinking;
+                self.pane.chat.agent_thought_chunk(&text);
+                self.pane.status.doing = Doing::Thinking;
             }
             agent::Event::ToolCall {
                 id,
                 call,
                 parent_tool_use_id,
             } => {
-                self.chat.acp_call(&id, &call, parent_tool_use_id.as_ref());
+                self.pane
+                    .chat
+                    .acp_call(&id, &call, parent_tool_use_id.as_ref());
                 if parent_tool_use_id.is_none() {
-                    self.status.doing = Doing::Calling(crate::tools::first_line(&call.title));
+                    self.pane.status.doing = Doing::Calling(crate::tools::first_line(&call.title));
                 }
             }
             agent::Event::PermissionAsked {
@@ -183,9 +190,11 @@ impl<F: Frontend> App<F> {
                 options,
             } => self.ask_acp(request_id, tool_use_id, call, options),
             agent::Event::User(line) => match line.sender() {
-                Sender::Peer { name, body } => self.chat.peer_message(&line.message, name, body),
+                Sender::Peer { name, body } => {
+                    self.pane.chat.peer_message(&line.message, name, body)
+                }
                 Sender::Replayed => {}
-                Sender::Synthetic(text) => self.chat.synthetic(text),
+                Sender::Synthetic(text) => self.pane.chat.synthetic(text),
                 Sender::Session => {
                     if let UserContent::Text(text) = &line.message.content
                         && matches!(
@@ -193,9 +202,9 @@ impl<F: Frontend> App<F> {
                             UserText::Shell(_) | UserText::ShellOutput { .. }
                         )
                     {
-                        self.shell_rows.push(text.clone());
+                        self.pane.shell_rows.push(text.clone());
                     }
-                    self.chat.user_message(&line.message, Origin::Live);
+                    self.pane.chat.user_message(&line.message, Origin::Live);
                 }
             },
             agent::Event::System(system) => self.system(system),
@@ -241,9 +250,9 @@ impl<F: Frontend> App<F> {
                 allowed,
             } => self.resolve_ask(&request_id, allowed),
             agent::Event::CommandLifecycle { prompt, state } => {
-                let under_way = self.status.turns.under_way();
-                self.status.turns.told(prompt, state);
-                let effect = self.chat.prompt_lifecycle(prompt, state);
+                let under_way = self.pane.status.turns.under_way();
+                self.pane.status.turns.told(prompt, state);
+                let effect = self.pane.chat.prompt_lifecycle(prompt, state);
                 if effect.promoted {
                     self.show_recall();
                 }
@@ -251,13 +260,13 @@ impl<F: Frontend> App<F> {
                     self.view.focus_composer();
                 }
                 // Prompts an interrupt or cancel dropped before a turn took them in end without a result.
-                if under_way && !self.status.turns.under_way() {
-                    self.status.doing = Doing::Nothing;
-                    self.chat.end_turn();
+                if under_way && !self.pane.status.turns.under_way() {
+                    self.pane.status.doing = Doing::Nothing;
+                    self.pane.chat.end_turn();
                 }
             }
             agent::Event::PromptEdited { prompt, text } => {
-                if self.chat.update_queued_prompt(prompt, text) {
+                if self.pane.chat.update_queued_prompt(prompt, text) {
                     self.show_recall();
                 }
             }
@@ -281,7 +290,7 @@ impl<F: Frontend> App<F> {
             | StreamEvent::ContentBlockStop { .. }
             | StreamEvent::Other => return,
         };
-        self.status.doing = doing;
+        self.pane.status.doing = doing;
     }
 
     fn system(&mut self, system: System) {
@@ -293,40 +302,41 @@ impl<F: Frontend> App<F> {
                 cwd,
             } => {
                 self.read_linked_worktree(cwd, true);
-                if self.status.session_id.as_ref() != Some(&session_id) {
+                if self.pane.status.session_id.as_ref() != Some(&session_id) {
                     // The daemon lists it under this id, for a window to come back to.
-                    if let Some(process) = &self.process
+                    if let Some(process) = &self.pane.process
                         && let Err(error) = process.identify(&session_id)
                     {
                         tracing::warn!(%error, "couldn't name the session to the daemon");
                     }
-                    self.status.session_id = Some(session_id);
-                    self.redraw.sessions = true;
+                    self.pane.status.session_id = Some(session_id);
+                    self.dirty.sessions = true;
+                    self.save_strip();
                     // A new session gets its id only now, after what you sent first.
                     self.keep_open();
                 }
-                self.status.model = model;
+                self.pane.status.model = model;
                 // An agent program's adapter names the program's mode here too; the menu has it
                 // from the adapter's `initialize` answer and its `program_mode` messages.
-                self.status.modes.claude_in(permission_mode);
-                self.redraw.menus = true;
+                self.pane.status.modes.claude_in(permission_mode);
+                self.pane.dirty.menus = true;
             }
             System::Status {
                 status,
                 permission_mode,
             } => {
                 match status {
-                    Some(Activity::Requesting) => self.status.doing = Doing::Thinking,
-                    Some(Activity::Compacting) => self.status.doing = Doing::Compacting,
+                    Some(Activity::Requesting) => self.pane.status.doing = Doing::Thinking,
+                    Some(Activity::Compacting) => self.pane.status.doing = Doing::Compacting,
                     Some(Activity::Other) | None => {}
                 }
                 if let Some(mode) = permission_mode {
-                    self.status.modes.claude_in(mode);
-                    self.redraw.menus = true;
+                    self.pane.status.modes.claude_in(mode);
+                    self.pane.dirty.menus = true;
                 }
             }
             System::ThinkingTokens { estimated_tokens } => {
-                self.status.doing = Doing::ThinkingTokens(estimated_tokens);
+                self.pane.status.doing = Doing::ThinkingTokens(estimated_tokens);
             }
             System::ApiRetry {
                 attempt,
@@ -334,16 +344,16 @@ impl<F: Frontend> App<F> {
                 error_status,
                 error,
             } => {
-                self.status.doing = Doing::Retrying(super::Retry {
+                self.pane.status.doing = Doing::Retrying(super::Retry {
                     attempt,
                     most: max_retries,
                     status: error_status,
                     cause: error,
                 });
             }
-            System::CompactBoundary => self.chat.compacted(),
+            System::CompactBoundary => self.pane.chat.compacted(),
             System::BackgroundTasksChanged { tasks } => {
-                self.redraw.tasks |= self.status.tasks.list(tasks);
+                self.pane.dirty.tasks |= self.pane.status.tasks.list(tasks);
             }
             System::TaskStarted {
                 task_id,
@@ -360,13 +370,13 @@ impl<F: Frontend> App<F> {
                     description,
                     ambient,
                 };
-                self.redraw.tasks |= self.status.tasks.start(task, is_backgrounded);
+                self.pane.dirty.tasks |= self.pane.status.tasks.start(task, is_backgrounded);
             }
             System::TaskUpdated { task_id, patch } => {
-                self.redraw.tasks |= self.status.tasks.update(&task_id, &patch);
+                self.pane.dirty.tasks |= self.pane.status.tasks.update(&task_id, &patch);
             }
             System::TaskNotification { task_id } => {
-                self.redraw.tasks |= self.status.tasks.end(&task_id);
+                self.pane.dirty.tasks |= self.pane.status.tasks.end(&task_id);
             }
             System::TaskProgress {
                 task_id,
@@ -379,18 +389,19 @@ impl<F: Frontend> App<F> {
                     last_tool: last_tool_name,
                     summary: summary.filter(|line| !line.trim().is_empty()),
                 };
-                self.redraw.tasks |= self.status.tasks.progress(task_id, progress);
+                self.pane.dirty.tasks |= self.pane.status.tasks.progress(task_id, progress);
             }
             System::ControlRequestProgress { request_id, status } => {
                 if status == Progress::ApiRetry
-                    && let Some(Request::Side(index)) = self.requests.get(&request_id)
+                    && let Some(Request::Side(index)) = self.pane.requests.get(&request_id)
                 {
                     let index = *index;
                     self.side_retrying(index);
                 }
             }
             System::PermissionDenied { tool_use_id } => {
-                self.chat
+                self.pane
+                    .chat
                     .set_tool_state(&tool_use_id, crate::chat::ToolState::Denied);
             }
             System::PeerMessageHold {
@@ -400,28 +411,28 @@ impl<F: Frontend> App<F> {
                 outcome,
             } => {
                 if let Some(text) = hold_text(state, from_name.as_deref(), cause, outcome) {
-                    self.chat.info(text);
+                    self.pane.chat.info(text);
                 }
             }
             System::ProgramMode { mode } => {
-                if let Modes::Program { current, .. } = &mut self.status.modes {
+                if let Modes::Program { current, .. } = &mut self.pane.status.modes {
                     *current = Some(mode);
-                    self.redraw.menus = true;
+                    self.pane.dirty.menus = true;
                 }
             }
             System::ContextUsed { used, size } => {
-                self.status.context_tokens = used;
-                self.status.context_window = size;
+                self.pane.status.context_tokens = used;
+                self.pane.status.context_window = size;
             }
             System::Commands { commands } => {
                 self.set_commands(commands);
-                self.redraw.menus = true;
+                self.pane.dirty.menus = true;
             }
             System::SessionTitle { title } => {
                 let title = title.trim();
                 if !title.is_empty() {
-                    self.status.title = Some(title.to_owned());
-                    self.redraw.sessions = true;
+                    self.pane.status.title = Some(title.to_owned());
+                    self.dirty.sessions = true;
                 }
             }
             System::Other => {}
@@ -429,8 +440,8 @@ impl<F: Frontend> App<F> {
     }
 
     fn result(&mut self, result: &TurnResult) {
-        for prompt in self.status.turns.result() {
-            let effect = self.chat.mark_prompt_seen(prompt);
+        for prompt in self.pane.status.turns.result() {
+            let effect = self.pane.chat.mark_prompt_seen(prompt);
             if effect.promoted {
                 self.show_recall();
             }
@@ -438,9 +449,9 @@ impl<F: Frontend> App<F> {
                 self.view.focus_composer();
             }
         }
-        self.redraw.tasks |= self.status.tasks.end_turn();
+        self.pane.dirty.tasks |= self.pane.status.tasks.end_turn();
         if let Some(cost) = result.total_cost_usd {
-            self.status.cost_usd = cost;
+            self.pane.status.cost_usd = cost;
         }
         if let Some(window) = result
             .model_usage
@@ -448,17 +459,17 @@ impl<F: Frontend> App<F> {
             .filter_map(|usage| usage.context_window)
             .max()
         {
-            self.status.context_window = window;
+            self.pane.status.context_window = window;
         }
-        if !self.status.turns.under_way() {
-            self.status.doing = Doing::Nothing;
-            self.chat.end_turn();
+        if !self.pane.status.turns.under_way() {
+            self.pane.status.doing = Doing::Nothing;
+            self.pane.chat.end_turn();
         }
         // A turn the user stopped ends as failed during execution, and the transcript already
         // says so; one that failed so on its own (an API error after the retries) is told.
-        let stop_asked = std::mem::take(&mut self.status.stop_asked);
+        let stop_asked = std::mem::take(&mut self.pane.status.stop_asked);
         let stopped = stop_asked && result.subtype == ResultKind::ErrorDuringExecution;
-        let refusal = self.turn_refusal.take();
+        let refusal = self.pane.turn_refusal.take();
         // However the turn says it ended, what runs beside it went on.
         if stop_asked {
             self.tasks_after_stop();
@@ -481,18 +492,18 @@ impl<F: Frontend> App<F> {
                 _ => "The turn failed.".to_owned(),
             };
             if refusal == Some(Refusal::SignIn) || result.sign_in_refused() {
-                self.status.sign_in = SignIn::Refused {
-                    failed: self.last_prompt.take(),
+                self.pane.status.sign_in = SignIn::Refused {
+                    failed: self.pane.last_prompt.take(),
                 };
             } else {
                 self.fail(text);
             }
         } else if result.reached_a_model() {
-            self.status.sign_in = SignIn::SignedIn;
+            self.pane.status.sign_in = SignIn::SignedIn;
         }
         // Under a turn a model answered (not a command Claude Code answers itself): its facts,
         // and later what it changed.
-        if !self.status.turns.under_way() && !result.model_usage.is_empty() {
+        if !self.pane.status.turns.under_way() && !result.model_usage.is_empty() {
             // The answer waits on you as a question does.
             self.view.command(Command::RequestAttention);
             let usage = &result.usage;
@@ -500,7 +511,8 @@ impl<F: Frontend> App<F> {
                 .input_tokens
                 .saturating_add(usage.cache_creation_input_tokens)
                 .saturating_add(usage.cache_read_input_tokens);
-            self.chat
+            self.pane
+                .chat
                 .turn_ended(result.duration_ms, tokens_in, usage.output_tokens);
             if !result.is_error && !stopped {
                 self.auto_read_last_assistant();
@@ -512,7 +524,7 @@ impl<F: Frontend> App<F> {
         if self.usage.open {
             self.ask_usage();
         }
-        if std::mem::take(&mut self.status.effort_stale) {
+        if std::mem::take(&mut self.pane.status.effort_stale) {
             self.ask_effort();
         }
     }
@@ -527,8 +539,9 @@ impl<F: Frontend> App<F> {
             })
         };
         let windows = &limits.windows;
-        let is_acp = self.status.backend.is_acp();
-        let Some(kept) = self.status.limits_mut() else {
+        let backend = self.pane.status.backend;
+        let is_acp = backend.is_acp();
+        let Some(kept) = self.usage.limits_mut(backend) else {
             return;
         };
         if is_acp {
@@ -555,7 +568,7 @@ impl<F: Frontend> App<F> {
             } => (request_id, Ok(response)),
             ControlResponse::Error { request_id, error } => (request_id, Err(error)),
         };
-        let Some(purpose) = self.requests.remove(&id) else {
+        let Some(purpose) = self.pane.requests.remove(&id) else {
             return;
         };
         match (purpose, outcome) {
@@ -564,15 +577,15 @@ impl<F: Frontend> App<F> {
                 Err(error) => tracing::warn!(%error, "an initialize answer that doesn't parse"),
             },
             (Request::Model(value), Ok(_)) => {
-                self.status.model_choice = Some(ModelChoice {
-                    backend: self.status.backend,
+                self.pane.status.model_choice = Some(ModelChoice {
+                    backend: self.pane.status.backend,
                     model: value,
                 });
                 // Another model may take other levels, or none.
                 self.ask_effort();
             }
             (Request::Effort(level), Ok(_)) => {
-                self.status.effort_choice = Some(level.clone());
+                self.pane.status.effort_choice = Some(level.clone());
                 self.effort_told(Some(level));
             }
             (Request::Settings, Ok(answer)) => {
@@ -581,33 +594,33 @@ impl<F: Frontend> App<F> {
                         // Behind a pipe the model is named only as the first turn starts; ACP agents
                         // also normalize the model id to their `configOptions` value.
                         if let Some(model) = settings.applied.model
-                            && (self.status.model.is_empty()
-                                || self.status.models.iter().any(|item| {
+                            && (self.pane.status.model.is_empty()
+                                || self.pane.status.models.iter().any(|item| {
                                     item.value == model || item.resolved_model == model
                                 }))
                         {
-                            self.status.model = model;
+                            self.pane.status.model = model;
                         }
                         if let Some(levels) = settings.applied.effort_levels {
-                            self.status.dynamic_effort_levels = Some(levels);
+                            self.pane.status.dynamic_effort_levels = Some(levels);
                         }
                         self.effort_told(settings.applied.effort);
                     }
                     Err(error) => {
-                        self.status.effort_menu_asked = false;
+                        self.pane.status.effort_menu_asked = false;
                         tracing::warn!(%error, "a settings answer that doesn't parse");
                     }
                 }
             }
             (Request::Effort(level), Err(error)) => {
-                self.redraw.menus = true;
+                self.pane.dirty.menus = true;
                 self.fail(format!(
                     "Couldn't set the effort to {}: {error}",
                     level.label()
                 ));
             }
             (Request::Settings, Err(error)) => {
-                self.status.effort_menu_asked = false;
+                self.pane.status.effort_menu_asked = false;
                 tracing::warn!(%error, "the session didn't say its settings");
             }
             (Request::Rename(title), Ok(_)) => self.renamed(title),
@@ -615,8 +628,8 @@ impl<F: Frontend> App<F> {
                 self.fail(format!("Couldn't name the session “{title}”: {error}"));
             }
             (Request::Mode(mode), Ok(_)) => {
-                self.status.modes.chose(&mode);
-                self.status.mode_choice = Some(mode);
+                self.pane.status.modes.chose(&mode);
+                self.pane.status.mode_choice = Some(mode);
             }
             // The task's end comes as its notification.
             (Request::Interrupt | Request::StopTask(_), Ok(_)) => {}
@@ -625,7 +638,7 @@ impl<F: Frontend> App<F> {
             (Request::Usage(backend), outcome) => self.usage_answered(backend, outcome),
             (Request::ContextUsage(backend), outcome) => self.context_answered(backend, outcome),
             (Request::Initialize, Err(error)) => {
-                tracing::warn!(%error, backend = %self.status.backend.program(), "session refused to initialize")
+                tracing::warn!(%error, backend = %self.pane.status.backend.program(), "session refused to initialize")
             }
             (Request::Model(value), Err(error)) => {
                 self.fail(format!("Couldn't switch to {value}: {error}"));
@@ -633,7 +646,7 @@ impl<F: Frontend> App<F> {
             (Request::Mode(mode), Err(error)) => {
                 self.fail(format!(
                     "Couldn't switch to {}: {error}",
-                    self.status.modes.label(&mode)
+                    self.pane.status.modes.label(&mode)
                 ));
             }
             (Request::Interrupt, Err(error)) => {
@@ -641,6 +654,7 @@ impl<F: Frontend> App<F> {
             }
             (Request::StopTask(task), Err(error)) => {
                 let what = self
+                    .pane
                     .status
                     .tasks
                     .running()
@@ -653,11 +667,11 @@ impl<F: Frontend> App<F> {
             }
         }
         // A refused switch puts the menu back.
-        self.redraw.menus = true;
+        self.pane.dirty.menus = true;
     }
 
     fn set_commands(&mut self, mut commands: Vec<CommandInfo>) {
-        let capabilities = self.status.capabilities();
+        let capabilities = self.pane.status.capabilities();
         if capabilities.side_questions {
             // The terminal's own; this window answers it in the side panel.
             commands.push(CommandInfo {
@@ -675,37 +689,37 @@ impl<F: Frontend> App<F> {
             });
         }
         commands.sort_by(|left, right| left.name.cmp(&right.name));
-        self.status.commands = commands;
+        self.pane.status.commands = commands;
     }
 
     fn take_initialized(&mut self, initialized: Initialized) {
-        self.status.models = initialized.models;
+        self.pane.status.models = initialized.models;
         if let Some(program) = initialized.program_modes {
-            self.status.modes = Modes::Program {
+            self.pane.status.modes = Modes::Program {
                 offered: program.offered,
                 current: program.current,
             };
         } else if let Some(mode) = initialized.current_permission_mode {
-            self.status.modes.claude_in(mode);
+            self.pane.status.modes.claude_in(mode);
         }
         self.set_commands(initialized.commands);
-        if !initialized.account.email.is_empty() && self.status.sign_in == SignIn::Unknown {
-            self.status.sign_in = SignIn::SignedIn;
+        if !initialized.account.email.is_empty() && self.pane.status.sign_in == SignIn::Unknown {
+            self.pane.status.sign_in = SignIn::SignedIn;
         }
-        if self.status.capabilities().plan_limits
+        let backend = self.pane.status.backend;
+        if self.pane.status.capabilities().plan_limits
             && !initialized.account.subscription_type.is_empty()
         {
-            self.status
-                .claude_subscription
+            self.usage
+                .for_backend_mut(backend)
+                .plan
                 .clone_from(&initialized.account.subscription_type);
         }
-        self.status.account = initialized.account;
-        self.status.version = initialized.claude_code_version;
+        self.pane.status.account = initialized.account;
+        self.pane.status.version = initialized.claude_code_version;
         // The plan's limits at once, not only after the first turn reports them; it asks the
         // plan, not the model.
-        let backend = self.status.backend;
         if self
-            .status
             .plan_limits()
             .is_some_and(|limits| limits.five_hour.is_none())
             && self.request(ControlRequest::GetUsage, Request::Usage(backend))

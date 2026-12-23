@@ -75,9 +75,9 @@ impl<F: Frontend> App<F> {
     }
 
     pub(super) fn open_in_editor(&mut self) {
-        let folder = match self.status.session_id.clone() {
+        let folder = match self.pane.status.session_id.clone() {
             Some(id) => self.session_folder(&id),
-            None => self.location.cwd().map(std::path::Path::to_path_buf),
+            None => self.pane_folder().map(std::path::Path::to_path_buf),
         };
         if let Some(folder) = folder {
             self.open_path_in_editor(folder);

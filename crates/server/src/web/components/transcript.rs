@@ -2,7 +2,7 @@
 //! and runs of calls folded into one line.
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::PaneAction;
 use warte_core::chat::ImageKey;
 use warte_core::present::Styled;
 use warte_core::present::model::{
@@ -137,9 +137,9 @@ mod dom {
 }
 
 /// Hands the app an action on the entry at `index`.
-fn act_on(view: View, index: i32, action: fn(usize) -> Action) {
+fn act_on(view: View, index: i32, action: fn(usize) -> PaneAction) {
     if let Ok(index) = usize::try_from(index) {
-        view.act(action(index));
+        view.pane(action(index));
     }
 }
 
@@ -420,7 +420,7 @@ fn AssistantText(entry: Entry) -> Element {
                     icon: Lucide::Copy,
                     label: "Copy message",
                     class: "tiny",
-                    onclick: move |_| act_on(view, index, Action::CopyEntry),
+                    onclick: move |_| act_on(view, index, PaneAction::CopyEntry),
                 }
             }
         }
@@ -492,7 +492,7 @@ fn Thinking(entry: Entry) -> Element {
             button {
                 class: "thinking-head",
                 "aria-expanded": "{entry.expanded}",
-                onclick: move |_| act_on(view, index, Action::Toggle),
+                onclick: move |_| act_on(view, index, PaneAction::Toggle),
                 Icon { icon: Lucide::Brain, class: "small" }
                 span { class: "small", "Thinking" }
                 Icon { icon: chevron, class: "small" }
@@ -528,7 +528,7 @@ fn Compacted(entry: Entry) -> Element {
                 class: "compacted-head",
                 disabled: !entry.has_detail,
                 "aria-expanded": "{entry.expanded}",
-                onclick: move |_| act_on(view, index, Action::Toggle),
+                onclick: move |_| act_on(view, index, PaneAction::Toggle),
                 span { class: "small", "Conversation compacted" }
                 if entry.has_detail {
                     Icon { icon: chevron, class: "small" }
@@ -588,7 +588,7 @@ fn RunLine(entry: Entry) -> Element {
             class: "lane run-line",
             "aria-label": "{entry.group_summary}",
             "aria-expanded": "{entry.group_open}",
-            onclick: move |_| act_on(view, index, Action::ToggleRun),
+            onclick: move |_| act_on(view, index, PaneAction::ToggleRun),
             Icon { icon: chevron, class: "small faint" }
             StateMark { state: entry.group_state }
             span { class: "run-summary {failed}", "{entry.group_summary}" }
@@ -654,7 +654,7 @@ fn ToolCard(entry: Entry) -> Element {
             button {
                 class: "tool-head",
                 "aria-expanded": "{entry.expanded}",
-                onclick: move |_| act_on(view, index, Action::Toggle),
+                onclick: move |_| act_on(view, index, PaneAction::Toggle),
                 StateMark { state }
                 span { class: "tool-title", "{entry.tool_title}" }
                 span { class: summary, "{entry.tool_summary}" }
@@ -701,7 +701,7 @@ fn ToolCard(entry: Entry) -> Element {
                             body: entry.output,
                             ink,
                             note: entry.output_note,
-                            oncopy: move |()| act_on(view, index, Action::CopyEntry),
+                            oncopy: move |()| act_on(view, index, PaneAction::CopyEntry),
                         }
                     }
                     for shown in entry.images {

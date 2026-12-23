@@ -2,7 +2,7 @@
 //! and model, the context, send, and the slash commands above it.
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::{PaneAction, WindowAction};
 use warte_core::ids::PromptId;
 use warte_core::present::Image;
 use warte_core::present::model::{
@@ -204,7 +204,7 @@ fn QueuedDockRow(item: QueuedItem, program: String, hint_edit: bool, send_key: S
     let prompt_id = item.id.clone();
     let save_action = move |text: String| {
         if let Ok(id) = prompt_id.parse::<PromptId>() {
-            view.act(Action::SaveQueuedPrompt(id, text));
+            view.pane(PaneAction::SaveQueuedPrompt(id, text));
         }
     };
     let status_class = match item.state {
@@ -258,7 +258,7 @@ fn QueuedDockRow(item: QueuedItem, program: String, hint_edit: bool, send_key: S
                             if event.key() == Key::Escape {
                                 event.prevent_default();
                                 event.stop_propagation();
-                                view.act(Action::CancelEditQueuedPrompt);
+                                view.pane(PaneAction::CancelEditQueuedPrompt);
                             } else if event.key() == Key::Enter
                                 && (event.modifiers().ctrl()
                                     || (!event.modifiers().shift() && send_key == SendKey::Enter))
@@ -271,7 +271,7 @@ fn QueuedDockRow(item: QueuedItem, program: String, hint_edit: bool, send_key: S
                     div { class: "queued-editor-actions",
                         span { class: "queued-editor-hint", "{save_hint}" }
                         Button {
-                            onclick: move |_| view.act(Action::CancelEditQueuedPrompt),
+                            onclick: move |_| view.pane(PaneAction::CancelEditQueuedPrompt),
                             "Cancel"
                         }
                         Button {
@@ -301,7 +301,7 @@ fn QueuedDockRow(item: QueuedItem, program: String, hint_edit: bool, send_key: S
                             class: "tiny",
                             onclick: move |_| {
                                 if let Ok(id) = edit_id.parse::<PromptId>() {
-                                    view.act(Action::EditQueuedPrompt(id));
+                                    view.pane(PaneAction::EditQueuedPrompt(id));
                                 }
                             },
                         }
@@ -313,7 +313,7 @@ fn QueuedDockRow(item: QueuedItem, program: String, hint_edit: bool, send_key: S
                             class: "tiny",
                             onclick: move |_| {
                                 if let Ok(id) = restore_id.parse::<PromptId>() {
-                                    view.act(Action::RestoreQueuedPrompt(id));
+                                    view.pane(PaneAction::RestoreQueuedPrompt(id));
                                 }
                             },
                         }
@@ -325,7 +325,7 @@ fn QueuedDockRow(item: QueuedItem, program: String, hint_edit: bool, send_key: S
                             class: "tiny",
                             onclick: move |_| {
                                 if let Ok(id) = cancel_id.parse::<PromptId>() {
-                                    view.act(Action::CancelQueuedPrompt(id));
+                                    view.pane(PaneAction::CancelQueuedPrompt(id));
                                 }
                             },
                         }
@@ -355,7 +355,7 @@ pub fn CommandList() -> Element {
                     "aria-selected": "{at == highlighted}",
                     // The focus stays in the text box.
                     onmousedown: move |event| event.prevent_default(),
-                    onclick: move |_| view.act(Action::PickCommand(at)),
+                    onclick: move |_| view.pane(PaneAction::PickCommand(at)),
                     span { class: "command-name",
                         if command.hint.is_empty() {
                             "/{command.name}"
@@ -458,7 +458,7 @@ pub fn Composer() -> Element {
     // yet).
     let mut send_draft = move || {
         let text = draft.peek().clone();
-        if view.try_act(Action::Send(text)) {
+        if view.try_pane(PaneAction::Send(text)) {
             draft.set(String::new());
             sent();
         }
@@ -600,7 +600,7 @@ pub fn Composer() -> Element {
                 .is_some_and(|item| item.can_edit)
         {
             event.prevent_default();
-            view.act(Action::EditLastQueuedPrompt);
+            view.pane(PaneAction::EditLastQueuedPrompt);
             return;
         }
         if commands > 0 && key == Key::ArrowUp {
@@ -615,12 +615,12 @@ pub fn Composer() -> Element {
         }
         if commands > 0 && (key == Key::Tab || (key == Key::ArrowRight && dom::caret_at_end())) {
             event.prevent_default();
-            view.act(Action::PickCommand(at));
+            view.pane(PaneAction::PickCommand(at));
             return;
         }
         if commands > 0 && key == Key::Enter && !modifiers.shift() {
             event.prevent_default();
-            if view.try_act(Action::RunCommand(at)) {
+            if view.try_pane(PaneAction::RunCommand(at)) {
                 draft.set(String::new());
                 sent();
             }
@@ -695,7 +695,9 @@ pub fn Composer() -> Element {
         if drag.peek().is_some() {
             drag.set(None);
             if *size.peek() == ComposerSize::Chosen {
-                view.act(Action::ComposerHeight(Some(whole_pixels(*chosen.peek()))));
+                view.act(WindowAction::ComposerHeight(Some(whole_pixels(
+                    *chosen.peek(),
+                ))));
             }
         }
     };
@@ -706,7 +708,7 @@ pub fn Composer() -> Element {
         draft.set(edited.clone());
         command_index.set(0);
         hint_dismissed.set(false);
-        view.act(Action::DraftEdited(edited));
+        view.pane(PaneAction::DraftEdited(edited));
     };
     // Images pasted go with the next message; text is pasted as ever.
     let onpaste = move |_event: ClipboardEvent| {
@@ -714,7 +716,7 @@ pub fn Composer() -> Element {
         dom::paste_images(&_event, view);
         // The app reads Android's clipboard for an image itself.
         #[cfg(feature = "mobile")]
-        view.act(Action::PasteImage);
+        view.pane(PaneAction::PasteImage);
     };
 
     rsx! {
@@ -752,7 +754,7 @@ pub fn Composer() -> Element {
                     ondoubleclick: move |_| {
                         chosen.set(0.0);
                         size.set(ComposerSize::Fit);
-                        view.act(Action::ComposerHeight(None));
+                        view.act(WindowAction::ComposerHeight(None));
                     },
                 }
             }
@@ -771,7 +773,7 @@ pub fn Composer() -> Element {
                                         icon: Lucide::X,
                                         label: "Take this image off the message",
                                         class: "chip-remove",
-                                        onclick: move |_| view.act(Action::RemoveImage(index)),
+                                        onclick: move |_| view.pane(PaneAction::RemoveImage(index)),
                                     }
                                     span { class: "caption", "{chip.caption}" }
                                 }
@@ -849,7 +851,7 @@ pub fn Composer() -> Element {
                                 let mut page = view.page;
                                 page.write().mode_index = index;
                             }
-                            view.act(Action::ChooseMode(index));
+                            view.pane(PaneAction::ChooseMode(index));
                         },
                     }
                     MenuButton {
@@ -864,7 +866,7 @@ pub fn Composer() -> Element {
                                 let mut page = view.page;
                                 page.write().model_index = index;
                             }
-                            view.act(Action::ChooseModel(index));
+                            view.pane(PaneAction::ChooseModel(index));
                         },
                     }
                     if !session.efforts.is_empty() {
@@ -880,7 +882,7 @@ pub fn Composer() -> Element {
                                     let mut page = view.page;
                                     page.write().effort_index = index;
                                 }
-                                view.act(Action::ChooseEffort(index));
+                                view.pane(PaneAction::ChooseEffort(index));
                             },
                         }
                     }
@@ -912,7 +914,7 @@ pub fn Composer() -> Element {
                             icon: Lucide::ImagePlus,
                             label: "Paste the clipboard's image",
                             class: "tint-faint",
-                            onclick: move |_| view.act(Action::PasteImage),
+                            onclick: move |_| view.pane(PaneAction::PasteImage),
                         }
                     }
                     if session.can_shell {
@@ -920,7 +922,7 @@ pub fn Composer() -> Element {
                             icon: Lucide::SquareTerminal,
                             label: shell_label,
                             class: shell_tint,
-                            onclick: move |_| view.act(Action::ToggleShell),
+                            onclick: move |_| view.pane(PaneAction::ToggleShell),
                         }
                     }
                     IconButton {
@@ -942,7 +944,7 @@ pub fn Composer() -> Element {
                             icon: Lucide::Square,
                             label: "Stop",
                             class: "tint-danger",
-                            onclick: move |_| view.act(Action::Interrupt),
+                            onclick: move |_| view.pane(PaneAction::Interrupt),
                         }
                     }
                     // Send, or stop while Claude works and nothing new is written (a message
@@ -954,7 +956,7 @@ pub fn Composer() -> Element {
                         disabled: !ready,
                         onclick: move |_| {
                             if stop {
-                                view.act(Action::Interrupt);
+                                view.pane(PaneAction::Interrupt);
                             } else {
                                 send_draft();
                                 dom::focus_end(&draft.peek());

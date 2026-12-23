@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 use crate::chat::ImageKey;
 use crate::decode::Pixels;
+use crate::ids::PaneId;
+use crate::strip::{SlotGeometry, StripGeometry};
 
 pub mod model;
 mod presenter;
@@ -148,33 +150,72 @@ pub enum Seat {
     },
 }
 
-/// What the window is told to do rather than show: state the app sets now and then (the
-/// draft, a menu's choice), focus, and moving about.
+/// One slot projected for display: pure geometry plus whether its pane is parked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PresentedSlot {
+    pub slot: SlotGeometry,
+    pub parked: bool,
+}
+
+/// The strip projected for a [`Frontend`]: pure spatial geometry enriched with parked flags and
+/// off-screen waiting attention markers.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Command {
-    Copy(String),
+pub struct PresentedStrip {
+    pub slots: Vec<PresentedSlot>,
+    pub scroll_x: f32,
+    pub total_width_px: f32,
+    pub viewport_width_px: f32,
+    pub waiting_left: Vec<PaneId>,
+    pub waiting_right: Vec<PaneId>,
+}
+
+impl PresentedStrip {
+    /// Projects pure [`StripGeometry`] with each pane's waiting and parked state.
+    pub fn from_geometry(
+        geometry: &StripGeometry,
+        is_waiting: impl Fn(PaneId) -> bool,
+        is_parked: impl Fn(PaneId) -> bool,
+    ) -> Self {
+        Self {
+            slots: geometry
+                .slots
+                .iter()
+                .copied()
+                .map(|slot| PresentedSlot {
+                    parked: is_parked(slot.id),
+                    slot,
+                })
+                .collect(),
+            scroll_x: geometry.scroll_x,
+            total_width_px: geometry.total_width_px,
+            viewport_width_px: geometry.viewport_width_px,
+            waiting_left: geometry
+                .offscreen_left
+                .iter()
+                .copied()
+                .filter(|&id| is_waiting(id))
+                .collect(),
+            waiting_right: geometry
+                .offscreen_right
+                .iter()
+                .copied()
+                .filter(|&id| is_waiting(id))
+                .collect(),
+        }
+    }
+}
+
+/// A command targeted at one open session pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneCommand {
     SetDraft(String),
-    /// Adds text to the end of the draft.
-    AppendDraft(String),
     FocusComposer,
     FocusSide,
-    /// Clears the transcript's text selection, on moving elsewhere.
-    ClearSelection,
     ScrollToEnd,
     /// Shows a loaded transcript at its end, once the list has measured its way there.
     OpenAtEnd,
     /// Opens the list of what runs.
     ShowTasks,
-    /// Closes the folder list, as the folder typed in it opened.
-    ProjectsOpened,
-    /// Closes the New project dialog, as the folder was made.
-    NewProjectCreated,
-    /// Focuses the start page or the project page shown.
-    FocusPage,
-    /// Opens or closes the session switcher inside a session.
-    ToggleSwitcher,
-    /// Opens the New project dialog from the start page.
-    OpenNewProject,
     /// Sets the model the menu has chosen.
     ModelIndex(i32),
     /// Sets the mode the menu has chosen.
@@ -185,12 +226,36 @@ pub enum Command {
     OpenMenu(Menu),
     /// Asks for the session's new name, as a bare `/rename` does.
     AskRename,
+    /// Sets whether the plan shown is being reviewed.
+    Reviewing(bool),
+}
+
+/// What the window is told to do rather than show: state the app sets now and then (the
+/// draft, a menu's choice), focus, and moving about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Copy(String),
+    /// A command for one open session pane.
+    Pane(PaneId, PaneCommand),
+    /// Clears the transcript's text selection, on moving elsewhere.
+    ClearSelection,
+    /// Closes the folder list, as the folder typed in it opened.
+    ProjectsOpened,
+    /// Closes the New project dialog, as the folder was made.
+    NewProjectCreated,
+    /// Focuses the start page or the project page shown.
+    FocusPage,
+    /// Opens or closes the session switcher inside a session.
+    ToggleSwitcher,
+    /// Opens the New project dialog from the start page.
+    OpenNewProject,
+    /// Asks to close the oldest pane when opening another hits the limit; `None` dismisses the
+    /// confirmation dialog.
+    CloseOldestPrompt(Option<(String, usize)>),
     /// Asks for your attention for the window, as its session waits on you: the desktop
     /// marks it (Windows flashes its taskbar button) until you come to it, and does nothing
     /// while you are in it.
     RequestAttention,
-    /// Sets whether the plan shown is being reviewed.
-    Reviewing(bool),
     /// Sets the composer's height in logical pixels; `None` fits it to its text.
     ComposerHeight(Option<u16>),
     /// Sets the base text size in logical pixels, which everything else is sized from.
@@ -230,24 +295,33 @@ pub enum Menu {
 /// before, and what to do.
 pub trait Frontend {
     fn nav(&mut self, old: Option<&model::Nav>, nav: &model::Nav);
-    fn session(&mut self, old: Option<&model::Session>, session: &model::Session);
-    fn composer(&mut self, old: Option<&model::Composer>, composer: &model::Composer);
     fn sessions(&mut self, old: Option<&model::Sessions>, sessions: &model::Sessions);
-    fn entries(&mut self, change: EntriesChange);
-    fn prompt(&mut self, old: Option<&model::Prompt>, prompt: &model::Prompt);
-    fn peek(&mut self, old: Option<&model::Peek>, peek: &model::Peek);
-    fn changes(&mut self, old: Option<&model::Changes>, changes: &model::Changes);
-    fn side(&mut self, old: Option<&model::Side>, side: &model::Side);
     fn preferences(&mut self, old: Option<&model::Preferences>, preferences: &model::Preferences);
     fn usage(&mut self, old: Option<&model::Usage>, usage: &model::Usage);
+    fn machines(&mut self, old: Option<&model::Machines>, machines: &model::Machines);
+    /// Brings the strip of panes in line with `strip`. A single-pane frontend (such as the
+    /// web/Android page) keeps showing only the focused pane.
+    fn strip(&mut self, _strip: &PresentedStrip) {}
+    fn session(&mut self, pane: PaneId, old: Option<&model::Session>, session: &model::Session);
+    fn composer(&mut self, pane: PaneId, old: Option<&model::Composer>, composer: &model::Composer);
+    fn entries(&mut self, pane: PaneId, change: EntriesChange);
+    fn prompt(&mut self, pane: PaneId, old: Option<&model::Prompt>, prompt: &model::Prompt);
+    fn peek(&mut self, pane: PaneId, old: Option<&model::Peek>, peek: &model::Peek);
+    fn changes(&mut self, pane: PaneId, old: Option<&model::Changes>, changes: &model::Changes);
+    fn side(&mut self, pane: PaneId, old: Option<&model::Side>, side: &model::Side);
     /// Shows the newest prompt, pinned above the conversation.
-    fn transcript(&mut self, old: Option<&model::Transcript>, transcript: &model::Transcript);
+    fn transcript(
+        &mut self,
+        pane: PaneId,
+        old: Option<&model::Transcript>,
+        transcript: &model::Transcript,
+    );
     fn markdown_preview(
         &mut self,
+        pane: PaneId,
         old: Option<&model::MarkdownPreview>,
         preview: &model::MarkdownPreview,
     );
-    fn machines(&mut self, old: Option<&model::Machines>, machines: &model::Machines);
     /// Shows image `key`'s pixels, or why it can't be shown.
     fn show_image(&mut self, key: ImageKey, shown: Result<&Pixels, String>);
     /// Upgrades the open lightbox to `pixels` if it is still showing `key`.
@@ -257,6 +331,4 @@ pub trait Frontend {
     fn command(&mut self, command: Command);
     /// Does something on the desktop the frontend is on (see [`Seat`]).
     fn seat(&mut self, _seat: Seat) {}
-    /// Returns what the composer holds now.
-    fn draft(&self) -> String;
 }

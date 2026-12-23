@@ -125,7 +125,7 @@ impl<F: Frontend> Presenter<F> {
         comments: &[LineComment],
         last_turn: Option<changes::Summary>,
     ) {
-        let global = &mut self.changes;
+        let global = &mut self.column.parts.changes;
         global.last_turn = last_turn
             .filter(|summary| summary.files > 0)
             .map_or_else(String::new, summary_words);

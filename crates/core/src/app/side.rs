@@ -86,44 +86,44 @@ impl<F: Frontend> App<F> {
     /// Asks `question` on the side; an empty one only opens the panel to type it there.
     pub(super) fn ask_side(&mut self, question: &str) {
         let question = question.trim();
-        self.side.view = SideView::Shown;
-        self.redraw.side = true;
+        self.pane.side.view = SideView::Shown;
+        self.pane.dirty.side = true;
         if question.is_empty() {
             self.view.focus_side();
             return;
         }
-        if !self.status.capabilities().side_questions {
-            self.side.exchanges.push(Exchange {
+        if !self.pane.status.capabilities().side_questions {
+            self.pane.side.exchanges.push(Exchange {
                 question: question.to_owned(),
                 answer: Answer::Failed(format!(
                     "{} doesn't support /btw side questions.",
-                    self.status.backend.agent()
+                    self.pane.status.backend.agent()
                 )),
             });
             return;
         }
-        if self.watch.is_some() {
-            self.side.exchanges.push(Exchange {
+        if self.pane.watch.is_some() {
+            self.pane.side.exchanges.push(Exchange {
                 question: question.to_owned(),
                 answer: Answer::Failed("Continue this session here to ask on the side.".into()),
             });
             return;
         }
         self.ensure_process();
-        let index = self.side.exchanges.len();
+        let index = self.pane.side.exchanges.len();
         let request = ControlRequest::SideQuestion {
             question: question.to_owned(),
-            history: self.side.history(),
+            history: self.pane.side.history(),
         };
         let answer = if self.request(request, Request::Side(index)) {
             Answer::Pending
         } else {
             Answer::Failed(format!(
                 "{} isn't running; send a message to start it.",
-                self.status.backend.program()
+                self.pane.status.backend.program()
             ))
         };
-        self.side.exchanges.push(Exchange {
+        self.pane.side.exchanges.push(Exchange {
             question: question.to_owned(),
             answer,
         });
@@ -136,44 +136,44 @@ impl<F: Frontend> App<F> {
             Ok(answer) => Answer::Answered(answer.response),
             Err(error) => Answer::Failed(error.to_string()),
         };
-        if let Some(exchange) = self.side.exchanges.get_mut(index) {
+        if let Some(exchange) = self.pane.side.exchanges.get_mut(index) {
             exchange.answer = answer;
         }
-        if let SideView::Folded { unseen } = &mut self.side.view {
+        if let SideView::Folded { unseen } = &mut self.pane.side.view {
             *unseen = true;
         }
-        self.redraw.side = true;
+        self.pane.dirty.side = true;
     }
 
     pub(super) fn side_retrying(&mut self, index: usize) {
-        if let Some(exchange) = self.side.exchanges.get_mut(index) {
+        if let Some(exchange) = self.pane.side.exchanges.get_mut(index) {
             exchange.answer = Answer::Retrying;
-            self.redraw.side = true;
+            self.pane.dirty.side = true;
         }
     }
 
     /// Folds the panel away, or brings it back (an empty one, if there was none).
     pub(super) fn toggle_side(&mut self) {
-        self.side.view = match self.side.view {
+        self.pane.side.view = match self.pane.side.view {
             SideView::Shown => SideView::Folded { unseen: false },
             SideView::Hidden | SideView::Folded { .. } => SideView::Shown,
         };
-        if self.side.view == SideView::Shown {
+        if self.pane.side.view == SideView::Shown {
             self.view.focus_side();
         }
-        self.redraw.side = true;
+        self.pane.dirty.side = true;
     }
 
     pub(super) fn dismiss_side(&mut self) {
-        self.side = SideChat::default();
-        self.redraw.side = true;
+        self.pane.side = SideChat::default();
+        self.pane.dirty.side = true;
     }
 
     pub(super) fn copy_side(&mut self, index: usize) {
         if let Some(Exchange {
             answer: Answer::Answered(text),
             ..
-        }) = self.side.exchanges.get(index)
+        }) = self.pane.side.exchanges.get(index)
         {
             self.view.copy(text);
         }
@@ -182,50 +182,55 @@ impl<F: Frontend> App<F> {
     /// Puts the side questions and their answers into the draft, to send on with the
     /// conversation.
     pub(super) fn side_to_conversation(&mut self) {
-        if !self.side.has_answers() {
+        if !self.pane.side.has_answers() {
             return;
         }
-        self.view.append_draft(&self.side.transcript());
+        let transcript = self.pane.side.transcript();
+        self.append_draft(&transcript);
         self.view.focus_composer();
     }
 
     /// Branches the conversation into a new session that takes the side questions up, as the
     /// terminal's `/btw` does: the session so far stays as it was.
     pub(super) fn branch_side(&mut self) {
-        let Some(id) = self.status.session_id.clone() else {
+        let Some(id) = self.pane.status.session_id.clone() else {
             self.fail("Nothing to branch yet.");
             return;
         };
-        if !self.status.capabilities().side_questions
-            || self.status.turns.under_way()
-            || !self.side.has_answers()
+        if !self.pane.status.capabilities().side_questions
+            || self.pane.status.turns.under_way()
+            || !self.pane.side.has_answers()
         {
             return;
         }
         let first = self
+            .pane
             .side
             .exchanges
             .first()
             .map_or("", |exchange| exchange.question.as_str());
         let title = format!("btw: {}", crate::tools::truncate_chars(first, 72));
-        let prompt = format!("{}\n\nLet's continue from there.", self.side.transcript());
+        let prompt = format!(
+            "{}\n\nLet's continue from there.",
+            self.pane.side.transcript()
+        );
         self.stop();
-        self.status.session_id = None;
-        self.status.title = Some(title);
+        self.pane.status.session_id = None;
+        self.pane.status.title = Some(title);
         self.start(Some(Resume::Fork(id)));
-        self.side = SideChat::default();
-        self.redraw.side = true;
-        self.redraw.sessions = true;
+        self.pane.side = SideChat::default();
+        self.pane.dirty.side = true;
+        self.dirty.sessions = true;
         self.send(&prompt);
     }
 
     /// Stops waiting for side answers, as the process that owed them stopped.
     pub(super) fn side_lost(&mut self) {
-        let program = self.status.backend.program();
-        for exchange in &mut self.side.exchanges {
+        let program = self.pane.status.backend.program();
+        for exchange in &mut self.pane.side.exchanges {
             if matches!(exchange.answer, Answer::Pending | Answer::Retrying) {
                 exchange.answer = Answer::Failed(format!("{program} stopped before answering."));
-                self.redraw.side = true;
+                self.pane.dirty.side = true;
             }
         }
     }

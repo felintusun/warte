@@ -3,7 +3,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Motion, Theme } from "theme.slint";
 import { CjkChars, FocusArea, LiveState, MenuItem, Program } from "types.slint";
-import { Focus, Session, TextSelection } from "state.slint";
+import { Focus, Shell, TextSelection } from "state.slint";
 
 // A Lucide icon (`@image-url("@lucide/<name>.svg")`, see `build.rs`).
 // Only drawn, as the control it is in names what it does. An Image held, not inherited: Slint
@@ -479,7 +479,7 @@ component SelectableText inherits StyledText {
     selection-background-color: Theme.selection;
     selection-foreground-color: Theme.selection-text;
     accessible-role: text;
-    link-clicked(link) => { Session.open-url(link); }
+    link-clicked(link) => { Shell.open-url(link); }
     property <string> owner: TextSelection.owner;
     changed owner => {
         if self.owner != root.key {

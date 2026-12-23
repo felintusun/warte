@@ -3,8 +3,8 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DiffKind, DiffLine, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewMode, PreviewOutlineItem, PreviewSection } from "types.slint";
-import { Clipboard, Composer, Focus, MarkdownPreview, Preferences, TextSelection } from "state.slint";
+import { DiffKind, DiffLine, MarkdownPreview, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewMode, PreviewOutlineItem, PreviewSection } from "types.slint";
+import { Clipboard, Focus, MarkdownPreviewActions, PaneId, Preferences, TextSelection } from "state.slint";
 import { AreaFence, Caption, Icon, IconButton, KeySheet, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 import { BlockView } from "transcript.slint";
@@ -64,6 +64,8 @@ component IntentChip inherits Pressable {
 
 // The editor of a new Comment or Suggest note.
 component NewAnnotationCard inherits Rectangle {
+    in property <PaneId> pane-id;
+    in property <MarkdownPreview> preview;
     border-radius: Theme.radius-m;
     background: Theme.card;
     border-width: 1px;
@@ -77,20 +79,20 @@ component NewAnnotationCard inherits Rectangle {
             for kind in [PreviewAnnotationKind.comment, PreviewAnnotationKind.replace]: IntentChip {
                 label: Intent.label(kind);
                 icon: Intent.icon(kind);
-                active: MarkdownPreview.draft-kind == kind;
-                clicked => { MarkdownPreview.set-draft-kind(kind); }
+                active: root.preview.draft-kind == kind;
+                clicked => { MarkdownPreviewActions.set-draft-kind(root.pane-id, kind); }
             }
         }
-        if MarkdownPreview.draft-excerpt != "": Caption {
-            text: MarkdownPreview.draft-excerpt;
+        if root.preview.draft-excerpt != "": Caption {
+            text: root.preview.draft-excerpt;
             color: Theme.text-tertiary;
             overflow: elide;
         }
         CommentEditor {
-            text: MarkdownPreview.draft-text;
-            about: MarkdownPreview.draft-excerpt;
-            save(text) => { MarkdownPreview.save-new-annotation(text); }
-            cancel => { MarkdownPreview.cancel-annotation(); }
+            text: root.preview.draft-text;
+            about: root.preview.draft-excerpt;
+            save(text) => { MarkdownPreviewActions.save-new-annotation(root.pane-id, text); }
+            cancel => { MarkdownPreviewActions.cancel-annotation(root.pane-id); }
         }
     }
 }
@@ -154,6 +156,8 @@ component IntentMenuItem inherits Pressable {
 // key, Shift+F10 or "." opens "…". A press in its text takes the focus into the text, whose keys
 // come here: with text selected, the notes go to the selection.
 component PreviewSectionRow inherits FocusScope {
+    in property <PaneId> pane-id;
+    in property <bool> pane-focused: true;
     in property <PreviewSection> section;
     in property <int> index;
     in property <int> count;
@@ -171,21 +175,21 @@ component PreviewSectionRow inherits FocusScope {
         if !root.has-focus && TextSelection.in-preview {
             root.noted-selection(kind);
         } else {
-            MarkdownPreview.start-annotation(root.index, kind);
+            MarkdownPreviewActions.start-annotation(root.pane-id, root.index, kind);
         }
     }
     changed current => {
-        if root.current && root.keyboard {
+        if root.current && root.keyboard && root.pane-focused {
             root.focus();
         }
     }
     changed keyboard => {
-        if root.current && root.keyboard {
+        if root.current && root.keyboard && root.pane-focused {
             root.focus();
         }
     }
     init => {
-        if root.current && root.keyboard {
+        if root.current && root.keyboard && root.pane-focused {
             root.focus();
         }
     }
@@ -316,7 +320,7 @@ component PreviewSectionRow inherits FocusScope {
                 opacity: root.marked && root.section.kind == PreviewAnnotationKind.remove ? 0.55 : 1;
                 BlockView {
                     block: root.section.block;
-                    key: "mdpreview:\{root.index}";
+                    key: "mdpreview:\{root.index}:\{root.pane-id.value}";
                     first: root.index == 0;
                     in-preview: true;
                 }
@@ -422,6 +426,7 @@ component PreviewSectionRow inherits FocusScope {
 }
 
 component AnnotationCard inherits Rectangle {
+    in property <PaneId> pane-id;
     in property <PreviewAnnotation> ann;
     in property <int> index;
     property <string> kind-label: Intent.label(root.ann.kind);
@@ -464,7 +469,7 @@ component AnnotationCard inherits Rectangle {
                 width: 22px;
                 height: 22px;
                 icon-size: Theme.icon-small;
-                clicked => { MarkdownPreview.edit-annotation(root.index); }
+                clicked => { MarkdownPreviewActions.edit-annotation(root.pane-id, root.index); }
             }
             IconButton {
                 icon: @image-url("@lucide/x.svg");
@@ -472,7 +477,7 @@ component AnnotationCard inherits Rectangle {
                 width: 22px;
                 height: 22px;
                 icon-size: Theme.icon-small;
-                clicked => { MarkdownPreview.remove-annotation(root.index); }
+                clicked => { MarkdownPreviewActions.remove-annotation(root.pane-id, root.index); }
             }
         }
 
@@ -491,8 +496,8 @@ component AnnotationCard inherits Rectangle {
         if root.ann.editing: CommentEditor {
             text: root.ann.text;
             about: root.ann.excerpt;
-            save(text) => { MarkdownPreview.update-annotation(root.index, root.ann.kind, text); }
-            cancel => { MarkdownPreview.cancel-annotation(); }
+            save(text) => { MarkdownPreviewActions.update-annotation(root.pane-id, root.index, root.ann.kind, text); }
+            cancel => { MarkdownPreviewActions.cancel-annotation(root.pane-id); }
         }
     }
 }
@@ -537,32 +542,36 @@ component IntentBar inherits Rectangle {
 }
 
 export component MarkdownPreviewPanel inherits Rectangle {
+    in property <PaneId> pane-id;
+    in property <MarkdownPreview> preview;
+    in property <int> notes;
     in property <bool> wide-rail: true;
+    in property <bool> pane-focused: true;
     // The section the keyboard is on, -1 before one, and whether the document has the
     // keyboard: it has as the review opens, so the focus goes into it.
     property <int> cursor: -1;
-    property <bool> keyboard: true;
-    property <string> shown: MarkdownPreview.title;
+    property <bool> keyboard: root.pane-focused;
+    property <string> shown: root.preview.title;
     changed shown => {
         root.cursor = -1;
     }
     // The new note's editor had the focus; as it closes, the section you were on takes it back.
-    property <bool> writing: MarkdownPreview.editing-new;
+    property <bool> writing: root.preview.editing-new;
     changed writing => {
-        if !root.writing {
+        if !root.writing && root.pane-focused {
             root.keyboard = true;
         }
     }
     background: Theme.surface;
-    border-radius: MarkdownPreview.layout == PreviewLayout.popout ? Theme.radius-l : 0px;
-    border-width: MarkdownPreview.layout == PreviewLayout.popout ? 1px : 0px;
+    border-radius: root.preview.layout == PreviewLayout.popout ? Theme.radius-l : 0px;
+    border-width: root.preview.layout == PreviewLayout.popout ? 1px : 0px;
     border-color: Theme.divider;
     clip: true;
 
-    property <bool> show-outline: MarkdownPreview.mode == PreviewMode.rendered
-        && MarkdownPreview.outline.length >= 2
-        && MarkdownPreview.layout != PreviewLayout.docked;
-    property <bool> has-rail-content: MarkdownPreview.annotations.length > 0 || MarkdownPreview.editing-new;
+    property <bool> show-outline: root.preview.mode == PreviewMode.rendered
+        && root.preview.outline.length >= 2
+        && root.preview.layout != PreviewLayout.docked;
+    property <bool> has-rail-content: root.preview.annotations.length > 0 || root.preview.editing-new;
     property <bool> show-side-rail: self.has-rail-content && root.wide-rail;
     property <bool> show-bottom-drawer: self.has-rail-content && !root.wide-rail;
     property <PreviewAnnotationKind> pending-selection-kind;
@@ -584,7 +593,8 @@ export component MarkdownPreviewPanel inherits Rectangle {
             selection-reader.text = "";
             selection-reader.paste();
             if selection-reader.text != "" {
-                MarkdownPreview.annotate-selection(
+                MarkdownPreviewActions.annotate-selection(
+                    root.pane-id,
                     root.pending-selection-owner,
                     selection-reader.text,
                     root.pending-selection-kind,
@@ -616,7 +626,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
 
     first-fence := AreaFence {
         crossed => {
-            if MarkdownPreview.layout != PreviewLayout.docked && !Focus.going-round {
+            if root.preview.layout != PreviewLayout.docked && !Focus.going-round {
                 Focus.going-round = true;
                 last-fence.focus();
                 Focus.step(false);
@@ -642,7 +652,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 Title {
-                    text: MarkdownPreview.title != "" ? MarkdownPreview.title : "Markdown review";
+                    text: root.preview.title != "" ? root.preview.title : "Markdown review";
                     overflow: elide;
                     min-width: 0px;
                 }
@@ -661,42 +671,42 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     spacing: 2px;
                     ModeTab {
                         label: "Rendered";
-                        active: MarkdownPreview.mode == PreviewMode.rendered;
-                        clicked => { MarkdownPreview.set-mode(PreviewMode.rendered); }
+                        active: root.preview.mode == PreviewMode.rendered;
+                        clicked => { MarkdownPreviewActions.set-mode(root.pane-id, PreviewMode.rendered); }
                     }
                     ModeTab {
                         label: "Source";
-                        active: MarkdownPreview.mode == PreviewMode.source;
-                        clicked => { MarkdownPreview.set-mode(PreviewMode.source); }
+                        active: root.preview.mode == PreviewMode.source;
+                        clicked => { MarkdownPreviewActions.set-mode(root.pane-id, PreviewMode.source); }
                     }
                     ModeTab {
                         label: "Diff";
-                        active: MarkdownPreview.mode == PreviewMode.diff;
-                        enabled: MarkdownPreview.has-previous;
-                        clicked => { MarkdownPreview.set-mode(PreviewMode.diff); }
+                        active: root.preview.mode == PreviewMode.diff;
+                        enabled: root.preview.has-previous;
+                        clicked => { MarkdownPreviewActions.set-mode(root.pane-id, PreviewMode.diff); }
                     }
                 }
             }
             IconButton {
-                icon: MarkdownPreview.layout == PreviewLayout.docked
+                icon: root.preview.layout == PreviewLayout.docked
                     ? @image-url("@lucide/picture-in-picture-2.svg")
                     : @image-url("@lucide/panel-right.svg");
-                label: MarkdownPreview.layout == PreviewLayout.docked ? "Pop out" : "Dock beside chat";
+                label: root.preview.layout == PreviewLayout.docked ? "Pop out" : "Dock beside chat";
                 y: (parent.height - self.height) / 2;
                 clicked => {
-                    MarkdownPreview.set-layout(MarkdownPreview.layout == PreviewLayout.docked
+                    MarkdownPreviewActions.set-layout(root.pane-id, root.preview.layout == PreviewLayout.docked
                         ? PreviewLayout.popout
                         : PreviewLayout.docked);
                 }
             }
             IconButton {
-                icon: MarkdownPreview.layout == PreviewLayout.full
+                icon: root.preview.layout == PreviewLayout.full
                     ? @image-url("@lucide/minimize-2.svg")
                     : @image-url("@lucide/maximize-2.svg");
-                label: MarkdownPreview.layout == PreviewLayout.full ? "Restore size" : "Fill the window";
+                label: root.preview.layout == PreviewLayout.full ? "Restore size" : "Fill the window";
                 y: (parent.height - self.height) / 2;
                 clicked => {
-                    MarkdownPreview.set-layout(MarkdownPreview.layout == PreviewLayout.full
+                    MarkdownPreviewActions.set-layout(root.pane-id, root.preview.layout == PreviewLayout.full
                         ? PreviewLayout.popout
                         : PreviewLayout.full);
                 }
@@ -705,21 +715,21 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 icon: @image-url("@lucide/copy.svg");
                 label: "Copy Markdown";
                 y: (parent.height - self.height) / 2;
-                clicked => { Clipboard.copy(MarkdownPreview.raw); }
+                clicked => { Clipboard.copy(root.preview.raw); }
             }
             IconButton {
                 icon: @image-url("@lucide/x.svg");
                 label: "Close Markdown review";
                 y: (parent.height - self.height) / 2;
-                clicked => { MarkdownPreview.close(); }
+                clicked => { MarkdownPreviewActions.close(root.pane-id); }
             }
         }
 
         Rectangle { height: 1px; background: Theme.divider; }
 
         // Verbatim Keep/Lock verification banner (shown when reviewing a revision after locks)
-        if MarkdownPreview.lock-total > 0: Rectangle {
-            background: MarkdownPreview.lock-violations.length == 0
+        if root.preview.lock-total > 0: Rectangle {
+            background: root.preview.lock-violations.length == 0
                 ? Theme.added
                 : Theme.removed;
             HorizontalLayout {
@@ -729,30 +739,30 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 padding-bottom: Theme.space-xs;
                 spacing: Theme.space-s;
                 Icon {
-                    source: MarkdownPreview.lock-violations.length == 0
+                    source: root.preview.lock-violations.length == 0
                         ? Intent.icon(PreviewAnnotationKind.keep)
                         : @image-url("@lucide/circle-exclamation-point.svg");
-                    tint: MarkdownPreview.lock-violations.length == 0
+                    tint: root.preview.lock-violations.length == 0
                         ? Theme.added-text
                         : Theme.removed-text;
                     width: Theme.icon-small;
                     y: (parent.height - self.height) / 2;
                 }
                 Small {
-                    text: MarkdownPreview.lock-violations.length == 0
-                        ? "Kept as you asked: \{MarkdownPreview.lock-total} of \{MarkdownPreview.lock-total}"
-                        : "Changed though you asked not to: \{MarkdownPreview.lock-violations.length} of \{MarkdownPreview.lock-total}";
-                    color: MarkdownPreview.lock-violations.length == 0
+                    text: root.preview.lock-violations.length == 0
+                        ? "Kept as you asked: \{root.preview.lock-total} of \{root.preview.lock-total}"
+                        : "Changed though you asked not to: \{root.preview.lock-violations.length} of \{root.preview.lock-total}";
+                    color: root.preview.lock-violations.length == 0
                         ? Theme.added-text
                         : Theme.removed-text;
                     font-weight: 600;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                if MarkdownPreview.lock-violations.length > 0: TextButton {
+                if root.preview.lock-violations.length > 0: TextButton {
                     text: "Ask to restore";
                     primary: true;
-                    clicked => { MarkdownPreview.flag-lock-violations(); }
+                    clicked => { MarkdownPreviewActions.flag-lock-violations(root.pane-id); }
                 }
             }
         }
@@ -777,7 +787,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     }
                     ListView {
                         vertical-stretch: 1;
-                        for item in MarkdownPreview.outline: HorizontalLayout {
+                        for item in root.preview.outline: HorizontalLayout {
                             height: 28px;
                             spacing: 2px;
                             Pressable {
@@ -785,7 +795,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                                 min-width: 0px;
                                 border-radius: Theme.radius-s;
                                 accessible-label: "Select entire section: " + item.title;
-                                clicked => { MarkdownPreview.select-heading-section(item.section-index); }
+                                clicked => { MarkdownPreviewActions.select-heading-section(root.pane-id, item.section-index); }
                                 HorizontalLayout {
                                     padding-left: Theme.space-xs + max(0, item.level - 1) * 10px;
                                     padding-right: Theme.space-xs;
@@ -817,7 +827,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
 
-                if MarkdownPreview.mode == PreviewMode.rendered: document := FocusScope {
+                if root.preview.mode == PreviewMode.rendered: document := FocusScope {
                     width: parent.width;
                     height: parent.height;
                     focus-on-click: false;
@@ -826,10 +836,10 @@ export component MarkdownPreviewPanel inherits Rectangle {
                         Theme.column(sections.visible-width),
                         min(sections.visible-width - 2 * Theme.space-m, Theme.wide-measure));
                     function go(row: int) {
-                        if MarkdownPreview.sections.length == 0 {
+                        if root.preview.sections.length == 0 {
                             return;
                         }
-                        root.cursor = clamp(row, 0, MarkdownPreview.sections.length - 1);
+                        root.cursor = clamp(row, 0, root.preview.sections.length - 1);
                         root.keyboard = true;
                         sections.ensure-row-visible(root.cursor, ScrollBehavior.instant);
                     }
@@ -844,11 +854,11 @@ export component MarkdownPreviewPanel inherits Rectangle {
                         let down = event.text == Key.DownArrow || (letters && (event.text == "j" || event.text == "J"));
                         let up = event.text == Key.UpArrow || (letters && (event.text == "k" || event.text == "K"));
                         if (down || up) && event.modifiers.shift {
-                            if MarkdownPreview.range-start < 0 {
-                                MarkdownPreview.select-section(max(root.cursor, 0), false);
+                            if root.preview.range-start < 0 {
+                                MarkdownPreviewActions.select-section(root.pane-id, max(root.cursor, 0), false);
                             }
                             document.go(max(root.cursor, 0) + (down ? 1 : -1));
-                            MarkdownPreview.select-section(root.cursor, true);
+                            MarkdownPreviewActions.select-section(root.pane-id, root.cursor, true);
                             return accept;
                         }
                         if down {
@@ -872,7 +882,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                             return accept;
                         }
                         if event.text == Key.End {
-                            document.go(MarkdownPreview.sections.length - 1);
+                            document.go(root.preview.sections.length - 1);
                             return accept;
                         }
                         return reject;
@@ -880,18 +890,20 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     sections := ListView {
                         width: parent.width;
                         height: parent.height;
-                        accessible-label: MarkdownPreview.title;
-                        for section[index] in MarkdownPreview.sections: VerticalLayout {
+                        accessible-label: root.preview.title;
+                        for section[index] in root.preview.sections: VerticalLayout {
                             alignment: start;
                             padding-top: index == 0 ? Theme.space-m : 2px;
-                            padding-bottom: index == MarkdownPreview.sections.length - 1 ? Theme.space-m : 2px;
+                            padding-bottom: index == root.preview.sections.length - 1 ? Theme.space-m : 2px;
                             HorizontalLayout {
                                 alignment: center;
                                 PreviewSectionRow {
+                                    pane-id: root.pane-id;
+                                    pane-focused: root.pane-focused;
                                     width: document.measure;
                                     section: section;
                                     index: index;
-                                    count: MarkdownPreview.sections.length;
+                                    count: root.preview.sections.length;
                                     current: root.cursor == index || (root.cursor < 0 && index == 0);
                                     keyboard: root.keyboard;
                                     picked => {
@@ -906,23 +918,23 @@ export component MarkdownPreviewPanel inherits Rectangle {
                                         root.keyboard = false;
                                     }
                                     extend => {
-                                        if MarkdownPreview.range-start < 0 {
-                                            MarkdownPreview.select-section(max(root.cursor, 0), false);
+                                        if root.preview.range-start < 0 {
+                                            MarkdownPreviewActions.select-section(root.pane-id, max(root.cursor, 0), false);
                                         }
-                                        MarkdownPreview.select-section(index, true);
+                                        MarkdownPreviewActions.select-section(root.pane-id, index, true);
                                     }
                                 }
                             }
                             // What a range of sections can be given, under its last section.
-                            if index == MarkdownPreview.range-end && MarkdownPreview.range-start >= 0: HorizontalLayout {
+                            if index == root.preview.range-end && root.preview.range-start >= 0: HorizontalLayout {
                                 alignment: center;
                                 IntentBar {
                                     width: document.measure;
-                                    words: MarkdownPreview.range-start == MarkdownPreview.range-end
-                                        ? "Section \{MarkdownPreview.range-start + 1}"
-                                        : "Sections \{MarkdownPreview.range-start + 1}–\{MarkdownPreview.range-end + 1}";
-                                    chose(kind) => { MarkdownPreview.start-annotation(-1, kind); }
-                                    dismissed => { MarkdownPreview.clear-range(); }
+                                    words: root.preview.range-start == root.preview.range-end
+                                        ? "Section \{root.preview.range-start + 1}"
+                                        : "Sections \{root.preview.range-start + 1}–\{root.preview.range-end + 1}";
+                                    chose(kind) => { MarkdownPreviewActions.start-annotation(root.pane-id, -1, kind); }
+                                    dismissed => { MarkdownPreviewActions.clear-range(root.pane-id); }
                                 }
                             }
                         }
@@ -932,7 +944,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     }
                     // Over the document, so that nothing moves under the pointer as a drag
                     // selects.
-                    if TextSelection.in-preview: IntentBar {
+                    if root.pane-focused && TextSelection.in-preview: IntentBar {
                         width: self.preferred-width;
                         height: self.preferred-height;
                         x: (parent.width - self.width) / 2;
@@ -957,7 +969,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     }
                 }
 
-                if MarkdownPreview.mode == PreviewMode.source: Rectangle {
+                if root.preview.mode == PreviewMode.source: Rectangle {
                     width: parent.width;
                     height: parent.height;
                     Flickable {
@@ -970,7 +982,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                             y: Theme.space-m;
                             width: parent.width - 2 * Theme.space-m;
                             height: max(parent.height - 2 * Theme.space-m, self.preferred-height);
-                            text: MarkdownPreview.raw;
+                            text: root.preview.raw;
                             read-only: true;
                             single-line: false;
                             wrap: word-wrap;
@@ -990,7 +1002,8 @@ export component MarkdownPreviewPanel inherits Rectangle {
                         drop-shadow-blur: 12px;
                         drop-shadow-color: Theme.shadow;
                         chose(kind) => {
-                            MarkdownPreview.annotate-source-selection(
+                            MarkdownPreviewActions.annotate-source-selection(
+                                root.pane-id,
                                 source-input.anchor-position-byte-offset,
                                 source-input.cursor-position-byte-offset,
                                 kind,
@@ -1000,10 +1013,10 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     }
                 }
 
-                if MarkdownPreview.mode == PreviewMode.diff: ListView {
+                if root.preview.mode == PreviewMode.diff: ListView {
                     width: parent.width;
                     height: parent.height;
-                    for line in MarkdownPreview.diff-lines: Rectangle {
+                    for line in root.preview.diff-lines: Rectangle {
                         background: line.kind == DiffKind.added ? Theme.added
                             : line.kind == DiffKind.removed ? Theme.removed
                             : transparent;
@@ -1050,7 +1063,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     HorizontalLayout {
                         spacing: Theme.space-xs;
                         Caption {
-                            text: "NOTES (\{MarkdownPreview.comment-count})";
+                            text: "NOTES (\{root.preview.comment-count})";
                             color: Theme.text-faint;
                             font-weight: 600;
                             horizontal-stretch: 1;
@@ -1058,13 +1071,17 @@ export component MarkdownPreviewPanel inherits Rectangle {
                         }
                     }
 
-                    if MarkdownPreview.editing-new: NewAnnotationCard { }
+                    if root.preview.editing-new: NewAnnotationCard {
+                        pane-id: root.pane-id;
+                        preview: root.preview;
+                    }
 
                     ListView {
                         vertical-stretch: 1;
-                        for ann[index] in MarkdownPreview.annotations: VerticalLayout {
+                        for ann[index] in root.preview.annotations: VerticalLayout {
                             padding-bottom: Theme.space-xs;
                             AnnotationCard {
+                                pane-id: root.pane-id;
                                 ann: ann;
                                 index: index;
                             }
@@ -1077,22 +1094,26 @@ export component MarkdownPreviewPanel inherits Rectangle {
         // Stacked annotation drawer (when docked narrowly so the prose keeps full width)
         if root.show-bottom-drawer: Rectangle { height: 1px; background: Theme.divider; }
         if root.show-bottom-drawer: Rectangle {
-            height: MarkdownPreview.editing-new ? 230px : 190px;
+            height: root.preview.editing-new ? 230px : 190px;
             background: Theme.surface-raised;
             VerticalLayout {
                 padding: Theme.space-s;
                 spacing: Theme.space-xs;
                 Caption {
-                    text: "NOTES (\{MarkdownPreview.comment-count})";
+                    text: "NOTES (\{root.preview.comment-count})";
                     color: Theme.text-faint;
                     font-weight: 600;
                 }
-                if MarkdownPreview.editing-new: NewAnnotationCard { }
-                if !MarkdownPreview.editing-new: ListView {
+                if root.preview.editing-new: NewAnnotationCard {
+                    pane-id: root.pane-id;
+                    preview: root.preview;
+                }
+                if !root.preview.editing-new: ListView {
                     vertical-stretch: 1;
-                    for ann[index] in MarkdownPreview.annotations: VerticalLayout {
+                    for ann[index] in root.preview.annotations: VerticalLayout {
                         padding-bottom: Theme.space-xs;
                         AnnotationCard {
+                            pane-id: root.pane-id;
                             ann: ann;
                             index: index;
                         }
@@ -1111,8 +1132,8 @@ export component MarkdownPreviewPanel inherits Rectangle {
             padding-bottom: Theme.space-s;
             spacing: Theme.space-s;
             Caption {
-                text: MarkdownPreview.comment-count == 1 ? "1 note"
-                    : MarkdownPreview.comment-count > 1 ? "\{MarkdownPreview.comment-count} notes"
+                text: root.preview.comment-count == 1 ? "1 note"
+                    : root.preview.comment-count > 1 ? "\{root.preview.comment-count} notes"
                     : "";
                 color: Theme.text-tertiary;
                 vertical-alignment: center;
@@ -1122,15 +1143,15 @@ export component MarkdownPreviewPanel inherits Rectangle {
             TextButton {
                 text: "Send";
                 primary: true;
-                enabled: Composer.notes > 0;
-                clicked => { MarkdownPreview.send-comments(); }
+                enabled: root.notes > 0;
+                clicked => { MarkdownPreviewActions.send-comments(root.pane-id); }
             }
         }
     }
 
     last-fence := AreaFence {
         crossed => {
-            if MarkdownPreview.layout != PreviewLayout.docked && !Focus.going-round {
+            if root.preview.layout != PreviewLayout.docked && !Focus.going-round {
                 Focus.going-round = true;
                 first-fence.focus();
                 Focus.step(true);

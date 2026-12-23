@@ -1,7 +1,7 @@
 //! The sessions as rows (`ui/project.slint`), and the composer's marks of what a session runs.
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::{PaneAction, WindowAction};
 use warte_core::external::wire::TaskId;
 use warte_core::ids::SessionId;
 use warte_core::present::model::{
@@ -15,7 +15,7 @@ use crate::web::widgets::{Button, Icon, IconButton, Lucide, focus};
 /// Opens the session with this id, as the lists hold it.
 fn open_session(view: View, id: &str) {
     match SessionId::try_from(id.to_owned()) {
-        Ok(id) => view.act(Action::OpenSession(id)),
+        Ok(id) => view.act(WindowAction::OpenSession(id)),
         Err(error) => tracing::warn!(%error, "a session the lists shouldn't hold"),
     }
 }
@@ -133,7 +133,7 @@ pub fn TasksChip() -> Element {
                             }
                         }
                         if session.tasks.len() > 1 {
-                            Button { onclick: move |_| view.act(Action::StopAllTasks), "Stop all" }
+                            Button { onclick: move |_| view.pane(PaneAction::StopAllTasks), "Stop all" }
                         }
                     }
                     // Stopping a turn leaves what runs beside it running, as the user wanted:
@@ -183,10 +183,10 @@ fn TaskRow(task: TaskItem, onfollow: EventHandler<()>) -> Element {
                     onfollow.call(());
                     if is_session {
                         if let Ok(hosted) = hosted_follow.parse() {
-                            view.act(Action::OpenHostedPeek(hosted));
+                            view.pane(PaneAction::OpenHostedPeek(hosted));
                         }
                     } else if let Ok(task) = TaskId::try_from(follow.clone()) {
-                        view.act(Action::OpenPeek(task));
+                        view.pane(PaneAction::OpenPeek(task));
                     }
                 }
             },
@@ -217,7 +217,7 @@ fn TaskRow(task: TaskItem, onfollow: EventHandler<()>) -> Element {
                     label: format!("Stop {}", task.title),
                     onclick: move |_| {
                         if let Ok(task) = TaskId::try_from(stop.clone()) {
-                            view.act(Action::StopTask(task));
+                            view.pane(PaneAction::StopTask(task));
                         }
                     },
                 }
@@ -366,7 +366,7 @@ fn EarlierRow(entry: SessionRow) -> Element {
                     onclick: move |event: MouseEvent| {
                         event.stop_propagation();
                         if let Ok(session) = SessionId::try_from(delete_id.clone()) {
-                            view.act(Action::RequestDeleteSession(session));
+                            view.act(WindowAction::RequestDeleteSession(session));
                         }
                     },
                 }
@@ -406,7 +406,7 @@ fn OlderToggleRow(entry: SessionRow) -> Element {
             class: "press session-row toggle",
             r#type: "button",
             "aria-label": "{entry.title}",
-            onclick: move |_| view.act(Action::ToggleOlderSessions),
+            onclick: move |_| view.act(WindowAction::ToggleOlderSessions),
             span { class: "ink-tertiary",
                 Icon { icon, class: "small" }
             }
@@ -455,7 +455,7 @@ pub(super) fn FolderRow(project: ProjectItem) -> Element {
             "aria-label": "{project.name}",
             "aria-description": "{project.path}, {project.age}",
             title: "{project.path}",
-            onclick: move |_| view.act(Action::OpenProject(path.clone())),
+            onclick: move |_| view.act(WindowAction::OpenProject(path.clone())),
             span { class: "folder-texts",
                 span { class: "trimmed", "{project.name}" }
                 span { class: "caption trimmed", "{project.shown}" }

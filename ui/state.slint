@@ -1,190 +1,145 @@
 // What the window shows and does, by area: Rust sets these (`window.global::<…>()`) and takes
 // the callbacks; the components read them where they're shown.
 
-import { Activity, ApprovalDecision, CardSessionItem, ChangedFile, ChangeLayout, ChangeReview, ChangeScope, CommandItem, DeviceRow, DictationState, DiffLine, DoctorRow, ComposerSize, DiffRow, Entry, FocusArea, FoundBluetoothRow, HanLanguage, ImageChip, InviteAddressRow, LineBreak, MachineRow, MenuItem, OpenItem, PeekStep, PeerMessages, PermissionKind, PlaceView, PlanSection, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewLockViolation, PreviewMode, PreviewOutlineItem, PreviewSection, Program, ProgramChoice, ProgramDefaultRow, ProjectCard, ProjectItem, ProjectSort, PromptKind, Question, QueuedItem, SendKey, SessionRow, SideExchange, SideView, SignInState, SignInWith, SpeechState, StatSection, SwitcherItem, TaskItem, TaskKind, UsageTab, WaitingItem } from "types.slint";
+import { Activity, ApprovalDecision, CardSessionItem, ChangedFile, ChangeLayout, ChangeReview, ChangeScope, Changes, CommandItem, Composer, ComposerSize, DeviceRow, DictationState, DiffLine, DiffRow, DoctorRow, Entry, FocusArea, FoundBluetoothRow, HanLanguage, ImageChip, InviteAddressRow, LineBreak, MachineRow, MarkdownPreview, MenuItem, OpenItem, Peek, PeekStep, PeerMessages, PermissionKind, PlaceView, PlanSection, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewLockViolation, PreviewMode, PreviewOutlineItem, PreviewSection, Program, ProgramChoice, ProgramDefaultRow, ProjectCard, ProjectItem, ProjectSort, Prompt, PromptKind, Question, QueuedItem, SendKey, Session, SessionRow, Side, SideExchange, SideView, SignInState, SignInWith, SpeechState, StatSection, SwitcherItem, TaskItem, TaskKind, Transcript, UsageTab, WaitingItem } from "types.slint";
 
-// The CLI process and the conversation it holds.
-export global Session {
-    // Who answers in this session ("Claude", "agy"), and the program it runs as.
-    in property <string> agent: "Claude";
-    in property <string> agent-name: "Claude";
-    in property <string> program: "Claude Code";
-    // `!` commands run beside the conversation; agy has no shell for them.
-    in property <bool> shell-commands: true;
-    in property <bool> can-shell: true;
-    // `/btw` side questions and `continue-here` session forking are supported on Claude Code only.
-    in property <bool> can-btw: true;
-    in property <bool> can-fork: true;
-    // The session has an id to pop out into a window of its own by.
-    in property <bool> can-pop-out;
-    // The working directory, its last part, and the session's title.
-    in property <string> cwd;
-    in property <string> project;
-    in property <string> title: "New session";
-    // Something runs that Stop stops: a turn, or a `!` command.
-    in property <bool> busy;
-    // A turn is running: a message written meanwhile waits for it.
-    in property <bool> turn;
-    // What Claude is doing ("Thinking", "Running Bash"); empty when idle.
-    in property <string> status;
-    in property <Activity> activity;
-    // What runs besides the turn's own steps (subagents, child sessions, commands), and how
-    // much of each ("2 agents, 1 session"); some of it runs on between turns.
-    in property <[TaskItem]> tasks;
-    in property <string> tasks-summary;
-    // Set when a child session in the list is waiting for your approval.
-    in property <bool> tasks-waiting;
-    // Bumped to open the list of what runs: the sidebar's count of agents asks for it, and a
-    // stopped turn that left tasks running.
-    in-out property <int> tasks-wanted;
-    // The user stopped a turn and these run on; the list says so until the next prompt.
-    in property <bool> tasks-left-running;
-    // Stop the task with this id, or all of them; end a child session by hosted id.
-    callback stop-task(string);
-    callback stop-all-tasks;
-    callback end-hosted(string);
-    // The context used ("25k / 1M") and how full it is, 0 to 1.
-    in property <string> context;
-    in property <float> context-fraction;
-    // The sidebar's foot: the plan's limits used (0 to 1; less than 0 when unknown) and when
-    // they start over (the plan itself is in the usage details). Who is signed in waits behind
-    // an info button.
-    in property <float> limit-five-hour: -1;
-    in property <string> limit-five-hour-resets;
-    in property <float> limit-seven-day: -1;
-    // Said where the plan's bars would be, without any: why a session has none, or "Usage".
-    in property <string> limits-note: "Usage";
-    in property <string> email;
-    in property <string> organization;
-    in property <string> provider;
-    in property <string> version;
-    in property <string> cost;
-    callback show-usage;
-    in property <[MenuItem]> models;
-    in-out property <int> model-index;
-    in property <[MenuItem]> modes;
-    in-out property <int> mode-index;
-    in property <PermissionKind> mode;
-    // The effort levels the model takes; empty hides the menu.
-    in property <[MenuItem]> efforts;
-    in-out property <int> effort-index;
-    callback choose-model(int);
-    callback choose-mode(int);
-    callback choose-effort(int);
-    // Bumped to open the model or the effort menu, as `/model` or `/effort` asks.
-    in property <int> model-menu-serial;
-    in property <int> effort-menu-serial;
-    callback interrupt;
-    in property <SignInState> sign-in;
-    // How to sign in is shown: the CLI behind a pipe has no `/login`.
-    in property <bool> shows-sign-in;
-    // How you sign in to the session's program: what to know, and the command to run in a
-    // terminal.
-    in property <string> sign-in-help;
-    in property <string> sign-in-command;
-    // Signed in elsewhere: starts the session's program again, and sends what failed for want
-    // of it.
-    callback try-sign-in-again;
-    callback dismiss-sign-in;
-    // The folder isn't trusted yet: Claude Code waits to start in it.
-    in property <bool> needs-trust;
-    // What the folder's own configuration would run or set there, a line each, plain text.
-    in property <[string]> trust-runs;
-    callback trust-folder;
-    // Starts it this once with the user's own settings alone (see `FolderConfiguration`).
-    callback start-without-folder-settings;
-    // The folder is trusted here but not for Claude Code, which so ignores its permission
-    // rules: whether to trust it for Claude Code too, or not and not be asked again.
-    in property <bool> asks-claude-trust;
-    callback trust-for-claude-code;
-    callback not-for-claude-code;
-    // A session another process runs is shown here, not driven: what runs it, and what
-    // can be done about it.
-    in property <bool> watching;
-    in property <string> watch-text;
-    in property <bool> can-go-to-window;
-    callback continue-here;
-    callback go-to-window;
-    // The git worktree the session works in; empty if none.
-    in property <string> worktree-name;
-    in property <string> worktree-branch;
-    // Opens the worktree in this window.
-    callback open-worktree;
-    // Opens the folder the session works in, its worktree if it has one, in your editor.
-    callback open-in-editor;
-    // Moves the session to a window of its own.
-    callback pop-out;
-    // The session can be named (Claude Code's `/rename`); the dialog asking for the name is open.
-    in property <bool> can-rename;
-    in-out property <bool> rename-dialog;
-    callback rename(string);
-    // A web page, in the browser.
-    callback open-url(string);
-    // The text bigger (1), smaller (-1), or back to the desktop's size (0).
-    callback zoom(int);
-    // Code's colours changed (the look, or dark/light mode): code is coloured again.
-    callback syntax-colours-changed;
+// Identifies an open session pane across the Slint boundary ("pane-1", "pane-2", ...).
+// Wrapped in a struct so it cannot be swapped with a list index (`int`) or a free-form `string`.
+export struct PaneId {
+    value: string,
 }
 
-// The composer: the draft, and slash commands matching it.
-export global Composer {
-    in-out property <string> draft;
-    in property <[CommandItem]> commands;
-    // The command the arrow keys are on; Enter runs it, → and Tab put it in the draft. Back to
-    // the first at each edit.
-    in-out property <int> command-index;
-    // What the command in the draft takes (`[instructions]`), hinted after it until something
-    // follows or Esc dismisses it; empty for none.
-    in property <string> argument-hint;
-    callback send(string);
-    callback draft-edited(string);
-    // Puts the command at `index` in the draft.
-    callback pick-command(int);
-    // Sends the command at `index` as it is.
-    callback run-command(int);
-    // Bumped to focus the composer (a new session, a session opened).
-    in property <int> focus-serial;
-    in-out property <ComposerSize> size: ComposerSize.fit;
-    // The height dragged to, kept between runs.
-    in-out property <length> chosen-height;
-    // A height dragged to, in logical pixels, to keep; zero goes back to fitting the text.
-    callback height-chosen(int);
-    // Images pasted, to go with the next message.
-    in property <[ImageChip]> images;
-    // How many notes, on changes or a Markdown review, go with the next message.
-    in property <int> notes;
-    callback discard-notes;
-    // Ctrl+V: the clipboard's image, if it holds one (text is pasted as ever).
-    callback paste-image;
-    callback remove-image(int);
-    // The session's earlier prompts, as Up (on the first line) and Down (on the last) step
-    // through them: whether there is an older one, and whether one is in the draft now.
-    in property <bool> can-recall-older;
-    in property <bool> recalling;
-    callback recall-older;
-    callback recall-newer;
-    // The draft is a shell command (`!`, or the full-width `！`): it runs instead of being sent.
-    in property <bool> shell;
-    // Puts `!` in front of the draft, or takes it away.
-    callback toggle-shell;
-    // Speech-to-text dictation state in the composer, live waveform bars (0..1), and toggling.
-    in property <DictationState> dictation;
-    in property <[float]> dictation-levels;
-    callback toggle-dictation;
-    // Ctrl+Enter, which the text box itself ignores: the draft with a line break in place of
-    // what lies between two byte offsets (the selection, or none at the caret), and where the
-    // caret goes after it.
+// One open session pane: its strip geometry, presentation models, filtered transcript rows,
+// and per-pane command state pushed from Rust.
+export struct PaneView {
+    id: PaneId,
+    focused: bool,
+    maximized: bool,
+    parked: bool,
+    x-px: length,
+    width-px: length,
+    session: Session,
+    composer: Composer,
+    transcript: Transcript,
+    entries: [Entry],
+    prompt: Prompt,
+    peek: Peek,
+    changes: Changes,
+    side: Side,
+    markdown-preview: MarkdownPreview,
+    // Per-pane state driven by Rust commands:
+    draft: string,
+    draft-serial: int,
+    focus-composer-serial: int,
+    focus-side-serial: int,
+    side-focus-wanted: bool,
+    scroll-to-end-serial: int,
+    opened-serial: int,
+    tasks-wanted: int,
+    model-index: int,
+    mode-index: int,
+    effort-index: int,
+    menu-index-serial: int,
+    model-menu-serial: int,
+    effort-menu-serial: int,
+    reviewing: bool,
+    reviewing-serial: int,
+    rename-serial: int,
+}
+
+// The window's horizontal strip of open session panes.
+export global Strip {
+    in property <[PaneView]> panes;
+    in property <int> focused-index;
+    in property <PaneId> focused-id;
+    // The focused pane's Session state, mirrored for window-level chrome (TopBar, Settings).
+    in property <Session> focused-session;
+    in property <length> scroll-x;
+    in property <length> total-width;
+    in property <bool> multiple-open;
+    // Panes waiting for your answer off-screen to the left or right.
+    in property <[PaneId]> waiting-left;
+    in property <[PaneId]> waiting-right;
+    // Strip navigation and layout actions.
+    callback focus-pane(PaneId);
+    callback close-pane(PaneId);
+    callback focus-delta(int);
+    callback focus-first;
+    callback focus-last;
+    callback move-delta(int);
+    callback cycle-preset;
+    callback toggle-maximize;
+    callback set-slot-width(PaneId, int);
+    callback scroll-strip(int);
+    callback viewport-resized(int);
+    // Non-empty when opening another pane hit the limit and asks to close the oldest pane.
+    in property <string> close-oldest-title;
+    in property <int> close-oldest-limit;
+    callback confirm-close-oldest;
+    callback cancel-close-oldest;
+}
+
+// Window-wide services shared across pages and panes (images, links, zoom, composer height).
+export global Shell {
+    // Window-wide decoded image cache version and lookup.
+    in property <int> images-shown;
+    pure callback image-of(string, int) -> image;
+    callback enlarge-image(string);
+    callback open-url(string);
+    callback zoom(int);
+    callback syntax-colours-changed;
+    callback show-usage;
+    // Persisted composer height as dragged; shared across panes.
+    in-out property <length> chosen-composer-height;
+    in-out property <bool> composer-uses-chosen-height;
+    callback composer-height-chosen(int);
+    // Ctrl+Enter line break helper.
     pure callback break-line(string, int, int) -> LineBreak;
-    // Messages queued while a turn is running, pinned above the composer until picked up.
-    in property <[QueuedItem]> queued;
-    // True while a queued message is being edited inline: Esc closes it instead of stopping.
-    in property <bool> editing-queued;
-    callback edit-queued(string);
-    callback edit-last-queued;
-    callback save-queued(string, string);
-    callback cancel-edit-queued;
-    callback cancel-queued(string);
-    callback restore-queued(string);
+}
+
+// Per-pane actions for a pane's CLI process and session controls.
+export global SessionActions {
+    callback stop-task(PaneId, string);
+    callback stop-all-tasks(PaneId);
+    callback end-hosted(PaneId, string);
+    callback choose-model(PaneId, int);
+    callback choose-mode(PaneId, int);
+    callback choose-effort(PaneId, int);
+    callback interrupt(PaneId);
+    callback try-sign-in-again(PaneId);
+    callback dismiss-sign-in(PaneId);
+    callback trust-folder(PaneId);
+    callback start-without-folder-settings(PaneId);
+    callback trust-for-claude-code(PaneId);
+    callback not-for-claude-code(PaneId);
+    callback continue-here(PaneId);
+    callback go-to-window(PaneId);
+    callback open-worktree(PaneId);
+    callback open-in-editor(PaneId);
+    callback pop-out(PaneId);
+    callback rename(PaneId, string);
+    callback show-tasks(PaneId);
+}
+
+// Per-pane composer callbacks.
+export global ComposerActions {
+    callback send(PaneId, string);
+    callback draft-edited(PaneId, string);
+    callback pick-command(PaneId, int);
+    callback run-command(PaneId, int);
+    callback discard-notes(PaneId);
+    callback paste-image(PaneId);
+    callback remove-image(PaneId, int);
+    callback recall-older(PaneId);
+    callback recall-newer(PaneId);
+    callback toggle-shell(PaneId);
+    callback toggle-dictation(PaneId);
+    callback edit-queued(PaneId, string);
+    callback edit-last-queued(PaneId);
+    callback save-queued(PaneId, string, string);
+    callback cancel-edit-queued(PaneId);
+    callback cancel-queued(PaneId, string);
+    callback restore-queued(PaneId, string);
 }
 
 // The project's sessions and the folders and launch options to switch to.
@@ -249,231 +204,83 @@ export global Sessions {
     callback refresh-projects;
 }
 
-// The conversation.
-export global Transcript {
-    // The rows shown, in order; those hidden are left out.
-    in property <[Entry]> entries;
-    // Bumped to go to the end, whether or not it was being followed.
-    in property <int> scroll-to-end-serial;
-    // Bumped when a session's transcript is shown: it goes to the end, hidden until it settles.
-    in property <int> opened-serial;
-    // Bumped as decoded images enter or leave the cache, so visible rows ask again.
-    in property <int> images-shown;
-    // The decoded picture for `key`, or empty if it was dropped from the cache (which asks
-    // for it again); the second argument is `images-shown` so bindings re-evaluate when the
-    // cache changes.
-    pure callback image-of(string, int) -> image;
-    // Asks for a higher-resolution decode of `key` to upgrade the open lightbox.
-    callback enlarge-image(string);
-    // The newest of the user's messages, pinned above the conversation while it is out of
-    // view: its place in the conversation (-1 before the first), its place in the list of
-    // rows shown, and its text on one line.
-    in property <int> pinned-index: -1;
-    in property <int> pinned-row;
-    in property <string> pinned-text;
-    // The card of the call the bar asks about: its place in the conversation (-1 for none) and
-    // in the list of rows shown.
-    in property <int> asked-index: -1;
-    in property <int> asked-row;
-    // Bumped to go to the asked call's card.
-    in-out property <int> go-to-asked-serial;
-    callback toggle(int);
-    // Opens or folds the run of tool calls whose first call is at this place.
-    callback toggle-group(int);
-    // Copies the entry's whole text (an assistant message's Markdown, a tool's whole output).
-    callback copy-entry(int);
-    // Opens an assistant message in the enlarged Markdown preview with section annotations.
-    callback preview-entry(int);
-    // The entry being read aloud (-1 when idle), its playback phase, and reading/stopping.
-    in property <int> speaking-index: -1;
-    in property <SpeechState> speaking-state;
-    callback speak-entry(int);
-    callback stop-speaking;
+// Per-pane conversation callbacks.
+export global TranscriptActions {
+    callback toggle(PaneId, int);
+    callback toggle-group(PaneId, int);
+    callback copy-entry(PaneId, int);
+    callback preview-entry(PaneId, int);
+    callback speak-entry(PaneId, int);
+    callback stop-speaking(PaneId);
 }
 
-// Enlarged Markdown review workbench with typed annotations, multi-section ranges, verbatim
-// Keep/Lock verification, Rendered/Source/Diff modes, and a modal, docked or full-window layout.
-export global MarkdownPreview {
-    in property <bool> open;
-    in property <PreviewLayout> layout;
-    in property <PreviewMode> mode;
-    in property <string> title;
-    in property <string> raw;
-    in property <[PreviewSection]> sections;
-    in property <[PreviewAnnotation]> annotations;
-    in property <[PreviewOutlineItem]> outline;
-    in property <[DiffLine]> diff-lines;
-    in property <bool> has-previous;
-    in property <int> comment-count;
-    in property <int> range-start: -1;
-    in property <int> range-end: -1;
-    in property <bool> editing-new;
-    in property <PreviewAnnotationKind> draft-kind;
-    in property <string> draft-excerpt;
-    in property <string> draft-text;
-    in property <int> lock-total;
-    in property <[PreviewLockViolation]> lock-violations;
-    callback close;
-    callback set-layout(PreviewLayout);
-    callback set-mode(PreviewMode);
-    callback select-section(int, bool);
-    callback select-heading-section(int);
-    callback annotate-selection(string, string, PreviewAnnotationKind);
-    callback annotate-source-selection(int, int, PreviewAnnotationKind);
-    callback clear-range;
-    callback start-annotation(int, PreviewAnnotationKind);
-    callback set-draft-kind(PreviewAnnotationKind);
-    callback save-new-annotation(string);
-    callback cancel-annotation;
-    callback edit-annotation(int);
-    callback update-annotation(int, PreviewAnnotationKind, string);
-    callback remove-annotation(int);
-    callback flag-lock-violations;
-    callback send-comments;
+// Per-pane Markdown review workbench callbacks.
+export global MarkdownPreviewActions {
+    callback close(PaneId);
+    callback set-layout(PaneId, PreviewLayout);
+    callback set-mode(PaneId, PreviewMode);
+    callback select-section(PaneId, int, bool);
+    callback select-heading-section(PaneId, int);
+    callback annotate-selection(PaneId, string, string, PreviewAnnotationKind);
+    callback annotate-source-selection(PaneId, int, int, PreviewAnnotationKind);
+    callback clear-range(PaneId);
+    callback start-annotation(PaneId, int, PreviewAnnotationKind);
+    callback set-draft-kind(PaneId, PreviewAnnotationKind);
+    callback save-new-annotation(PaneId, string);
+    callback cancel-annotation(PaneId);
+    callback edit-annotation(PaneId, int);
+    callback update-annotation(PaneId, int, PreviewAnnotationKind, string);
+    callback remove-annotation(PaneId, int);
+    callback flag-lock-violations(PaneId);
+    callback send-comments(PaneId);
 }
 
-// The bar above the composer, while Claude waits for an answer.
-export global Prompt {
-    in property <PromptKind> kind;
-    in property <string> title;
-    in property <string> summary;
-    // The summary is words (a message to another session, an agent's task), not code: set as
-    // prose, as on the tool's card.
-    in property <bool> summary-prose;
-    in property <string> detail;
-    // Each program's words: Claude Code's "Yes" and "No", or an ACP agent's ("Allow once",
-    // "Reject").
-    in property <string> allow-label: "Yes";
-    in property <string> deny-label: "No";
-    // Whether a denial can say what to do instead: Claude Code takes it, ACP's answer has no
-    // place for it.
-    in property <bool> takes-feedback: true;
-    // E.g. "Always allow Bash(npm test)", or an ACP agent's words; empty if there is nothing
-    // to remember.
-    in property <string> always-label;
-    // More requests waiting behind this one.
-    in property <int> queued;
-    // Bumped for every request shown, so the bar's buttons arm again.
-    in property <int> serial;
-    // The request shown. Every answer names it: one meant for a request that went away is
-    // not given to the next.
-    in property <string> request;
-    in property <[Question]> questions;
-    callback allow(string);
-    callback allow-always(string);
-    // With what to do instead, or empty.
-    callback deny(string, string);
-    callback toggle-option(int, int);
-    callback set-other(int, string);
-    // Notes that go with a question's answer.
-    callback set-notes(int, string);
-    callback answer(string);
-    // Claude's plan, part by part, with the user's comments; shown over the transcript
-    // while `reviewing`.
-    in property <[PlanSection]> plan;
-    in-out property <bool> reviewing;
-    in property <int> comment-count;
-    callback edit-comment(int);
-    callback set-comment(int, string);
-    callback cancel-comment;
-    // Approves the plan (auto-accepting edits, or asking before each), with a comment on the
-    // whole of it.
-    callback approve-plan(string, bool, string);
+// Per-pane request bar callbacks.
+export global PromptActions {
+    callback allow(PaneId, string);
+    callback allow-always(PaneId, string);
+    callback deny(PaneId, string, string);
+    callback toggle-option(PaneId, int, int);
+    callback set-other(PaneId, int, string);
+    callback set-notes(PaneId, int, string);
+    callback answer(PaneId, string);
+    callback edit-comment(PaneId, int);
+    callback set-comment(PaneId, int, string);
+    callback cancel-comment(PaneId);
+    callback approve-plan(PaneId, string, bool, string);
 }
 
-// A task followed in the side panel, read only: the chip's list of what runs opens it. A
-// subagent's conversation, or what a background command prints.
-export global Peek {
-    in property <bool> open;
-    in property <TaskKind> kind;
-    // What it was started for, and its kind ("Agent · Explore").
-    in property <string> title;
-    in property <string> detail;
-    // It still runs; else it ended, and what is shown is all it did.
-    in property <bool> running;
-    // A peeked child session can be opened in full, and may be waiting for your approval.
-    in property <bool> can-open;
-    in property <bool> waiting;
-    in property <[PeekStep]> steps;
-    // A command's: the lines it printed, as far as Claude Code tells (the end of them), and
-    // what is said of that (only the end of it; why there is none).
-    in property <[string]> output;
-    in property <string> note;
-    // Follow the task with this id, or a child session by its hosted id.
-    callback follow(string);
-    callback follow-hosted(string);
-    callback open-session;
-    callback close;
+// Per-pane peek panel callbacks.
+export global PeekActions {
+    callback follow(PaneId, string);
+    callback follow-hosted(PaneId, string);
+    callback open-session(PaneId);
+    callback close(PaneId);
 }
 
-// What the session changed in its folder (see `crates/core/src/changes.rs`), over the
-// conversation while open.
-export global Changes {
-    in property <bool> open;
-    in property <ChangeScope> scope;
-    // Whether files are grouped by folder or listed newest first.
-    in property <ChangeLayout> layout;
-    // "3 files · +12 −4", or that nothing changed.
-    in property <string> summary;
-    // What the snapshots left out, why there are none, or that they are being read.
-    in property <string> note;
-    in property <[ChangedFile]> files;
-    // How many of the files you marked reviewed (and that haven't changed since).
-    in property <int> reviewed;
-    // The files listed before and after the one shown, by their `index`; -1 at either end.
-    in property <int> previous-file: -1;
-    in property <int> next-file: -1;
-    // The file shown, and its diff.
-    in property <string> file-path;
-    in property <bool> file-is-markdown;
-    in property <ChangeReview> file-review;
-    in property <[DiffRow]> diff;
-    // The diff was cut to fit, it is being read, or why it wasn't.
-    in property <string> diff-note;
-    // Your comments, on any file, not sent yet.
-    in property <int> comments;
-    // False when watching a session in another window: comments stay kept, not sent or dropped.
-    in property <bool> can-send: true;
-    // A comment is being written: Esc is for it, not for closing the view.
-    in property <bool> editing-comment;
-    // The top bar's button: what the last turn changed in short, or "" before it changed
-    // anything.
-    in property <string> last-turn;
-    callback show;
-    callback close;
-    callback choose-scope(ChangeScope);
-    callback choose-layout(ChangeLayout);
-    callback select(int);
-    // Marks the file shown reviewed, or takes the mark off.
-    callback toggle-reviewed;
-    callback edit-comment(int);
-    callback set-comment(int, string);
-    callback cancel-comment;
-    callback send-comments;
-    callback preview-markdown;
+// Per-pane Changes view callbacks.
+export global ChangesActions {
+    callback show(PaneId);
+    callback close(PaneId);
+    callback choose-scope(PaneId, ChangeScope);
+    callback choose-layout(PaneId, ChangeLayout);
+    callback select(PaneId, int);
+    callback toggle-reviewed(PaneId);
+    callback edit-comment(PaneId, int);
+    callback set-comment(PaneId, int, string);
+    callback cancel-comment(PaneId);
+    callback send-comments(PaneId);
+    callback preview-markdown(PaneId);
 }
 
-// Side questions (`/btw`): answered with the conversation's context, never part of it.
-export global Side {
-    in property <SideView> view;
-    in property <[SideExchange]> exchanges;
-    // An answer came while folded away.
-    in property <bool> unseen;
-    // A session runs here to ask (not one watched from elsewhere).
-    in property <bool> can-ask;
-    in property <bool> can-branch;
-    in property <bool> has-answers;
-    in property <bool> pending;
-    // Bumped to focus the panel's input.
-    // Asked to take the focus: a panel just made takes it once (see `SidePanel`).
-    in-out property <bool> focus-wanted;
-    in property <int> focus-serial;
-    callback ask(string);
-    callback toggle;
-    callback dismiss;
-    callback copy(int);
-    callback to-conversation;
-    callback branch;
+// Per-pane side questions (`/btw`) callbacks.
+export global SideActions {
+    callback ask(PaneId, string);
+    callback toggle(PaneId);
+    callback dismiss(PaneId);
+    callback copy(PaneId, int);
+    callback to-conversation(PaneId);
+    callback branch(PaneId);
 }
 
 // Where the shell is (Projects / project / session) and the data for the start and project pages.
@@ -557,6 +364,12 @@ export global Preferences {
     // Whether desktop notifications fire when another session starts waiting for you.
     in property <bool> notifications: true;
     callback set-notifications(bool);
+    // Whether sessions open side by side in panes inside this window.
+    in property <bool> side-by-side;
+    callback set-side-by-side(bool);
+    // Maximum number of open panes before opening another asks to close the oldest (2 to 16).
+    in property <int> pane-limit: 10;
+    callback set-pane-limit(int);
     // Languages offered for speech output and speech input pickers.
     in property <[MenuItem]> speech-languages;
     in property <[MenuItem]> tts-languages;

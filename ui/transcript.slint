@@ -5,8 +5,8 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { BlockKind, Cjk, CjkChars, DeliveryState, DiffKind, DiffLine, Entry, EntryKind, GroupRole, HanLanguage, ImageState, MdBlock, ShownImage, SpeechState, ToolState } from "types.slint";
-import { Changes, Clipboard, Lightbox, Preferences, Transcript } from "state.slint";
+import { BlockKind, Cjk, CjkChars, DeliveryState, DiffKind, DiffLine, Entry, EntryKind, GroupRole, HanLanguage, ImageState, MdBlock, ShownImage, SpeechState, ToolState, Transcript } from "types.slint";
+import { ChangesActions, Clipboard, Lightbox, PaneId, Preferences, Shell, TranscriptActions } from "state.slint";
 import { Caption, CodeBox, Icon, IconButton, Pressable, Selectable, Small, TableCell, TextButton } from "widgets.slint";
 
 // A table as wide as its cells need, up to the column. Narrower, its cells wrap, each column
@@ -254,12 +254,13 @@ export component BlockView inherits VerticalLayout {
 }
 
 export component MarkdownView inherits VerticalLayout {
+    in property <PaneId> pane-id;
     in property <[MdBlock]> blocks;
     in property <int> index;
     spacing: Theme.space-s;
     for block[i] in root.blocks: BlockView {
         block: block;
-        key: "e\{root.index}:b\{i}";
+        key: "\{root.pane-id.value}:e\{root.index}:b\{i}";
         first: i == 0;
     }
 }
@@ -315,7 +316,7 @@ component ImageView inherits HorizontalLayout {
     property <length> shown-width: min(root.room, 480px, root.shown.width-px * 1phx);
     alignment: start;
     if root.shown.state == ImageState.shown: Rectangle {
-        property <image> picture: Transcript.image-of(root.shown.key, Transcript.images-shown);
+        property <image> picture: Shell.image-of(root.shown.key, Shell.images-shown);
         width: root.shown-width;
         height: root.shown-width * root.shown.height-px / max(1, root.shown.width-px);
         border-radius: Theme.radius-m;
@@ -338,7 +339,7 @@ component ImageView inherits HorizontalLayout {
                         parent.picture,
                         root.origin == "" ? "Image" : root.origin,
                     );
-                    Transcript.enlarge-image(root.shown.key);
+                    Shell.enlarge-image(root.shown.key);
                 }
             }
         }
@@ -389,11 +390,12 @@ component StateMark inherits Rectangle {
 
 // A run of tool calls in one line: open or folded, how it went, what it did.
 component RunLine inherits Pressable {
+    in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
     height: Theme.row;
     accessible-label: root.entry.group-summary;
-    clicked => { Transcript.toggle-group(root.index); }
+    clicked => { TranscriptActions.toggle-group(root.pane-id, root.index); }
     HorizontalLayout {
         padding-left: Theme.space-s;
         padding-right: Theme.space-s;
@@ -441,6 +443,7 @@ component CardTab inherits Pressable {
 }
 
 component ToolCard inherits Rectangle {
+    in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
     // How wide its images may be.
@@ -460,7 +463,7 @@ component ToolCard inherits Rectangle {
     VerticalLayout {
         Pressable {
             border-radius: Theme.radius-m;
-            clicked => { Transcript.toggle(root.index); }
+            clicked => { TranscriptActions.toggle(root.pane-id, root.index); }
             HorizontalLayout {
                 padding: Theme.space-s;
                 padding-left: Theme.space-m;
@@ -509,7 +512,7 @@ component ToolCard inherits Rectangle {
                     icon-size: Theme.icon-small;
                     tint: Theme.accent;
                     y: (parent.height - self.height) / 2;
-                    clicked => { Transcript.preview-entry(root.index); }
+                    clicked => { TranscriptActions.preview-entry(root.pane-id, root.index); }
                 }
                 Icon {
                     source: root.entry.expanded ? @image-url("@lucide/chevron-down.svg") : @image-url("@lucide/chevron-right.svg");
@@ -541,7 +544,7 @@ component ToolCard inherits Rectangle {
             }
             if root.entry.has-detail: CodeBox {
                 body: root.entry.detail;
-                key: "e\{root.index}:detail";
+                key: "\{root.pane-id.value}:e\{root.index}:detail";
                 ink: Theme.text-secondary;
             }
             if root.entry.blocks.length > 0 && !(root.revised && root.showing-changes): Rectangle {
@@ -551,6 +554,7 @@ component ToolCard inherits Rectangle {
                 VerticalLayout {
                     padding: Theme.space-m;
                     MarkdownView {
+                        pane-id: root.pane-id;
                         blocks: root.entry.blocks;
                         index: root.index;
                     }
@@ -558,11 +562,11 @@ component ToolCard inherits Rectangle {
             }
             if root.entry.has-output: CodeBox {
                 body: root.entry.output;
-                key: "e\{root.index}:output";
+                key: "\{root.pane-id.value}:e\{root.index}:output";
                 ink: root.entry.tool-state == ToolState.failed ? Theme.danger-text : Theme.text;
                 note: root.entry.output-note;
                 copyable: true;
-                copy => { Transcript.copy-entry(root.index); }
+                copy => { TranscriptActions.copy-entry(root.pane-id, root.index); }
             }
             for shown in root.entry.images: ImageView {
                 shown: shown;
@@ -574,6 +578,7 @@ component ToolCard inherits Rectangle {
 }
 
 component UserBubble inherits VerticalLayout {
+    in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
     spacing: 2px;
@@ -591,7 +596,7 @@ component UserBubble inherits VerticalLayout {
                 padding-bottom: 10px;
                 Selectable {
                     text: root.entry.body;
-                    key: "e\{root.index}:text";
+                    key: "\{root.pane-id.value}:e\{root.index}:text";
                     cjk: root.entry.cjk;
                     default-font-size: 1rem * Theme.message;
                     line-height-factor: Theme.line-factor(root.entry.cjk);
@@ -629,6 +634,7 @@ component UserBubble inherits VerticalLayout {
 // A message another session sent this one: on Claude's side, as Claude is the one it is for,
 // with who sent it above it, so it isn't taken for something the user wrote.
 component PeerBubble inherits HorizontalLayout {
+    in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
     alignment: start;
@@ -662,7 +668,7 @@ component PeerBubble inherits HorizontalLayout {
             }
             Selectable {
                 text: root.entry.body;
-                key: "e\{root.index}:text";
+                key: "\{root.pane-id.value}:e\{root.index}:text";
                 cjk: root.entry.cjk;
                 default-font-size: 1rem * Theme.message;
                 line-height-factor: Theme.line-factor(root.entry.cjk);
@@ -672,10 +678,13 @@ component PeerBubble inherits HorizontalLayout {
 }
 
 component AssistantText inherits VerticalLayout {
+    in property <PaneId> pane-id;
+    in property <Transcript> transcript;
     in property <Entry> entry;
     in property <int> index;
     spacing: 2px;
     MarkdownView {
+        pane-id: root.pane-id;
         blocks: root.entry.blocks;
         index: root.index;
     }
@@ -689,36 +698,37 @@ component AssistantText inherits VerticalLayout {
             height: 24px;
             icon-size: Theme.icon-small;
             tint: Theme.text-faint;
-            clicked => { Transcript.copy-entry(root.index); }
+            clicked => { TranscriptActions.copy-entry(root.pane-id, root.index); }
         }
         if Preferences.tts-enabled: IconButton {
-            property <bool> active: Transcript.speaking-index == root.index;
+            property <bool> active: root.transcript.speaking-index == root.index;
             icon: self.active ? @image-url("@lucide/square.svg") : @image-url("@lucide/volume-2.svg");
             label: self.active ? "Stop reading" : "Read aloud";
             width: 24px;
             height: 24px;
             icon-size: Theme.icon-small;
             tint: self.active
-                ? (Transcript.speaking-state == SpeechState.preparing ? Theme.info : Theme.accent)
+                ? (root.transcript.speaking-state == SpeechState.preparing ? Theme.info : Theme.accent)
                 : Theme.text-faint;
-            clicked => { Transcript.speak-entry(root.index); }
+            clicked => { TranscriptActions.speak-entry(root.pane-id, root.index); }
         }
-        if Preferences.tts-enabled && Transcript.speaking-index == root.index: Small {
-            text: Transcript.speaking-state == SpeechState.preparing ? "Preparing speech…" : "Speaking…";
-            color: Transcript.speaking-state == SpeechState.preparing ? Theme.info : Theme.accent;
+        if Preferences.tts-enabled && root.transcript.speaking-index == root.index: Small {
+            text: root.transcript.speaking-state == SpeechState.preparing ? "Preparing speech…" : "Speaking…";
+            color: root.transcript.speaking-state == SpeechState.preparing ? Theme.info : Theme.accent;
             vertical-alignment: center;
         }
     }
 }
 
 component Thinking inherits VerticalLayout {
+    in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
     spacing: Theme.space-xs;
     HorizontalLayout {
         alignment: start;
         Pressable {
-            clicked => { Transcript.toggle(root.index); }
+            clicked => { TranscriptActions.toggle(root.pane-id, root.index); }
             HorizontalLayout {
                 padding: Theme.space-xs;
                 padding-right: Theme.space-s;
@@ -751,7 +761,7 @@ component Thinking inherits VerticalLayout {
         }
         Selectable {
             text: root.entry.body;
-            key: "e\{root.index}:text";
+            key: "\{root.pane-id.value}:e\{root.index}:text";
             default-color: Theme.text-tertiary;
             cjk: root.entry.cjk;
             default-font-size: 1rem * Theme.message;
@@ -763,6 +773,7 @@ component Thinking inherits VerticalLayout {
 // Where `/compact` replaced the conversation before: a note, as Claude Code shows it, that
 // unfolds the summary it left.
 component Compacted inherits VerticalLayout {
+    in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
     spacing: Theme.space-xs;
@@ -770,7 +781,7 @@ component Compacted inherits VerticalLayout {
         alignment: center;
         Pressable {
             enabled: root.entry.has-detail;
-            clicked => { Transcript.toggle(root.index); }
+            clicked => { TranscriptActions.toggle(root.pane-id, root.index); }
             HorizontalLayout {
                 padding: Theme.space-xs;
                 spacing: Theme.space-xs;
@@ -795,6 +806,7 @@ component Compacted inherits VerticalLayout {
             background: Theme.divider;
         }
         MarkdownView {
+            pane-id: root.pane-id;
             blocks: root.entry.blocks;
             index: root.index;
         }
@@ -802,6 +814,8 @@ component Compacted inherits VerticalLayout {
 }
 
 export component EntryView inherits VerticalLayout {
+    in property <PaneId> pane-id;
+    in property <Transcript> transcript;
     in property <Entry> entry;
     in property <int> index;
     // The column: `Theme.column()` of the row (whose width is the caller's, the conversation's
@@ -813,6 +827,7 @@ export component EntryView inherits VerticalLayout {
     padding-left: (root.width - self.outer) / 2 + self.indent;
     padding-right: (root.width - self.outer) / 2;
     if root.entry.kind == EntryKind.user: UserBubble {
+        pane-id: root.pane-id;
         entry: root.entry;
         index: root.index;
     }
@@ -825,18 +840,23 @@ export component EntryView inherits VerticalLayout {
         }
     }
     if root.entry.kind == EntryKind.peer: PeerBubble {
+        pane-id: root.pane-id;
         entry: root.entry;
         index: root.index;
     }
     if root.entry.kind == EntryKind.assistant: AssistantText {
+        pane-id: root.pane-id;
+        transcript: root.transcript;
         entry: root.entry;
         index: root.index;
     }
     if root.entry.kind == EntryKind.thinking: Thinking {
+        pane-id: root.pane-id;
         entry: root.entry;
         index: root.index;
     }
     if root.entry.group == GroupRole.head: RunLine {
+        pane-id: root.pane-id;
         entry: root.entry;
         index: root.index;
     }
@@ -846,6 +866,7 @@ export component EntryView inherits VerticalLayout {
         padding-left: self.indent;
         padding-top: root.entry.group == GroupRole.head ? Theme.space-xs : 0;
         ToolCard {
+            pane-id: root.pane-id;
             entry: root.entry;
             index: root.index;
             image-room: root.column - tool-row.indent - 2 * Theme.space-s;
@@ -853,7 +874,7 @@ export component EntryView inherits VerticalLayout {
     }
     if root.entry.kind == EntryKind.info: Selectable {
         text: root.entry.body;
-        key: "e\{root.index}:text";
+        key: "\{root.pane-id.value}:e\{root.index}:text";
         horizontal-alignment: center;
         default-color: Theme.text-tertiary;
         default-font-size: 1rem * Theme.small;
@@ -861,6 +882,7 @@ export component EntryView inherits VerticalLayout {
         line-height-factor: Theme.line-factor(root.entry.cjk);
     }
     if root.entry.kind == EntryKind.compacted: Compacted {
+        pane-id: root.pane-id;
         entry: root.entry;
         index: root.index;
     }
@@ -875,7 +897,7 @@ export component EntryView inherits VerticalLayout {
         }
         Selectable {
             text: root.entry.body;
-            key: "e\{root.index}:text";
+            key: "\{root.pane-id.value}:e\{root.index}:text";
             horizontal-stretch: 0;
             default-color: Theme.text-faint;
             default-font-size: 1rem * Theme.small;
@@ -886,7 +908,7 @@ export component EntryView inherits VerticalLayout {
             horizontal-stretch: 0;
             border-radius: Theme.radius-s;
             accessible-label: "Changes: " + root.entry.changed;
-            clicked => { Changes.show(); }
+            clicked => { ChangesActions.show(root.pane-id); }
             HorizontalLayout {
                 padding-left: Theme.space-xs;
                 padding-right: Theme.space-xs;
@@ -926,7 +948,7 @@ export component EntryView inherits VerticalLayout {
             }
             Selectable {
                 text: root.entry.body;
-                key: "e\{root.index}:text";
+                key: "\{root.pane-id.value}:e\{root.index}:text";
                 default-color: Theme.danger-text;
                 cjk: root.entry.cjk;
                 line-height-factor: Theme.line-factor(root.entry.cjk);

@@ -21,7 +21,7 @@ pub(super) enum Access {
 }
 
 /// Snapshot handed to `Transcript.image-of` so it can serve hits synchronously and avoid
-/// emitting duplicate `Action::ImageWanted` events for keys already in flight.
+/// emitting duplicate `WindowAction::ImageWanted` events for keys already in flight.
 pub(super) struct Snapshot {
     pub(super) cached: HashMap<ImageKey, slint::Image>,
     pub(super) in_flight: HashSet<ImageKey>,

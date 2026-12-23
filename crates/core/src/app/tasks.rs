@@ -14,15 +14,16 @@ impl<F: Frontend> App<F> {
     /// Opens the task list after you stopped a turn, if tasks run on, for you to stop them or
     /// leave them running. Stopping ends only the turn.
     pub(super) fn tasks_after_stop(&mut self) {
-        if self.status.tasks.running().next().is_some() {
-            self.status.tasks_left_running = true;
-            self.redraw.tasks = true;
+        if self.pane.status.tasks.running().next().is_some() {
+            self.pane.status.tasks_left_running = true;
+            self.pane.dirty.tasks = true;
             self.view.show_tasks();
         }
     }
 
     pub(super) fn stop_task(&mut self, task: TaskId) {
         if self
+            .pane
             .status
             .tasks
             .running()
@@ -37,6 +38,7 @@ impl<F: Frontend> App<F> {
 
     pub(super) fn stop_all_tasks(&mut self) {
         let tasks: Vec<TaskId> = self
+            .pane
             .status
             .tasks
             .running()

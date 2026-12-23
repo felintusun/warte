@@ -8,7 +8,7 @@ use crate::app::{
 use crate::external::wire;
 use crate::ipc::{Hosted, HostedState};
 use crate::present::model::{LiveState, PeekStep, StepKind, TaskItem, TaskKind};
-use crate::present::{Command, Frontend};
+use crate::present::{Frontend, PaneCommand};
 use crate::sessions::{self, LiveSession, MessagingName};
 
 use super::Presenter;
@@ -26,7 +26,7 @@ impl<F: Frontend> Presenter<F> {
         parent_cwd: Option<&Path>,
         live: &[LiveSession],
     ) {
-        let session = &mut self.session;
+        let session = &mut self.column.parts.session;
         let mut kinds: Vec<TaskKind> = tasks
             .running()
             .map(|running| task_kind(running.task.task_type))
@@ -48,13 +48,13 @@ impl<F: Frontend> Presenter<F> {
 
     /// Opens the list of what runs.
     pub fn show_tasks(&mut self) {
-        self.command(Command::ShowTasks);
+        self.column_command(PaneCommand::ShowTasks);
     }
 
     /// Shows the subagent, command, or child session followed in the side panel, if one is,
     /// and whether it still runs.
     pub fn render_peek(&mut self, peek: Option<&Peek>, tasks: &Tasks, hosted: &[Hosted]) {
-        let global = &mut self.peek;
+        let global = &mut self.column.parts.peek;
         let Some(peek) = peek else {
             global.open = false;
             global.can_open = false;

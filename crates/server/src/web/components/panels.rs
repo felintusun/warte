@@ -3,7 +3,7 @@
 
 use dioxus::html::geometry::PixelsVector2D;
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::{PaneAction, WindowAction};
 use warte_core::cjk::CjkLanguage;
 use warte_core::present::model::{
     HanLanguage, PeekStep, PlaceView, SendKey, SideExchange, SideState, SignInState, StatRow,
@@ -23,7 +23,7 @@ pub struct SettingsOpen(pub Signal<bool>);
 impl SettingsOpen {
     /// Opens the settings, the usage details closed first (they take the same place).
     pub fn open(self, view: View) {
-        view.act(Action::HideUsage);
+        view.act(WindowAction::HideUsage);
         let mut open = self.0;
         open.set(true);
     }
@@ -114,12 +114,12 @@ pub fn SidePanel() -> Element {
                 IconButton {
                     icon: Lucide::PanelRightClose,
                     label: "Fold away",
-                    onclick: move |_| view.act(Action::ToggleSide),
+                    onclick: move |_| view.pane(PaneAction::ToggleSide),
                 }
                 IconButton {
                     icon: Lucide::X,
                     label: "Close",
-                    onclick: move |_| view.act(Action::DismissSide),
+                    onclick: move |_| view.pane(PaneAction::DismissSide),
                 }
             }
             div {
@@ -151,7 +151,7 @@ pub fn SidePanel() -> Element {
                         if event.key() == Key::Enter && !event.is_composing() {
                             event.prevent_default();
                             let asked = std::mem::take(&mut *question.write());
-                            view.act(Action::AskSide(asked));
+                            view.pane(PaneAction::AskSide(asked));
                         }
                     },
                 }
@@ -160,13 +160,13 @@ pub fn SidePanel() -> Element {
                     Button {
                         icon: Lucide::CornerDownLeft,
                         disabled: !side.has_answers,
-                        onclick: move |_| view.act(Action::SideToConversation),
+                        onclick: move |_| view.pane(PaneAction::SideToConversation),
                         "Use in the conversation"
                     }
                     Button {
                         icon: Lucide::GitBranch,
                         disabled: !side.can_branch,
-                        onclick: move |_| view.act(Action::BranchSide),
+                        onclick: move |_| view.pane(PaneAction::BranchSide),
                         "Branch into a session"
                     }
                 }
@@ -196,7 +196,7 @@ fn Exchange(index: usize, exchange: SideExchange) -> Element {
                             icon: Lucide::Copy,
                             label: "Copy the answer",
                             class: "copy-answer",
-                            onclick: move |_| view.act(Action::CopySide(index)),
+                            onclick: move |_| view.pane(PaneAction::CopySide(index)),
                         }
                     }
                 },
@@ -245,7 +245,7 @@ pub fn PeekPanel() -> Element {
                 IconButton {
                     icon: Lucide::X,
                     label: close,
-                    onclick: move |_| view.act(Action::ClosePeek),
+                    onclick: move |_| view.pane(PaneAction::ClosePeek),
                 }
             }
             if !conversation && !peek.note.is_empty() {
@@ -330,7 +330,7 @@ fn UsagePanel() -> Element {
     let count = usage.sections.len();
     let shown = tab().min(count.saturating_sub(1));
     let close = move || {
-        view.act(Action::HideUsage);
+        view.act(WindowAction::HideUsage);
         back_home(view);
     };
     rsx! {
@@ -360,7 +360,7 @@ fn UsagePanel() -> Element {
                         icon: Lucide::RefreshCw,
                         label: "Ask again",
                         disabled: usage.loading,
-                        onclick: move |_| view.act(Action::ShowUsage),
+                        onclick: move |_| view.act(WindowAction::ShowUsage),
                     }
                     IconButton {
                         icon: Lucide::X,
@@ -555,7 +555,7 @@ fn SettingsPanel() -> Element {
                             onclick: move |_| {
                                 shown.set(tab);
                                 if tab == SettingsTab::Programs {
-                                    view.act(Action::LoadProgramDefaults);
+                                    view.act(WindowAction::LoadProgramDefaults);
                                 }
                             },
                             // The arrow keys go from tab to tab, as a tab list's do.
@@ -615,7 +615,7 @@ fn SettingsPanel() -> Element {
                                     div { class: "settings-actions",
                                         Button {
                                             icon: Lucide::RefreshCw,
-                                            onclick: move |_| view.act(Action::Quit),
+                                            onclick: move |_| view.act(WindowAction::Quit),
                                             "Choose another wartend"
                                         }
                                     }
@@ -706,7 +706,7 @@ fn ProgramDefaultsSettings() -> Element {
                                     value: "{row.model_index}",
                                     onchange: move |event| {
                                         if let Ok(index) = event.value().parse::<usize>() {
-                                            view.act(Action::SetProgramDefaultModel { backend, index });
+                                            view.act(WindowAction::SetProgramDefaultModel { backend, index });
                                         }
                                     },
                                     for (idx, item) in row.models.iter().enumerate() {
@@ -727,7 +727,7 @@ fn ProgramDefaultsSettings() -> Element {
                                     value: "{row.mode_index}",
                                     onchange: move |event| {
                                         if let Ok(index) = event.value().parse::<usize>() {
-                                            view.act(Action::SetProgramDefaultMode { backend, index });
+                                            view.act(WindowAction::SetProgramDefaultMode { backend, index });
                                         }
                                     },
                                     for (idx, item) in row.modes.iter().enumerate() {
@@ -769,32 +769,32 @@ fn InputSettings(
                 title: "Enter sends",
                 detail: "",
                 chosen: send_key == SendKey::Enter,
-                onclick: move |()| view.act(Action::SendWith(settings::SendKey::Enter)),
+                onclick: move |()| view.act(WindowAction::SendWith(settings::SendKey::Enter)),
             }
             Choice {
                 id: "send-ctrl-enter",
                 title: "Ctrl+Enter sends",
                 detail: "",
                 chosen: send_key == SendKey::CtrlEnter,
-                onclick: move |()| view.act(Action::SendWith(settings::SendKey::CtrlEnter)),
+                onclick: move |()| view.act(WindowAction::SendWith(settings::SendKey::CtrlEnter)),
             }
         }
         h3 { id: "zoom-level", class: "settings-heading spaced", "Text size" }
         div { class: "settings-actions",
             Button {
                 disabled: zoom_percent <= 70,
-                onclick: move |_| view.act(Action::Zoom(settings::Zoom::Out)),
+                onclick: move |_| view.act(WindowAction::Zoom(settings::Zoom::Out)),
                 "−"
             }
             span { class: "small", "{zoom_percent}%" }
             Button {
                 disabled: zoom_percent >= 200,
-                onclick: move |_| view.act(Action::Zoom(settings::Zoom::In)),
+                onclick: move |_| view.act(WindowAction::Zoom(settings::Zoom::In)),
                 "+"
             }
             if zoom_percent != 100 {
                 Button {
-                    onclick: move |_| view.act(Action::Zoom(settings::Zoom::Reset)),
+                    onclick: move |_| view.act(WindowAction::Zoom(settings::Zoom::Reset)),
                     "Reset"
                 }
             }
@@ -809,14 +809,14 @@ fn InputSettings(
                 title: "Show notifications",
                 detail: "",
                 chosen: notifications,
-                onclick: move |()| view.act(Action::Notifications(true)),
+                onclick: move |()| view.act(WindowAction::Notifications(true)),
             }
             Choice {
                 id: "notify-off",
                 title: "Off",
                 detail: "",
                 chosen: !notifications,
-                onclick: move |()| view.act(Action::Notifications(false)),
+                onclick: move |()| view.act(WindowAction::Notifications(false)),
             }
         }
         // Kana and Hangul tell a text's language themselves; Han characters alone don't.
@@ -830,28 +830,28 @@ fn InputSettings(
                 title: "Japanese",
                 detail: "Noto Sans CJK JP",
                 chosen: han == HanLanguage::Japanese,
-                onclick: move |()| view.act(Action::HanLanguage(CjkLanguage::Japanese)),
+                onclick: move |()| view.act(WindowAction::HanLanguage(CjkLanguage::Japanese)),
             }
             Choice {
                 id: "han-simplified-chinese",
                 title: "Simplified Chinese",
                 detail: "Noto Sans CJK SC",
                 chosen: han == HanLanguage::SimplifiedChinese,
-                onclick: move |()| view.act(Action::HanLanguage(CjkLanguage::SimplifiedChinese)),
+                onclick: move |()| view.act(WindowAction::HanLanguage(CjkLanguage::SimplifiedChinese)),
             }
             Choice {
                 id: "han-traditional-chinese",
                 title: "Traditional Chinese",
                 detail: "Noto Sans CJK TC",
                 chosen: han == HanLanguage::TraditionalChinese,
-                onclick: move |()| view.act(Action::HanLanguage(CjkLanguage::TraditionalChinese)),
+                onclick: move |()| view.act(WindowAction::HanLanguage(CjkLanguage::TraditionalChinese)),
             }
             Choice {
                 id: "han-korean",
                 title: "Korean",
                 detail: "Noto Sans CJK KR",
                 chosen: han == HanLanguage::Korean,
-                onclick: move |()| view.act(Action::HanLanguage(CjkLanguage::Korean)),
+                onclick: move |()| view.act(WindowAction::HanLanguage(CjkLanguage::Korean)),
             }
         }
     }
@@ -953,7 +953,7 @@ fn DaemonSettings(running: i32) -> Element {
                 onclick: move |_| {
                     if confirming() {
                         confirming.set(false);
-                        view.act(Action::ShutDown);
+                        view.act(WindowAction::ShutDown);
                     } else {
                         confirming.set(true);
                     }

@@ -601,3 +601,171 @@ export struct InviteAddressRow {
     kind: string,
     address: string,
 }
+
+// Per-column presentation state: one of each struct per open session column.
+
+// The CLI process and the conversation it holds.
+export struct Session {
+    agent: string,
+    agent-name: string,
+    program: string,
+    shell-commands: bool,
+    can-shell: bool,
+    can-btw: bool,
+    can-fork: bool,
+    can-pop-out: bool,
+    cwd: string,
+    project: string,
+    title: string,
+    busy: bool,
+    turn: bool,
+    status: string,
+    activity: Activity,
+    tasks: [TaskItem],
+    tasks-summary: string,
+    tasks-waiting: bool,
+    tasks-left-running: bool,
+    context: string,
+    context-fraction: float,
+    limit-five-hour: float,
+    limit-five-hour-resets: string,
+    limit-seven-day: float,
+    limits-note: string,
+    email: string,
+    organization: string,
+    provider: string,
+    version: string,
+    cost: string,
+    models: [MenuItem],
+    modes: [MenuItem],
+    mode: PermissionKind,
+    efforts: [MenuItem],
+    sign-in: SignInState,
+    shows-sign-in: bool,
+    sign-in-help: string,
+    sign-in-command: string,
+    needs-trust: bool,
+    trust-runs: [string],
+    asks-claude-trust: bool,
+    watching: bool,
+    watch-text: string,
+    can-go-to-window: bool,
+    worktree-name: string,
+    worktree-branch: string,
+    can-rename: bool,
+}
+
+// The composer: slash commands, pasted images, recall state, dictation, and queued messages.
+export struct Composer {
+    commands: [CommandItem],
+    argument-hint: string,
+    images: [ImageChip],
+    notes: int,
+    can-recall-older: bool,
+    recalling: bool,
+    shell: bool,
+    dictation: DictationState,
+    dictation-levels: [float],
+    queued: [QueuedItem],
+    editing-queued: bool,
+}
+
+// Conversation metadata: pinned prompt, asked card, and active speech playback.
+export struct Transcript {
+    pinned-index: int,
+    pinned-row: int,
+    pinned-text: string,
+    asked-index: int,
+    asked-row: int,
+    speaking-index: int,
+    speaking-state: SpeechState,
+}
+
+// Enlarged Markdown review workbench state for a column.
+export struct MarkdownPreview {
+    open: bool,
+    layout: PreviewLayout,
+    mode: PreviewMode,
+    title: string,
+    raw: string,
+    sections: [PreviewSection],
+    annotations: [PreviewAnnotation],
+    outline: [PreviewOutlineItem],
+    diff-lines: [DiffLine],
+    has-previous: bool,
+    comment-count: int,
+    range-start: int,
+    range-end: int,
+    editing-new: bool,
+    draft-kind: PreviewAnnotationKind,
+    draft-excerpt: string,
+    draft-text: string,
+    lock-total: int,
+    lock-violations: [PreviewLockViolation],
+}
+
+// The bar above the composer while the agent waits for an answer.
+export struct Prompt {
+    kind: PromptKind,
+    title: string,
+    summary: string,
+    summary-prose: bool,
+    detail: string,
+    allow-label: string,
+    deny-label: string,
+    takes-feedback: bool,
+    always-label: string,
+    queued: int,
+    serial: int,
+    request: string,
+    questions: [Question],
+    plan: [PlanSection],
+    comment-count: int,
+}
+
+// A task or child session followed read-only beside the conversation.
+export struct Peek {
+    open: bool,
+    kind: TaskKind,
+    title: string,
+    detail: string,
+    running: bool,
+    can-open: bool,
+    waiting: bool,
+    steps: [PeekStep],
+    output: [string],
+    note: string,
+}
+
+// What the session changed in its folder, over the conversation while open.
+export struct Changes {
+    open: bool,
+    scope: ChangeScope,
+    layout: ChangeLayout,
+    summary: string,
+    note: string,
+    files: [ChangedFile],
+    reviewed: int,
+    previous-file: int,
+    next-file: int,
+    file-path: string,
+    file-is-markdown: bool,
+    file-review: ChangeReview,
+    diff: [DiffRow],
+    diff-note: string,
+    comments: int,
+    can-send: bool,
+    editing-comment: bool,
+    last-turn: string,
+}
+
+// Side questions (`/btw`): answered with the conversation's context, never part of it.
+export struct Side {
+    view: SideView,
+    exchanges: [SideExchange],
+    unseen: bool,
+    can-ask: bool,
+    can-branch: bool,
+    has-answers: bool,
+    pending: bool,
+}

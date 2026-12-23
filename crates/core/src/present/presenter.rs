@@ -18,15 +18,16 @@ use super::model::{
     PeerMessages, PlaceView, ProgramChoice, SendKey, SessionRow, SessionRowKind, ShownImage,
     SideExchange, SideState, SignInState, StatRow,
 };
-use super::{Appearance, Command, Frontend, Image, Look};
+use super::{Appearance, Command, Frontend, Image, Look, PaneCommand, PresentedStrip};
 use crate::app::{
-    Answer, ApiKeyKept, Doing, LimitUse, LimitWait, SideChat, SideView, SignIn, Status, Watch,
+    Answer, ApiKeyKept, Doing, LimitUse, LimitWait, Limits, SideChat, SideView, SignIn, Status,
+    Watch,
 };
 use crate::chat::{Chat, ImageKey};
 use crate::cjk::{CjkLanguage, CjkText, Standing};
 use crate::decode::{Picture, Pixels};
 use crate::grouping::Grouping;
-use crate::ids::RequestId;
+use crate::ids::{PaneId, RequestId};
 use crate::ipc::Runs;
 use crate::markdown;
 use crate::sessions::{self, LiveStatus, Worktree};
@@ -45,41 +46,86 @@ use usage::{fraction_of, provider_name, reset_text};
 const OUTPUT_LINES: usize = 80;
 const OUTPUT_CHARS: usize = 20_000;
 
-/// The state of each of the window's parts, as shown last or to be shown.
+/// The window-wide parts, as shown last or to be shown.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Parts {
+struct WindowParts {
     nav: model::Nav,
-    session: model::Session,
-    composer: model::Composer,
     sessions: model::Sessions,
-    prompt: model::Prompt,
-    peek: model::Peek,
-    changes: model::Changes,
-    side: model::Side,
     preferences: model::Preferences,
     usage: model::Usage,
-    transcript: model::Transcript,
-    markdown_preview: model::MarkdownPreview,
     machines: model::Machines,
 }
 
-pub struct Presenter<F: Frontend> {
-    frontend: F,
-    nav: model::Nav,
+/// One column's presentation models, as shown last or to be shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ColumnParts {
     session: model::Session,
     composer: model::Composer,
-    sessions: model::Sessions,
     prompt: model::Prompt,
     peek: model::Peek,
     changes: model::Changes,
     side: model::Side,
-    preferences: model::Preferences,
-    usage: model::Usage,
     transcript: model::Transcript,
     markdown_preview: model::MarkdownPreview,
-    machines: model::Machines,
-    /// What the frontend was told last, for telling it only what changed.
-    shown: Option<Parts>,
+}
+
+impl ColumnParts {
+    fn new(finds_windows: bool) -> Self {
+        Self {
+            session: model::Session {
+                can_go_to_window: finds_windows,
+                limit_five_hour: -1.0,
+                limit_seven_day: -1.0,
+                limits_note: "Usage".to_owned(),
+                title: "New session".to_owned(),
+                agent: "Claude".to_owned(),
+                agent_name: "Claude".to_owned(),
+                program: "Claude Code".to_owned(),
+                shell_commands: true,
+                can_shell: true,
+                can_btw: true,
+                can_fork: true,
+                ..model::Session::default()
+            },
+            composer: model::Composer::default(),
+            prompt: model::Prompt {
+                allow_label: "Yes".to_owned(),
+                deny_label: "No".to_owned(),
+                takes_feedback: true,
+                ..model::Prompt::default()
+            },
+            peek: model::Peek::default(),
+            changes: model::Changes {
+                can_send: true,
+                ..model::Changes::default()
+            },
+            side: model::Side::default(),
+            // Nothing is pinned before the first prompt.
+            transcript: model::Transcript {
+                pinned_index: -1,
+                asked_index: -1,
+                speaking_index: -1,
+                ..model::Transcript::default()
+            },
+            markdown_preview: model::MarkdownPreview {
+                range_start: -1,
+                range_end: -1,
+                ..model::MarkdownPreview::default()
+            },
+        }
+    }
+}
+
+/// One pane's presentation state and diffing bookkeeping.
+struct ColumnView {
+    id: PaneId,
+    /// Whether the frontend currently holds a row for this pane in its strip.
+    /// When `false`, flushes and pane commands are skipped so the diff baseline (`shown`)
+    /// stays empty until the pane is mounted in the strip again.
+    mounted: bool,
+    parts: ColumnParts,
+    /// What the frontend was told last for this column, for telling it only what changed.
+    shown: Option<ColumnParts>,
     /// The rows of the transcript as the frontend has them.
     entries: Vec<Entry>,
     /// How each entry was shown last with respect to runs of tool calls.
@@ -96,6 +142,99 @@ pub struct Presenter<F: Frontend> {
     menu_to_open: Option<super::Menu>,
     /// Whether the plan is reviewed, told with the next flush (after the plan itself).
     reviewing: Option<bool>,
+}
+
+impl ColumnView {
+    fn new(id: PaneId, finds_windows: bool) -> Self {
+        Self {
+            id,
+            mounted: true,
+            parts: ColumnParts::new(finds_windows),
+            shown: None,
+            entries: Vec::new(),
+            groups: Vec::new(),
+            prompt_shown: None,
+            models: Vec::new(),
+            modes: Vec::new(),
+            efforts: Vec::new(),
+            menu_choice: None,
+            menu_to_open: None,
+            reviewing: None,
+        }
+    }
+
+    fn unmounted(id: PaneId, finds_windows: bool) -> Self {
+        Self {
+            mounted: false,
+            ..Self::new(id, finds_windows)
+        }
+    }
+}
+
+fn flush_column<F: Frontend>(frontend: &mut F, column: &mut ColumnView) {
+    if !column.mounted {
+        return;
+    }
+    let column_id = column.id;
+    let first_column = column.shown.is_none();
+    let shown_column = column.shown.get_or_insert_with(ColumnParts::default);
+    macro_rules! tell_column {
+        ($($part:ident),*) => {$(
+            if first_column || shown_column.$part != column.parts.$part {
+                let old = (!first_column).then_some(&shown_column.$part);
+                frontend.$part(column_id, old, &column.parts.$part);
+                shown_column.$part.clone_from(&column.parts.$part);
+            }
+        )*};
+    }
+    tell_column!(
+        session,
+        composer,
+        prompt,
+        peek,
+        changes,
+        side,
+        transcript,
+        markdown_preview
+    );
+    if let Some(choice) = column.menu_choice.take() {
+        frontend.command(Command::Pane(
+            column_id,
+            PaneCommand::ModelIndex(choice.model),
+        ));
+        frontend.command(Command::Pane(
+            column_id,
+            PaneCommand::ModeIndex(choice.mode),
+        ));
+        frontend.command(Command::Pane(
+            column_id,
+            PaneCommand::EffortIndex(choice.effort),
+        ));
+    }
+    if let Some(menu) = column.menu_to_open.take() {
+        frontend.command(Command::Pane(column_id, PaneCommand::OpenMenu(menu)));
+    }
+    if let Some(reviewing) = column.reviewing.take() {
+        frontend.command(Command::Pane(column_id, PaneCommand::Reviewing(reviewing)));
+    }
+}
+
+pub struct Presenter<F: Frontend> {
+    frontend: F,
+    finds_windows: bool,
+    nav: model::Nav,
+    sessions: model::Sessions,
+    preferences: model::Preferences,
+    usage: model::Usage,
+    machines: model::Machines,
+    /// What the frontend was told last for the window's own parts.
+    shown: Option<WindowParts>,
+    /// The column currently targeted by render methods (normally the focused column).
+    column: ColumnView,
+    /// The other open columns in the strip besides `column`.
+    other_columns: Vec<ColumnView>,
+    /// Which pane holds keyboard focus in the strip.
+    focused: PaneId,
     /// The conversation's images, as far as they are decoded; one not here is still decoded.
     images: HashMap<ImageKey, ShownImage>,
     /// The language text with Han characters alone is set in (see [`crate::cjk`]).
@@ -106,34 +245,13 @@ pub struct Presenter<F: Frontend> {
 
 impl<F: Frontend> Presenter<F> {
     pub fn new(frontend: F, finds_windows: bool) -> Self {
-        let session = model::Session {
-            can_go_to_window: finds_windows,
-            limit_five_hour: -1.0,
-            limit_seven_day: -1.0,
-            title: "New session".to_owned(),
-            agent: "Claude".to_owned(),
-            agent_name: "Claude".to_owned(),
-            program: "Claude Code".to_owned(),
-            shell_commands: true,
-            can_shell: true,
-            can_btw: true,
-            can_fork: true,
-            ..model::Session::default()
-        };
         Self {
             frontend,
+            finds_windows,
             nav: model::Nav::default(),
-            session,
-            composer: model::Composer::default(),
             sessions: model::Sessions::default(),
-            prompt: model::Prompt::default(),
-            peek: model::Peek::default(),
-            changes: model::Changes {
-                can_send: true,
-                ..model::Changes::default()
-            },
-            side: model::Side::default(),
             preferences: model::Preferences {
+                pane_limit: i32::try_from(crate::strip::DEFAULT_SLOT_CAP).unwrap_or(10),
                 speech_languages: crate::tts::SpeechLanguage::ALL
                     .iter()
                     .map(|language| model::MenuItem {
@@ -158,31 +276,78 @@ impl<F: Frontend> Presenter<F> {
                 ..model::Preferences::default()
             },
             usage: model::Usage::default(),
-            // Nothing is pinned before the first prompt.
-            transcript: model::Transcript {
-                pinned_index: -1,
-                asked_index: -1,
-                speaking_index: -1,
-                ..model::Transcript::default()
-            },
-            markdown_preview: model::MarkdownPreview::default(),
             machines: model::Machines {
                 is_local: true,
                 ..model::Machines::default()
             },
             shown: None,
-            entries: Vec::new(),
-            groups: Vec::new(),
-            prompt_shown: None,
-            models: Vec::new(),
-            modes: Vec::new(),
-            efforts: Vec::new(),
-            menu_choice: None,
-            menu_to_open: None,
-            reviewing: None,
+            column: ColumnView::new(PaneId::FIRST, finds_windows),
+            other_columns: Vec::new(),
+            focused: PaneId::FIRST,
             images: HashMap::new(),
             han: CjkLanguage::Japanese,
             installed: Vec::new(),
+        }
+    }
+
+    /// Reconciles pane views with `strip` and hands the projected strip to the frontend.
+    pub fn sync_strip(&mut self, strip: &PresentedStrip) {
+        let mut existing: HashMap<PaneId, ColumnView> =
+            HashMap::with_capacity(self.other_columns.len() + 1);
+        let placeholder = ColumnView::unmounted(PaneId::FIRST, self.finds_windows);
+        let current = std::mem::replace(&mut self.column, placeholder);
+        existing.insert(current.id, current);
+        for col in self.other_columns.drain(..) {
+            existing.insert(col.id, col);
+        }
+
+        if strip.slots.is_empty() {
+            // The frontend removes every pane row when the strip is empty; keep an unmounted
+            // placeholder with an empty diff baseline so remounting sends every part cleanly.
+            self.column = ColumnView::unmounted(PaneId::FIRST, self.finds_windows);
+            self.focused = PaneId::FIRST;
+            self.frontend.strip(strip);
+            return;
+        }
+
+        let focused_id = strip
+            .slots
+            .iter()
+            .find(|entry| entry.slot.focused)
+            .or_else(|| strip.slots.first())
+            .map_or(PaneId::FIRST, |entry| entry.slot.id);
+
+        let finds_windows = self.finds_windows;
+        let mut take_mounted = |id: PaneId| -> ColumnView {
+            match existing.remove(&id) {
+                Some(col) if col.mounted => col,
+                _ => ColumnView::new(id, finds_windows),
+            }
+        };
+
+        self.column = take_mounted(focused_id);
+        self.focused = focused_id;
+        for entry in &strip.slots {
+            if entry.slot.id != focused_id {
+                self.other_columns.push(take_mounted(entry.slot.id));
+            }
+        }
+        self.frontend.strip(strip);
+    }
+
+    /// Targets subsequent pane render calls at `id`, swapping it into `self.column`.
+    pub fn select_column(&mut self, id: PaneId) {
+        if self.column.id == id {
+            return;
+        }
+        if let Some(pos) = self.other_columns.iter().position(|col| col.id == id) {
+            let target = self.other_columns.swap_remove(pos);
+            let prev = std::mem::replace(&mut self.column, target);
+            self.other_columns.push(prev);
+        } else {
+            let fresh = ColumnView::new(id, self.finds_windows);
+            let prev = std::mem::replace(&mut self.column, fresh);
+            self.other_columns.push(prev);
         }
     }
 
@@ -239,48 +404,35 @@ impl<F: Frontend> Presenter<F> {
 
     /// Tells the frontend what changed since it was told last.
     pub fn flush(&mut self) {
-        let first = self.shown.is_none();
-        let shown = self.shown.get_or_insert_with(Parts::default);
-        // Each part told and kept again only when it differs from what was shown.
-        macro_rules! tell {
+        let first_window = self.shown.is_none();
+        let shown_window = self.shown.get_or_insert_with(WindowParts::default);
+        macro_rules! tell_window {
             ($($part:ident),*) => {$(
-                if first || shown.$part != self.$part {
-                    let old = (!first).then_some(&shown.$part);
+                if first_window || shown_window.$part != self.$part {
+                    let old = (!first_window).then_some(&shown_window.$part);
                     self.frontend.$part(old, &self.$part);
-                    shown.$part.clone_from(&self.$part);
+                    shown_window.$part.clone_from(&self.$part);
                 }
             )*};
         }
-        tell!(
-            nav,
-            session,
-            composer,
-            sessions,
-            prompt,
-            peek,
-            changes,
-            side,
-            preferences,
-            usage,
-            transcript,
-            markdown_preview,
-            machines
-        );
-        if let Some(choice) = self.menu_choice.take() {
-            self.frontend.command(Command::ModelIndex(choice.model));
-            self.frontend.command(Command::ModeIndex(choice.mode));
-            self.frontend.command(Command::EffortIndex(choice.effort));
-        }
-        if let Some(menu) = self.menu_to_open.take() {
-            self.frontend.command(Command::OpenMenu(menu));
-        }
-        if let Some(reviewing) = self.reviewing.take() {
-            self.frontend.command(Command::Reviewing(reviewing));
+        tell_window!(nav, sessions, preferences, usage, machines);
+
+        flush_column(&mut self.frontend, &mut self.column);
+        for column in &mut self.other_columns {
+            flush_column(&mut self.frontend, column);
         }
     }
 
     pub fn command(&mut self, command: Command) {
         self.frontend.command(command);
+    }
+
+    pub(crate) fn column_command(&mut self, command: PaneCommand) {
+        if !self.column.mounted {
+            return;
+        }
+        self.frontend
+            .command(Command::Pane(self.column.id, command));
     }
 
     /// Sets the language of text with Han characters alone, from the next row drawn on, and
@@ -364,6 +516,14 @@ impl<F: Frontend> Presenter<F> {
 
     pub fn set_single_key_shortcuts(&mut self, enabled: bool) {
         self.preferences.single_keys = enabled;
+    }
+
+    pub fn set_side_by_side(&mut self, enabled: bool) {
+        self.preferences.side_by_side = enabled;
+    }
+
+    pub fn set_pane_limit(&mut self, limit: u8) {
+        self.preferences.pane_limit = i32::from(limit);
     }
 
     pub fn set_tts_enabled(&mut self, enabled: bool) {
@@ -590,7 +750,7 @@ impl<F: Frontend> Presenter<F> {
             })
             .collect();
 
-        self.markdown_preview = model::MarkdownPreview {
+        self.column.parts.markdown_preview = model::MarkdownPreview {
             open: true,
             layout: preview.layout,
             mode: preview.mode,
@@ -615,7 +775,7 @@ impl<F: Frontend> Presenter<F> {
 
     /// Closes and clears the Markdown review workbench.
     pub fn clear_markdown_preview(&mut self) {
-        self.markdown_preview = model::MarkdownPreview {
+        self.column.parts.markdown_preview = model::MarkdownPreview {
             range_start: -1,
             range_end: -1,
             ..model::MarkdownPreview::default()
@@ -696,24 +856,24 @@ impl<F: Frontend> Presenter<F> {
     }
 
     pub(crate) fn set_dictation_state(&mut self, state: crate::stt::DictationState) {
-        self.composer.dictation = match state {
+        self.column.parts.composer.dictation = match state {
             crate::stt::DictationState::Idle => model::DictationState::Idle,
             crate::stt::DictationState::Recording => model::DictationState::Recording,
             crate::stt::DictationState::Transcribing => model::DictationState::Transcribing,
         };
         if state != crate::stt::DictationState::Recording {
-            self.composer.dictation_levels.clear();
+            self.column.parts.composer.dictation_levels.clear();
         }
     }
 
     pub(crate) fn set_dictation_levels(&mut self, levels: Vec<f32>) {
-        self.composer.dictation_levels = levels;
+        self.column.parts.composer.dictation_levels = levels;
     }
 
     pub(crate) fn set_speaking(&mut self, index: Option<usize>, state: crate::tts::SpeechState) {
-        self.transcript.speaking_index =
+        self.column.parts.transcript.speaking_index =
             index.and_then(|idx| i32::try_from(idx).ok()).unwrap_or(-1);
-        self.transcript.speaking_state = match state {
+        self.column.parts.transcript.speaking_state = match state {
             crate::tts::SpeechState::Idle => model::SpeechState::Idle,
             crate::tts::SpeechState::Preparing => model::SpeechState::Preparing,
             crate::tts::SpeechState::Speaking => model::SpeechState::Speaking,
@@ -993,7 +1153,7 @@ impl<F: Frontend> Presenter<F> {
     /// Shows the images going with the next message as chips in the composer. Their
     /// thumbnails are the decoder's pixels, not decoded again here.
     pub fn render_attached(&mut self, attached: &[Picture]) {
-        self.composer.images = attached
+        self.column.parts.composer.images = attached
             .iter()
             .map(|picture| ImageChip {
                 thumbnail: Image::Pixels(picture.thumbnail.clone()),
@@ -1003,7 +1163,7 @@ impl<F: Frontend> Presenter<F> {
     }
 
     pub fn render_notes_waiting(&mut self, count: usize) {
-        self.composer.notes = index_for_slint(count);
+        self.column.parts.composer.notes = index_for_slint(count);
     }
 
     /// Sets the composer's height as dragged; `None` fits it to its text.
@@ -1021,41 +1181,37 @@ impl<F: Frontend> Presenter<F> {
     }
 
     pub fn set_draft(&mut self, text: &str) {
-        self.command(Command::SetDraft(text.to_owned()));
+        self.column_command(PaneCommand::SetDraft(text.to_owned()));
     }
 
-    pub fn draft(&self) -> String {
-        self.frontend.draft()
+    /// Asks for the session's new name, as a bare `/rename` does.
+    pub fn ask_rename(&mut self) {
+        self.column_command(PaneCommand::AskRename);
     }
 
     /// Sets whether Up can bring an older prompt back, and whether one is in the draft now.
     pub fn set_recall(&mut self, can_recall_older: bool, recalling: bool) {
-        self.composer.can_recall_older = can_recall_older;
-        self.composer.recalling = recalling;
+        self.column.parts.composer.can_recall_older = can_recall_older;
+        self.column.parts.composer.recalling = recalling;
     }
 
     /// Sets whether the composer shows the draft as a shell command.
     pub fn set_shell_mode(&mut self, shell: bool) {
-        self.composer.shell = shell;
+        self.column.parts.composer.shell = shell;
     }
 
     /// Sets the hint after the command in the draft for what it takes; empty for none.
     pub fn set_argument_hint(&mut self, hint: &str) {
-        hint.clone_into(&mut self.composer.argument_hint);
-    }
-
-    /// Adds `text` to the end of the draft.
-    pub fn append_draft(&mut self, text: &str) {
-        self.command(Command::AppendDraft(text.to_owned()));
+        hint.clone_into(&mut self.column.parts.composer.argument_hint);
     }
 
     pub fn focus_side(&mut self) {
-        self.command(Command::FocusSide);
+        self.column_command(PaneCommand::FocusSide);
     }
 
     pub fn render_side(&mut self, chat: &SideChat, can_ask: bool, can_branch: bool) {
         let han = self.han;
-        let side = &mut self.side;
+        let side = &mut self.column.parts.side;
         side.view = match chat.view {
             SideView::Hidden => model::SideView::Hidden,
             SideView::Shown => model::SideView::Shown,
@@ -1093,11 +1249,26 @@ impl<F: Frontend> Presenter<F> {
     }
 
     pub fn focus_composer(&mut self) {
-        self.command(Command::FocusComposer);
+        if self.column.id == self.focused {
+            self.column_command(PaneCommand::FocusComposer);
+        }
     }
 
     pub fn scroll_to_end(&mut self) {
-        self.command(Command::ScrollToEnd);
+        self.column_command(PaneCommand::ScrollToEnd);
+    }
+
+    /// Drops the active column's rendered transcript rows when it parks far from view.
+    pub fn clear_column_entries(&mut self) {
+        self.column.entries.clear();
+        self.column.groups.clear();
+        self.column.prompt_shown = None;
+        self.column.parts.prompt.kind = super::model::PromptKind::None;
+        self.column.parts.composer.queued.clear();
+        if self.column.mounted {
+            self.frontend
+                .entries(self.column.id, super::EntriesChange::Reset(Vec::new()));
+        }
     }
 
     /// Shows whether the keyring keeps an API key, what it last said, and the title of a
@@ -1116,7 +1287,7 @@ impl<F: Frontend> Presenter<F> {
     pub fn render_pinned(&mut self, chat: &Chat) {
         /// More than a wide window shows on the pinned line.
         const PINNED_CHARS: usize = 400;
-        let transcript = &mut self.transcript;
+        let transcript = &mut self.column.parts.transcript;
         let Some((index, text)) = chat.last_prompt() else {
             transcript.pinned_index = -1;
             transcript.pinned_text.clear();
@@ -1130,18 +1301,18 @@ impl<F: Frontend> Presenter<F> {
             .take(PINNED_CHARS)
             .collect();
         transcript.pinned_index = index_for_slint(index);
-        transcript.pinned_row = index_for_slint(row_of(&self.entries, index));
+        transcript.pinned_row = index_for_slint(row_of(&self.column.entries, index));
         transcript.pinned_text = line;
     }
 
     /// Says which card the waiting request is about, for the bar to go to; `None` for a
     /// request without one.
     pub fn render_asked(&mut self, index: Option<usize>) {
-        let transcript = &mut self.transcript;
+        let transcript = &mut self.column.parts.transcript;
         match index {
             Some(index) => {
                 transcript.asked_index = index_for_slint(index);
-                transcript.asked_row = index_for_slint(row_of(&self.entries, index));
+                transcript.asked_row = index_for_slint(row_of(&self.column.entries, index));
             }
             None => transcript.asked_index = -1,
         }
@@ -1149,14 +1320,14 @@ impl<F: Frontend> Presenter<F> {
 
     /// Shows a loaded transcript at its end, once the list has measured its way there.
     pub fn open_at_end(&mut self) {
-        self.command(Command::OpenAtEnd);
+        self.column_command(PaneCommand::OpenAtEnd);
     }
 
     /// Shows what the session is doing: whether something runs that Stop stops (a turn, or a
     /// `!` command, which an interrupt stops too), the progress line, and the status bar's
     /// word for it.
     pub fn render_activity(&mut self, status: &Status, waiting: bool, shell_running: bool) {
-        let session = &mut self.session;
+        let session = &mut self.column.parts.session;
         // Stop and Esc cancel a wait for the usage limit too.
         let limit_wait = match status.limit_wait {
             LimitWait::Idle => None,
@@ -1192,6 +1363,22 @@ impl<F: Frontend> Presenter<F> {
         session.status = crate::tools::first_line(&doing);
     }
 
+    /// Shows the bars of the plan paying for the session; `None` shows none.
+    pub fn render_plan_limits(&mut self, limits: Option<Limits>) {
+        // Unknown shows as nothing (less than 0), not as an empty bar.
+        let used = |limit: Option<LimitUse>| limit.map_or(-1.0, |limit| limit.used);
+        let resets = |limit: Option<LimitUse>| {
+            limit
+                .and_then(|limit| limit.resets_at)
+                .map_or_else(String::new, |at| reset_text(at, false))
+        };
+        let limits = limits.unwrap_or_default();
+        let session = &mut self.column.parts.session;
+        session.limit_five_hour = used(limits.five_hour);
+        session.limit_five_hour_resets = resets(limits.five_hour);
+        session.limit_seven_day = used(limits.seven_day);
+    }
+
     /// Shows the session's status. `asking` holds what the folder would run while you are asked
     /// to trust it; `asks_claude_trust` asks whether to trust a folder trusted here for Claude
     /// Code too.
@@ -1204,7 +1391,7 @@ impl<F: Frontend> Presenter<F> {
         watch: Option<&Watch>,
         worktree: Option<&Worktree>,
     ) {
-        let session = &mut self.session;
+        let session = &mut self.column.parts.session;
         session.cwd = shortened_path(cwd, 36);
         let project = sessions::folder_name(cwd);
         session.project = project;
@@ -1248,17 +1435,6 @@ impl<F: Frontend> Presenter<F> {
             String::new()
         };
         session.cost = cost;
-        // Unknown shows as nothing (less than 0), not as an empty bar.
-        let used = |limit: Option<LimitUse>| limit.map_or(-1.0, |limit| limit.used);
-        let resets = |limit: Option<LimitUse>| {
-            limit
-                .and_then(|limit| limit.resets_at)
-                .map_or_else(String::new, |at| reset_text(at, false))
-        };
-        let limits = status.plan_limits().unwrap_or_default();
-        session.limit_five_hour = used(limits.five_hour);
-        session.limit_five_hour_resets = resets(limits.five_hour);
-        session.limit_seven_day = used(limits.seven_day);
         // What stands where the bars would, without any.
         status
             .backend
@@ -1713,6 +1889,7 @@ mod tests {
             false,
         );
         let diffs: Vec<Vec<String>> = presenter
+            .column
             .entries
             .iter()
             .filter(|row| row.tool_title == "Plan")
@@ -1758,10 +1935,13 @@ mod tests {
             false,
         );
         presenter.render_asked(chat.tool_index(&asked));
-        assert_eq!(presenter.transcript.asked_index, 3);
-        assert_eq!(presenter.transcript.asked_row, 1, "t1 and t2 fold under t0");
+        assert_eq!(presenter.column.parts.transcript.asked_index, 3);
+        assert_eq!(
+            presenter.column.parts.transcript.asked_row, 1,
+            "t1 and t2 fold under t0"
+        );
         presenter.render_asked(None);
-        assert_eq!(presenter.transcript.asked_index, -1);
+        assert_eq!(presenter.column.parts.transcript.asked_index, -1);
     }
 
     #[test_case(Some(18_400), 24_149, 312 => "Turn 3 · 18 s · 24.1k tokens in, 312 out")]
@@ -1931,7 +2111,7 @@ mod tests {
         });
         let mut presenter = Presenter::new(NavSpy::default(), false);
         presenter.render_prompt(&asks, Path::new("/work/app"), Backend::Claude);
-        let prompt = &presenter.prompt;
+        let prompt = &presenter.column.parts.prompt;
         assert_eq!(
             (
                 prompt.allow_label.as_str(),
@@ -1996,7 +2176,7 @@ mod tests {
         });
         let mut presenter = Presenter::new(NavSpy::default(), false);
         presenter.render_prompt(&asks, cwd, Backend::Opencode);
-        let prompt = &presenter.prompt;
+        let prompt = &presenter.column.parts.prompt;
         assert_eq!(
             (
                 prompt.allow_label.as_str(),
@@ -2137,19 +2317,26 @@ mod tests {
             self.nav = Some(nav.clone());
             self.nav_pushes += 1;
         }
-        fn session(&mut self, _old: Option<&model::Session>, _: &model::Session) {}
-        fn composer(&mut self, _old: Option<&model::Composer>, _: &model::Composer) {}
+        fn session(&mut self, _: PaneId, _old: Option<&model::Session>, _: &model::Session) {}
+        fn composer(&mut self, _: PaneId, _old: Option<&model::Composer>, _: &model::Composer) {}
         fn sessions(&mut self, _old: Option<&model::Sessions>, _: &model::Sessions) {}
-        fn entries(&mut self, _: EntriesChange) {}
-        fn prompt(&mut self, _old: Option<&model::Prompt>, _: &model::Prompt) {}
-        fn peek(&mut self, _old: Option<&model::Peek>, _: &model::Peek) {}
-        fn changes(&mut self, _old: Option<&model::Changes>, _: &model::Changes) {}
-        fn side(&mut self, _old: Option<&model::Side>, _: &model::Side) {}
+        fn entries(&mut self, _: PaneId, _: EntriesChange) {}
+        fn prompt(&mut self, _: PaneId, _old: Option<&model::Prompt>, _: &model::Prompt) {}
+        fn peek(&mut self, _: PaneId, _old: Option<&model::Peek>, _: &model::Peek) {}
+        fn changes(&mut self, _: PaneId, _old: Option<&model::Changes>, _: &model::Changes) {}
+        fn side(&mut self, _: PaneId, _old: Option<&model::Side>, _: &model::Side) {}
         fn preferences(&mut self, _old: Option<&model::Preferences>, _: &model::Preferences) {}
         fn usage(&mut self, _old: Option<&model::Usage>, _: &model::Usage) {}
-        fn transcript(&mut self, _old: Option<&model::Transcript>, _: &model::Transcript) {}
+        fn transcript(
+            &mut self,
+            _: PaneId,
+            _old: Option<&model::Transcript>,
+            _: &model::Transcript,
+        ) {
+        }
         fn markdown_preview(
             &mut self,
+            _: PaneId,
             _old: Option<&model::MarkdownPreview>,
             _: &model::MarkdownPreview,
         ) {
@@ -2161,9 +2348,6 @@ mod tests {
         fn keep_images(&mut self, _: &HashSet<ImageKey>) {}
         fn command(&mut self, command: Command) {
             self.commands.push(command);
-        }
-        fn draft(&self) -> String {
-            String::new()
         }
     }
 
@@ -2239,7 +2423,7 @@ mod tests {
             ..Status::default()
         };
         presenter.render_menus(&status);
-        assert_eq!(presenter.session.mode, PermissionKind::Plan);
+        assert_eq!(presenter.column.parts.session.mode, PermissionKind::Plan);
 
         let mut asks = VecDeque::new();
         asks.push_back(Ask {
@@ -2257,6 +2441,8 @@ mod tests {
         presenter.render_prompt(&asks, Path::new("/work"), Backend::Opencode);
         assert!(
             presenter
+                .column
+                .parts
                 .prompt
                 .title
                 .starts_with("opencode's plan is ready.")
@@ -2271,7 +2457,10 @@ mod tests {
             ..Status::default()
         };
         presenter.render_activity(&status, false, false);
-        assert_eq!(presenter.session.status, "git commit -m \"Title …");
+        assert_eq!(
+            presenter.column.parts.session.status,
+            "git commit -m \"Title …"
+        );
     }
 
     #[test]
@@ -2355,5 +2544,128 @@ mod tests {
         assert_eq!(shown.key, "0000000000000000000000000000002a");
         assert_eq!(shown.width_px, 2);
         assert_eq!(shown.height_px, 1);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PanePart {
+        Session,
+        Composer,
+        Prompt,
+        Peek,
+        Changes,
+        Side,
+        Transcript,
+        MarkdownPreview,
+    }
+
+    #[derive(Default)]
+    struct PanePartSpy {
+        sent: Vec<(PanePart, bool)>,
+    }
+
+    impl Frontend for PanePartSpy {
+        fn nav(&mut self, _: Option<&model::Nav>, _: &model::Nav) {}
+        fn sessions(&mut self, _: Option<&model::Sessions>, _: &model::Sessions) {}
+        fn preferences(&mut self, _: Option<&model::Preferences>, _: &model::Preferences) {}
+        fn usage(&mut self, _: Option<&model::Usage>, _: &model::Usage) {}
+        fn machines(&mut self, _: Option<&model::Machines>, _: &model::Machines) {}
+        fn entries(&mut self, _: PaneId, _: EntriesChange) {}
+        fn show_image(&mut self, _: ImageKey, _: Result<&Pixels, String>) {}
+        fn keep_images(&mut self, _: &HashSet<ImageKey>) {}
+        fn command(&mut self, _: Command) {}
+        fn session(&mut self, _: PaneId, old: Option<&model::Session>, _: &model::Session) {
+            self.sent.push((PanePart::Session, old.is_none()));
+        }
+        fn composer(&mut self, _: PaneId, old: Option<&model::Composer>, _: &model::Composer) {
+            self.sent.push((PanePart::Composer, old.is_none()));
+        }
+        fn prompt(&mut self, _: PaneId, old: Option<&model::Prompt>, _: &model::Prompt) {
+            self.sent.push((PanePart::Prompt, old.is_none()));
+        }
+        fn peek(&mut self, _: PaneId, old: Option<&model::Peek>, _: &model::Peek) {
+            self.sent.push((PanePart::Peek, old.is_none()));
+        }
+        fn changes(&mut self, _: PaneId, old: Option<&model::Changes>, _: &model::Changes) {
+            self.sent.push((PanePart::Changes, old.is_none()));
+        }
+        fn side(&mut self, _: PaneId, old: Option<&model::Side>, _: &model::Side) {
+            self.sent.push((PanePart::Side, old.is_none()));
+        }
+        fn transcript(
+            &mut self,
+            _: PaneId,
+            old: Option<&model::Transcript>,
+            _: &model::Transcript,
+        ) {
+            self.sent.push((PanePart::Transcript, old.is_none()));
+        }
+        fn markdown_preview(
+            &mut self,
+            _: PaneId,
+            old: Option<&model::MarkdownPreview>,
+            _: &model::MarkdownPreview,
+        ) {
+            self.sent.push((PanePart::MarkdownPreview, old.is_none()));
+        }
+    }
+
+    #[test]
+    fn remounting_a_pane_after_an_empty_strip_resends_every_part_from_scratch() {
+        use crate::present::PresentedSlot;
+        use crate::strip::{SlotGeometry, Visibility};
+
+        let mut presenter = Presenter::new(PanePartSpy::default(), false);
+        presenter.flush();
+        presenter.frontend.sent.clear();
+
+        // Start page resize syncs an empty strip; subsequent start-page flushes must not
+        // send pane updates or rebuild a stale diff baseline.
+        let empty = PresentedStrip {
+            slots: Vec::new(),
+            scroll_x: 0.0,
+            total_width_px: 0.0,
+            viewport_width_px: 1200.0,
+            waiting_left: Vec::new(),
+            waiting_right: Vec::new(),
+        };
+        presenter.sync_strip(&empty);
+        presenter.flush();
+        assert!(presenter.frontend.sent.is_empty());
+
+        // Opening a session mounts PaneId::FIRST again: every part must arrive with old = None.
+        presenter.sync_strip(&PresentedStrip {
+            slots: vec![PresentedSlot {
+                slot: SlotGeometry {
+                    id: PaneId::FIRST,
+                    index: 0,
+                    x_px: 0.0,
+                    width_px: 1200.0,
+                    focused: true,
+                    maximized: false,
+                    visibility: Visibility::InView,
+                },
+                parked: false,
+            }],
+            scroll_x: 0.0,
+            total_width_px: 1200.0,
+            viewport_width_px: 1200.0,
+            waiting_left: Vec::new(),
+            waiting_right: Vec::new(),
+        });
+        presenter.flush();
+
+        assert_eq!(
+            presenter.frontend.sent,
+            [
+                (PanePart::Session, true),
+                (PanePart::Composer, true),
+                (PanePart::Prompt, true),
+                (PanePart::Peek, true),
+                (PanePart::Changes, true),
+                (PanePart::Side, true),
+                (PanePart::Transcript, true),
+                (PanePart::MarkdownPreview, true),
+            ]
+        );
     }
 }

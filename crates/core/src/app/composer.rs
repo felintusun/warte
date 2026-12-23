@@ -7,7 +7,7 @@ use crate::chat::Body;
 use crate::decode::Picture;
 use crate::external::wire;
 use crate::ids::PromptId;
-use crate::present::{Command, Frontend, Menu};
+use crate::present::{Frontend, Menu};
 
 use super::folder_trust::Held;
 use super::{App, Doing, LimitWait, SentPrompt, SignIn, TrustGate};
@@ -102,27 +102,28 @@ impl Recall {
 
 impl<F: Frontend> App<F> {
     pub(super) fn send(&mut self, text: &str) {
+        self.pane.draft.clear();
         let text = normalized(text.trim());
         let text = text.as_ref();
-        if text.is_empty() && self.attached.is_empty() {
+        if text.is_empty() && self.pane.attached.is_empty() {
             self.send_notes();
             return;
         }
         // Nothing runs before the folder is trusted: the prompt waits in the composer.
-        if !matches!(self.trust_gate, TrustGate::Open) {
+        if !matches!(self.pane.trust_gate, TrustGate::Open) {
             self.wait_for_trust(text);
             return;
         }
         // In the terminal these start over; the CLI behind a pipe doesn't.
         if matches!(text, "/clear" | "/new") {
             self.clear_draft();
-            self.new_session(self.status.backend, self.status.sign_in_with);
+            self.new_session(self.pane.status.backend, self.pane.status.sign_in_with);
             return;
         }
         // Claude Code asks for this, but only its terminal has it.
         if text == "/login" {
             self.clear_draft();
-            self.status.sign_in = SignIn::Asked;
+            self.pane.status.sign_in = SignIn::Asked;
             return;
         }
         // The terminal's `/btw` takes over the input; here it asks beside the conversation.
@@ -133,17 +134,17 @@ impl<F: Frontend> App<F> {
             self.ask_side(question);
             return;
         }
-        if self.watch.is_some() {
+        if self.pane.watch.is_some() {
             return;
         }
         // Named here, so the window's lists take the name at once.
         if let Some(title) = text.strip_prefix("/rename")
             && (title.is_empty() || title.starts_with(char::is_whitespace))
-            && self.status.capabilities().rename
+            && self.pane.status.capabilities().rename
         {
             self.clear_draft();
             if title.trim().is_empty() {
-                self.view.command(Command::AskRename);
+                self.view.ask_rename();
             } else {
                 self.rename_session(title);
             }
@@ -157,7 +158,7 @@ impl<F: Frontend> App<F> {
         }
         if let Some(argument) = text.strip_prefix("/effort")
             && (argument.is_empty() || argument.starts_with(char::is_whitespace))
-            && self.status.capabilities().effort
+            && self.pane.status.capabilities().effort
         {
             let argument = argument.trim();
             if argument.is_empty() {
@@ -166,6 +167,7 @@ impl<F: Frontend> App<F> {
                 return;
             }
             let offered = self
+                .pane
                 .status
                 .effort_levels()
                 .iter()
@@ -177,22 +179,22 @@ impl<F: Frontend> App<F> {
                 return;
             }
             // `/effort auto` and others the menu doesn't offer: Claude Code sets them itself.
-            self.status.effort_stale = true;
+            self.pane.status.effort_stale = true;
         }
         // The window empties the composer as it sends, so a prompt that isn't sent goes back
         // into it.
-        if !self.asks.is_empty() {
+        if !self.pane.asks.is_empty() {
             self.put_draft(text);
-            self.chat.info("Answer the question above first.");
+            self.pane.chat.info("Answer the question above first.");
             self.view.scroll_to_end();
             return;
         }
         if let Some(command) = shell_command(text) {
-            if !self.status.capabilities().inline_shell {
+            if !self.pane.status.capabilities().inline_shell {
                 self.put_draft(text);
-                self.chat.info(format!(
+                self.pane.chat.info(format!(
                     "{} doesn't run shell commands.",
-                    self.status.backend.agent()
+                    self.pane.status.backend.agent()
                 ));
                 self.view.scroll_to_end();
                 return;
@@ -214,8 +216,8 @@ impl<F: Frontend> App<F> {
             self.take_notes()
         };
         self.clear_draft();
-        let images = std::mem::take(&mut self.attached);
-        self.view.render_attached(&self.attached);
+        let images = std::mem::take(&mut self.pane.attached);
+        self.view.render_attached(&self.pane.attached);
         match notes {
             Some(notes) if text.is_empty() => self.send_prompt(&notes, &images),
             Some(notes) => self.send_prompt(&format!("{text}\n\n{notes}"), &images),
@@ -226,16 +228,16 @@ impl<F: Frontend> App<F> {
     /// Sends the notes waiting as a message of their own, leaving what is in the composer. They
     /// keep waiting while nothing can be sent.
     pub(super) fn send_notes(&mut self) {
-        if self.notes_waiting() == 0 || self.watch.is_some() {
+        if self.notes_waiting() == 0 || self.pane.watch.is_some() {
             return;
         }
-        if !self.asks.is_empty() {
-            self.chat.info("Answer the question above first.");
+        if !self.pane.asks.is_empty() {
+            self.pane.chat.info("Answer the question above first.");
             self.view.scroll_to_end();
             return;
         }
-        if !matches!(self.trust_gate, TrustGate::Open) || !self.ready_for_prompt() {
-            self.trust_gate.hold(Held::Notes);
+        if !matches!(self.pane.trust_gate, TrustGate::Open) || !self.ready_for_prompt() {
+            self.pane.trust_gate.hold(Held::Notes);
             return;
         }
         if let Some(notes) = self.take_notes() {
@@ -246,8 +248,8 @@ impl<F: Frontend> App<F> {
     /// Starts a process if none runs, and returns whether one can take a prompt.
     fn ready_for_prompt(&mut self) -> bool {
         // Sent past the card on how to sign in: the process running can't take up a new sign-in.
-        if self.status.sign_in.waits_for_user() && !self.under_way() {
-            self.status.sign_in = SignIn::Unknown;
+        if self.pane.status.sign_in.waits_for_user() && !self.under_way() {
+            self.pane.status.sign_in = SignIn::Unknown;
             self.stop();
         }
         self.ensure_process()
@@ -259,23 +261,23 @@ impl<F: Frontend> App<F> {
         let prompt = PromptId::new_random();
         let queued = self.under_way();
         if queued {
-            self.chat.queue_user(prompt, text, images.to_vec());
+            self.pane.chat.queue_user(prompt, text, images.to_vec());
         } else {
-            self.chat.user_images(images);
+            self.pane.chat.user_images(images);
             if !text.is_empty() {
-                self.chat.send_user(prompt, text);
+                self.pane.chat.send_user(prompt, text);
                 self.show_recall();
             }
         }
-        self.last_prompt = Some(SentPrompt {
+        self.pane.last_prompt = Some(SentPrompt {
             text: text.to_owned(),
             images: images.to_vec(),
         });
         // Until Claude Code names the session, its first prompt does.
-        if self.status.title.is_none()
+        if self.pane.status.title.is_none()
             && let Some(title) = provisional_title(text)
         {
-            self.status.title = Some(title.to_owned());
+            self.pane.status.title = Some(title.to_owned());
         }
         self.start_turn(prompt, images, text, !queued);
     }
@@ -289,14 +291,14 @@ impl<F: Frontend> App<F> {
         scroll: bool,
     ) {
         // The user goes on themselves, or the wait is over.
-        self.status.limit_wait = LimitWait::Idle;
-        self.status.turns.sent(prompt);
-        self.status.doing = Doing::Starting;
-        if std::mem::take(&mut self.status.tasks_left_running) {
-            self.redraw.tasks = true;
+        self.pane.status.limit_wait = LimitWait::Idle;
+        self.pane.status.turns.sent(prompt);
+        self.pane.status.doing = Doing::Starting;
+        if std::mem::take(&mut self.pane.status.tasks_left_running) {
+            self.pane.dirty.tasks = true;
         }
         self.start_listening();
-        let shell_rows = std::mem::take(&mut self.shell_rows);
+        let shell_rows = std::mem::take(&mut self.pane.shell_rows);
         self.write(|process| process.prompt(prompt, &shell_rows, images, text));
         self.keep_open();
         if scroll {
@@ -306,26 +308,26 @@ impl<F: Frontend> App<F> {
 
     /// Opens inline editing for a queued ACP prompt.
     pub(super) fn edit_queued_prompt(&mut self, prompt: PromptId) {
-        if self.watch.is_some() || !self.status.capabilities().editable_queue {
+        if self.pane.watch.is_some() || !self.pane.status.capabilities().editable_queue {
             return;
         }
-        self.chat.start_edit_queued(prompt);
+        self.pane.chat.start_edit_queued(prompt);
     }
 
     /// Opens inline editing for the newest editable queued ACP prompt, if any.
     pub(super) fn edit_last_queued_prompt(&mut self) {
-        if self.watch.is_some() || !self.status.capabilities().editable_queue {
+        if self.pane.watch.is_some() || !self.pane.status.capabilities().editable_queue {
             return;
         }
-        if let Some(prompt) = self.chat.last_editable_queued() {
-            self.chat.start_edit_queued(prompt);
+        if let Some(prompt) = self.pane.chat.last_editable_queued() {
+            self.pane.chat.start_edit_queued(prompt);
         }
     }
 
     /// Closes inline editing for a queued ACP prompt without changing it and returns focus to
     /// the composer.
     pub(super) fn cancel_edit_queued_prompt(&mut self) {
-        if self.chat.cancel_edit_queued() {
+        if self.pane.chat.cancel_edit_queued() {
             self.view.focus_composer();
         }
     }
@@ -333,7 +335,7 @@ impl<F: Frontend> App<F> {
     /// Sends an edit for a queued ACP prompt; the dock updates once the ACP adapter confirms it
     /// was still queued.
     pub(super) fn save_queued_prompt(&mut self, prompt: PromptId, text: &str) {
-        if self.watch.is_some() || !self.status.capabilities().editable_queue {
+        if self.pane.watch.is_some() || !self.pane.status.capabilities().editable_queue {
             self.cancel_edit_queued_prompt();
             return;
         }
@@ -343,7 +345,7 @@ impl<F: Frontend> App<F> {
             self.cancel_queued_prompt(prompt);
             return;
         }
-        let Some(current) = self.chat.editable_queued(prompt) else {
+        let Some(current) = self.pane.chat.editable_queued(prompt) else {
             self.cancel_edit_queued_prompt();
             return;
         };
@@ -358,15 +360,15 @@ impl<F: Frontend> App<F> {
 
     /// Cancels a queued ACP prompt before the agent picks it up, or dismisses a not-sent item.
     pub(super) fn cancel_queued_prompt(&mut self, prompt: PromptId) {
-        if self.watch.is_some() {
+        if self.pane.watch.is_some() {
             return;
         }
-        let was_editing = self.chat.editing_queued == Some(prompt);
-        let is_pending = self.chat.editable_queued(prompt).is_some();
-        if is_pending && !self.status.capabilities().editable_queue {
+        let was_editing = self.pane.chat.editing_queued == Some(prompt);
+        let is_pending = self.pane.chat.editable_queued(prompt).is_some();
+        if is_pending && !self.pane.status.capabilities().editable_queue {
             return;
         }
-        let send_cancel = self.chat.begin_cancel_queued(prompt);
+        let send_cancel = self.pane.chat.begin_cancel_queued(prompt);
         if was_editing {
             self.view.focus_composer();
         }
@@ -378,22 +380,22 @@ impl<F: Frontend> App<F> {
     /// Moves a not-sent prompt (or a cancellable ACP queued prompt) and its attached images back
     /// into the composer draft.
     pub(super) fn restore_queued_prompt(&mut self, prompt: PromptId) {
-        if self.watch.is_some() {
+        if self.pane.watch.is_some() {
             return;
         }
-        let is_pending = self.chat.editable_queued(prompt).is_some();
-        if is_pending && !self.status.capabilities().editable_queue {
+        let is_pending = self.pane.chat.editable_queued(prompt).is_some();
+        if is_pending && !self.pane.status.capabilities().editable_queue {
             return;
         }
-        let Some((text, images, send_cancel)) = self.chat.take_for_restore(prompt) else {
+        let Some((text, images, send_cancel)) = self.pane.chat.take_for_restore(prompt) else {
             return;
         };
         if !images.is_empty() {
-            self.attached.extend(images);
-            self.view.render_attached(&self.attached);
+            self.pane.attached.extend(images);
+            self.view.render_attached(&self.pane.attached);
         }
         if !text.is_empty() {
-            let draft = self.view.draft();
+            let draft = self.pane.draft.clone();
             let merged = if draft.trim().is_empty() {
                 text
             } else {
@@ -416,9 +418,9 @@ impl<F: Frontend> App<F> {
             return;
         }
         // Claude Code runs one at a time and would refuse this; it waits in the composer.
-        if self.chat.shell_running() {
+        if self.pane.chat.shell_running() {
             self.put_draft(written);
-            self.chat.info("A shell command is still running.");
+            self.pane.chat.info("A shell command is still running.");
             self.view.scroll_to_end();
             return;
         }
@@ -434,12 +436,14 @@ impl<F: Frontend> App<F> {
 
     /// Lists the slash commands the draft could become.
     pub(super) fn draft_edited(&mut self, draft: &str) {
+        draft.clone_into(&mut self.pane.draft);
         let draft = normalized(draft);
         self.view.set_shell_mode(shell_command(&draft).is_some());
         self.view
-            .set_argument_hint(argument_hint(&draft, &self.status.commands));
+            .set_argument_hint(argument_hint(&draft, &self.pane.status.commands));
         let matches: Vec<usize> = match draft.strip_prefix('/') {
             Some(typed) if !typed.contains(char::is_whitespace) => self
+                .pane
                 .status
                 .commands
                 .iter()
@@ -450,22 +454,23 @@ impl<F: Frontend> App<F> {
                 .collect(),
             _ => Vec::new(),
         };
-        if self.command_matches == matches {
+        if self.pane.command_matches == matches {
             return;
         }
         let shown: Vec<&wire::CommandInfo> = matches
             .iter()
-            .filter_map(|index| self.status.commands.get(*index))
+            .filter_map(|index| self.pane.status.commands.get(*index))
             .collect();
         self.view.render_commands(&shown);
-        self.command_matches = matches;
+        self.pane.command_matches = matches;
     }
 
     /// Returns the command at `index` in the list matching the draft.
     pub(super) fn matching_command(&self, index: usize) -> Option<&wire::CommandInfo> {
-        self.command_matches
+        self.pane
+            .command_matches
             .get(index)
-            .and_then(|at| self.status.commands.get(*at))
+            .and_then(|at| self.pane.status.commands.get(*at))
     }
 
     /// Puts the command in the draft, with a space after it if it takes an argument.
@@ -500,15 +505,26 @@ impl<F: Frontend> App<F> {
     /// Empties the composer once its text is sent or run. If that was a recalled prompt, what
     /// you were writing before comes back.
     fn clear_draft(&mut self) {
-        let draft = self.recall.finish();
+        let draft = self.pane.recall.finish();
         self.put_draft(&draft);
         self.show_recall();
+    }
+
+    /// Appends `text` to the end of the pane's draft, separated by a blank line if non-empty.
+    pub(super) fn append_draft(&mut self, text: &str) {
+        let joined = if self.pane.draft.trim().is_empty() {
+            text.to_owned()
+        } else {
+            format!("{}\n\n{text}", self.pane.draft.trim_end())
+        };
+        self.put_draft(&joined);
     }
 
     /// Returns the session's prompts as the conversation shows them, oldest first, including
     /// those of a resumed session's transcript, whichever window or terminal sent them.
     pub(super) fn prompts(&self) -> Vec<String> {
-        self.chat
+        self.pane
+            .chat
             .entries
             .iter()
             .filter_map(|entry| {
@@ -524,24 +540,29 @@ impl<F: Frontend> App<F> {
     /// Tells the composer whether Up has an older prompt to bring, and whether one is shown.
     pub(super) fn show_recall(&mut self) {
         let count = self
+            .pane
             .chat
             .entries
             .iter()
             .filter(|entry| matches!(entry.body, Body::User { .. }))
             .count();
-        self.view
-            .set_recall(self.recall.has_older(count), self.recall.recalling());
+        self.view.set_recall(
+            self.pane.recall.has_older(count),
+            self.pane.recall.recalling(),
+        );
     }
 
     /// Shows the prompt before the one shown, or the newest, keeping the draft to come back to.
     pub(super) fn recall_older(&mut self) {
-        let recalled = self.recall.older(&self.prompts(), &self.view.draft());
+        let shown = self.pane.draft.clone();
+        let recalled = self.pane.recall.older(&self.prompts(), &shown);
         self.show_recalled(recalled);
     }
 
     /// Shows the prompt after the one shown, or past the newest the draft as it was.
     pub(super) fn recall_newer(&mut self) {
-        let recalled = self.recall.newer(&self.prompts(), &self.view.draft());
+        let shown = self.pane.draft.clone();
+        let recalled = self.pane.recall.newer(&self.prompts(), &shown);
         self.show_recalled(recalled);
     }
 
@@ -555,7 +576,7 @@ impl<F: Frontend> App<F> {
 
     /// Puts `!` in front of the draft or takes it away, for the `>_` button.
     pub(super) fn toggle_shell(&mut self) {
-        let draft = self.view.draft();
+        let draft = self.pane.draft.clone();
         let toggled = match shell_command(&normalized(&draft)) {
             Some(command) => command.trim_start().to_owned(),
             None => format!("! {}", draft.trim_start()),

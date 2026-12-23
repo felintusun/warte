@@ -234,7 +234,7 @@ impl<F: Frontend> Presenter<F> {
         runs_toggled: bool,
         editable_queue: bool,
     ) {
-        self.composer.queued = chat
+        self.column.parts.composer.queued = chat
             .queued
             .iter()
             .map(|item| {
@@ -265,7 +265,18 @@ impl<F: Frontend> Presenter<F> {
                 }
             })
             .collect();
-        self.composer.editing_queued = self.composer.queued.iter().any(|item| item.editing);
+        self.column.parts.composer.editing_queued = self
+            .column
+            .parts
+            .composer
+            .queued
+            .iter()
+            .any(|item| item.editing);
+        if !self.column.mounted {
+            self.column.entries.clear();
+            self.column.groups.clear();
+            return;
+        }
         if changes.is_empty() && !runs_toggled {
             return;
         }
@@ -276,9 +287,9 @@ impl<F: Frontend> Presenter<F> {
         if structural || runs_toggled {
             let groups = grouping::group(&chat.entries, open_runs, cwd);
             regrouped = (0..groups.len())
-                .filter(|&index| self.groups.get(index) != groups.get(index))
+                .filter(|&index| self.column.groups.get(index) != groups.get(index))
                 .collect();
-            self.groups = groups;
+            self.column.groups = groups;
         }
         let mut rebuilt = BTreeSet::new();
         let mut reset = false;
@@ -291,22 +302,25 @@ impl<F: Frontend> Presenter<F> {
             }
         }
         if reset {
-            self.entries = chat
+            self.column.entries = chat
                 .entries
                 .iter()
                 .enumerate()
                 .map(|(index, entry)| self.row(chat, index, entry, cwd))
                 .collect();
-            self.frontend
-                .entries(EntriesChange::Reset(self.entries.clone()));
+            self.frontend.entries(
+                self.column.id,
+                EntriesChange::Reset(self.column.entries.clone()),
+            );
             return;
         }
         // New entries, in order; then the changed ones and those their run changed for.
-        while let Some(entry) = chat.entries.get(self.entries.len()) {
-            let at = self.entries.len();
+        while let Some(entry) = chat.entries.get(self.column.entries.len()) {
+            let at = self.column.entries.len();
             let row = self.row(chat, at, entry, cwd);
-            self.entries.push(row.clone());
-            self.frontend.entries(EntriesChange::Push(row));
+            self.column.entries.push(row.clone());
+            self.frontend
+                .entries(self.column.id, EntriesChange::Push(row));
             rebuilt.remove(&at);
             regrouped.remove(&at);
         }
@@ -315,11 +329,12 @@ impl<F: Frontend> Presenter<F> {
                 continue;
             };
             let row = self.row(chat, index, entry, cwd);
-            if let Some(shown) = self.entries.get_mut(index)
+            if let Some(shown) = self.column.entries.get_mut(index)
                 && *shown != row
             {
                 shown.clone_from(&row);
-                self.frontend.entries(EntriesChange::Set(index, row));
+                self.frontend
+                    .entries(self.column.id, EntriesChange::Set(index, row));
             }
         }
     }
@@ -331,7 +346,7 @@ impl<F: Frontend> Presenter<F> {
             nested: entry.nested,
             ..Entry::default()
         };
-        match self.groups.get(index) {
+        match self.column.groups.get(index) {
             Some(Grouping::Head(line)) => {
                 row.group = GroupRole::Head;
                 row.group_summary.clone_from(&line.summary);

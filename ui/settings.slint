@@ -5,7 +5,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Motion, Theme } from "theme.slint";
 import { DoctorRow, FocusArea, HanLanguage, PeerMessages, Program, SendKey, SignInState } from "types.slint";
-import { Focus, Machines, Nav, Preferences, Session } from "state.slint";
+import { Focus, Machines, Nav, Preferences, Shell, Strip } from "state.slint";
 import { AreaFence, Caption, Field, Icon, IconButton, MenuButton, Pressable, Small, TextButton, Title } from "widgets.slint";
 
 // One of a dialog's choices (used by New session, Model picker, and Cleanup dialogs in app.slint),
@@ -348,7 +348,7 @@ export component SettingsPanel inherits Rectangle {
         { tab: SettingsTab.account, label: "Account", icon: @image-url("@lucide/user.svg") },
         { tab: SettingsTab.doctor, label: "Doctor", icon: @image-url("@lucide/stethoscope.svg") },
     ];
-    property <bool> knows-account: Session.email != "" || Session.organization != "" || Session.provider != "" || Session.version != "" || Session.cost != "";
+    property <bool> knows-account: Strip.focused-session.email != "" || Strip.focused-session.organization != "" || Strip.focused-session.provider != "" || Strip.focused-session.version != "" || Strip.focused-session.cost != "";
     preferred-height: panel-layout.preferred-height;
     background: Theme.surface;
 
@@ -618,7 +618,7 @@ export component SettingsPanel inherits Rectangle {
                                     text: "−";
                                     enabled: Preferences.zoom-percent > 70;
                                     opacity: Preferences.zoom-percent > 70 ? 1 : 0.65;
-                                    clicked => { Session.zoom(-1); }
+                                    clicked => { Shell.zoom(-1); }
                                 }
                                 Text {
                                     text: Preferences.zoom-percent + "%";
@@ -631,11 +631,11 @@ export component SettingsPanel inherits Rectangle {
                                     text: "+";
                                     enabled: Preferences.zoom-percent < 200;
                                     opacity: Preferences.zoom-percent < 200 ? 1 : 0.65;
-                                    clicked => { Session.zoom(1); }
+                                    clicked => { Shell.zoom(1); }
                                 }
                                 if Preferences.zoom-percent != 100: TextButton {
                                     text: "Reset";
-                                    clicked => { Session.zoom(0); }
+                                    clicked => { Shell.zoom(0); }
                                 }
                             }
                         }
@@ -749,6 +749,45 @@ export component SettingsPanel inherits Rectangle {
                     // ── Sessions ─────────────────────────────────────────────────────────
                     if root.shown-tab == SettingsTab.sessions: VerticalLayout {
                         spacing: Theme.space-l;
+                        SettingsGroup {
+                            heading: "Window layout";
+                            SettingRow {
+                                title: "Sessions side by side in this window";
+                                detail: "Open sessions as columns beside each other. Off by default under niri, Sway, Hyprland and i3.";
+                                ToggleSwitch {
+                                    checked: Preferences.side-by-side;
+                                    label: "Sessions side by side in this window";
+                                    toggled(on) => { Preferences.set-side-by-side(on); }
+                                }
+                            }
+                            if Preferences.side-by-side: RowDivider {}
+                            if Preferences.side-by-side: SettingRow {
+                                title: "Most columns open";
+                                detail: "Opening another asks to close the column you looked at longest ago.";
+                                HorizontalLayout {
+                                    spacing: Theme.space-xs;
+                                    alignment: center;
+                                    TextButton {
+                                        text: "−";
+                                        enabled: Preferences.pane-limit > 2;
+                                        clicked => { Preferences.set-pane-limit(max(2, Preferences.pane-limit - 1)); }
+                                    }
+                                    Text {
+                                        text: "\{Preferences.pane-limit}";
+                                        color: Theme.text;
+                                        font-family: Theme.mono;
+                                        min-width: 2rem;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TextButton {
+                                        text: "+";
+                                        enabled: Preferences.pane-limit < 16;
+                                        clicked => { Preferences.set-pane-limit(min(16, Preferences.pane-limit + 1)); }
+                                    }
+                                }
+                            }
+                        }
                         SettingsGroup {
                             heading: "Activity";
                             SettingRow {
@@ -1190,14 +1229,14 @@ export component SettingsPanel inherits Rectangle {
                     if root.shown-tab == SettingsTab.account: VerticalLayout {
                         spacing: Theme.space-l;
                         if root.knows-account: SettingsGroup {
-                            heading: Session.sign-in == SignInState.signed-in ? "Signed in"
-                                : Session.sign-in == SignInState.signed-out ? "Account (not signed in)" : "Account";
+                            heading: Strip.focused-session.sign-in == SignInState.signed-in ? "Signed in"
+                                : Strip.focused-session.sign-in == SignInState.signed-out ? "Account (not signed in)" : "Account";
                             for line in [
-                                { label: "Email", value: Session.email },
-                                { label: "Organization", value: Session.organization },
-                                { label: "Provider", value: Session.provider },
-                                { label: Session.program, value: Session.version },
-                                { label: "This session", value: Session.cost },
+                                { label: "Email", value: Strip.focused-session.email },
+                                { label: "Organization", value: Strip.focused-session.organization },
+                                { label: "Provider", value: Strip.focused-session.provider },
+                                { label: Strip.focused-session.program, value: Strip.focused-session.version },
+                                { label: "This session", value: Strip.focused-session.cost },
                             ]: HorizontalLayout {
                                 padding-left: Theme.space-m;
                                 padding-right: Theme.space-m;

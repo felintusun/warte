@@ -165,26 +165,27 @@ impl ChosenMode {
 
 impl<F: Frontend> App<F> {
     pub(super) fn choose_model(&mut self, index: usize) {
-        if self.watch.is_some() {
-            self.redraw.menus = true;
+        if self.pane.watch.is_some() {
+            self.pane.dirty.menus = true;
             return;
         }
         let Some(value) = self
+            .pane
             .status
             .models
             .get(index)
             .map(|model| model.value.clone())
         else {
-            self.redraw.menus = true;
+            self.pane.dirty.menus = true;
             return;
         };
         // Without a process the choice waits for the next: it is started with it.
-        if self.process.is_none() {
-            self.status.model_choice = Some(ModelChoice {
-                backend: self.status.backend,
+        if self.pane.process.is_none() {
+            self.pane.status.model_choice = Some(ModelChoice {
+                backend: self.pane.status.backend,
                 model: value,
             });
-            self.redraw.menus = true;
+            self.pane.dirty.menus = true;
             return;
         }
         if !self.request(
@@ -193,28 +194,28 @@ impl<F: Frontend> App<F> {
             },
             Request::Model(value),
         ) {
-            self.redraw.menus = true;
+            self.pane.dirty.menus = true;
         }
     }
 
     pub(super) fn choose_effort(&mut self, index: usize) {
-        match self.status.effort_levels().get(index).cloned() {
+        match self.pane.status.effort_levels().get(index).cloned() {
             Some(level) => self.set_effort(level),
-            None => self.redraw.menus = true,
+            None => self.pane.dirty.menus = true,
         }
     }
 
     /// Asks the process for `level`, kept for the session once it takes it.
     pub(super) fn set_effort(&mut self, level: wire::EffortLevel) {
-        if self.watch.is_some() {
-            self.redraw.menus = true;
+        if self.pane.watch.is_some() {
+            self.pane.dirty.menus = true;
             return;
         }
         // Without a process the choice waits for the next: it is asked for as that starts.
-        if self.process.is_none() {
-            self.status.effort_choice = Some(level.clone());
-            self.status.effort = Some(level);
-            self.redraw.menus = true;
+        if self.pane.process.is_none() {
+            self.pane.status.effort_choice = Some(level.clone());
+            self.pane.status.effort = Some(level);
+            self.pane.dirty.menus = true;
             return;
         }
         let request = ControlRequest::ApplyFlagSettings {
@@ -223,13 +224,13 @@ impl<F: Frontend> App<F> {
             },
         };
         if !self.request(request, Request::Effort(level)) {
-            self.redraw.menus = true;
+            self.pane.dirty.menus = true;
         }
     }
 
     /// Asks which effort is in force, for the menu.
     pub(super) fn ask_effort(&mut self) {
-        if self.status.capabilities().effort {
+        if self.pane.status.capabilities().effort {
             self.request(ControlRequest::GetSettings, Request::Settings);
         }
     }
@@ -237,21 +238,21 @@ impl<F: Frontend> App<F> {
     /// Opens the effort menu, as a bare `/effort` asks: once the process has said which levels
     /// there are, starting it if none runs.
     pub(super) fn open_effort_menu(&mut self) {
-        if !self.status.capabilities().effort {
-            self.chat.info(format!(
+        if !self.pane.status.capabilities().effort {
+            self.pane.chat.info(format!(
                 "{} has no effort apart from its model.",
-                self.status.backend.program()
+                self.pane.status.backend.program()
             ));
             self.view.scroll_to_end();
             return;
         }
-        if self.status.effort.is_some() && !self.status.effort_levels().is_empty() {
+        if self.pane.status.effort.is_some() && !self.pane.status.effort_levels().is_empty() {
             self.view.open_menu(Menu::Effort);
             return;
         }
-        self.status.effort_menu_asked = true;
+        self.pane.status.effort_menu_asked = true;
         // A process started now asks once it has initialized.
-        if self.process.is_some() {
+        if self.pane.process.is_some() {
             self.ask_effort();
         } else {
             self.ensure_process();
@@ -261,13 +262,14 @@ impl<F: Frontend> App<F> {
     /// Takes the effort the process says is in force, and opens the menu if `/effort` asked for
     /// it meanwhile.
     pub(super) fn effort_told(&mut self, effort: Option<wire::EffortLevel>) {
-        self.status.effort = effort;
-        self.redraw.menus = true;
-        if std::mem::take(&mut self.status.effort_menu_asked) {
-            if self.status.effort.is_some() && !self.status.effort_levels().is_empty() {
+        self.pane.status.effort = effort;
+        self.pane.dirty.menus = true;
+        if std::mem::take(&mut self.pane.status.effort_menu_asked) {
+            if self.pane.status.effort.is_some() && !self.pane.status.effort_levels().is_empty() {
                 self.view.open_menu(Menu::Effort);
             } else {
-                self.chat
+                self.pane
+                    .chat
                     .info("The model in use takes no effort level.".to_owned());
                 self.view.scroll_to_end();
             }
@@ -276,11 +278,11 @@ impl<F: Frontend> App<F> {
 
     pub(super) fn choose_mode(&mut self, index: usize) {
         use strum::IntoEnumIterator;
-        if self.watch.is_some() {
-            self.redraw.menus = true;
+        if self.pane.watch.is_some() {
+            self.pane.dirty.menus = true;
             return;
         }
-        let chosen = match &self.status.modes {
+        let chosen = match &self.pane.status.modes {
             Modes::Claude(_) => PermissionMode::iter().nth(index).map(ChosenMode::Claude),
             Modes::Program { offered, .. } => offered
                 .get(index)
@@ -288,29 +290,31 @@ impl<F: Frontend> App<F> {
         };
         match chosen {
             Some(mode) => self.set_mode(mode),
-            None => self.redraw.menus = true,
+            None => self.pane.dirty.menus = true,
         }
     }
 
     pub(super) fn set_mode(&mut self, mode: ChosenMode) {
         // Without a process the choice waits for the next, which `start` gives it.
-        if self.process.is_none() {
-            self.status.modes.chose(&mode);
-            self.status.mode_choice = Some(mode);
-            self.redraw.menus = true;
+        if self.pane.process.is_none() {
+            self.pane.status.modes.chose(&mode);
+            self.pane.status.mode_choice = Some(mode);
+            self.pane.dirty.menus = true;
             return;
         }
         if !self.request(mode.request(), Request::Mode(mode.clone())) {
-            self.redraw.menus = true;
+            self.pane.dirty.menus = true;
             return;
         }
         // An ACP agent takes a mode as a turn starts: the turn under way keeps the one it began
         // with.
-        if self.status.capabilities().deferred_mode_switch && self.status.turns.under_way() {
-            self.chat.info(format!(
+        if self.pane.status.capabilities().deferred_mode_switch
+            && self.pane.status.turns.under_way()
+        {
+            self.pane.chat.info(format!(
                 "{} switches to “{}” after this turn.",
-                self.status.backend.agent(),
-                self.status.modes.label(&mode)
+                self.pane.status.backend.agent(),
+                self.pane.status.modes.label(&mode)
             ));
             self.view.scroll_to_end();
         }

@@ -4,8 +4,8 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Cjk, CjkChars, HanLanguage, StepKind, TaskKind } from "types.slint";
-import { Nav, Peek, Preferences } from "state.slint";
+import { Cjk, CjkChars, HanLanguage, Peek, StepKind, TaskKind } from "types.slint";
+import { PaneId, Nav, PeekActions, Preferences } from "state.slint";
 import { Caption, Icon, IconButton, Small, TextButton } from "widgets.slint";
 
 // What is said where nothing is shown yet.
@@ -20,6 +20,7 @@ component Empty inherits VerticalLayout {
 }
 
 component Conversation inherits VerticalLayout {
+    in property <Peek> peek;
     property <CjkChars> han-cjk: {
         language: Preferences.han-language == HanLanguage.japanese ? Cjk.japanese
             : Preferences.han-language == HanLanguage.simplified-chinese ? Cjk.simplified-chinese
@@ -27,7 +28,7 @@ component Conversation inherits VerticalLayout {
             : Cjk.korean,
         main: false,
     };
-    property <string> showing: Peek.title;
+    property <string> showing: root.peek.title;
     changed showing => { steps.go-to-end(); }
     follow-timer := Timer {
         interval: 1ms;
@@ -57,7 +58,7 @@ component Conversation inherits VerticalLayout {
             }
         }
     }
-    if Peek.steps.length == 0: Empty {
+    if root.peek.steps.length == 0: Empty {
         text: "Nothing yet.";
     }
     Rectangle {
@@ -92,7 +93,7 @@ component Conversation inherits VerticalLayout {
                     follow-timer.running = true;
                 }
             }
-            for step in Peek.steps: VerticalLayout {
+            for step in root.peek.steps: VerticalLayout {
                 padding-left: Theme.space-m;
                 padding-right: Theme.space-l;
                 padding-top: Theme.space-xs;
@@ -155,7 +156,8 @@ component Conversation inherits VerticalLayout {
 
 // What the command printed, a line a row, as a terminal shows it but wrapped.
 component Output inherits VerticalLayout {
-    property <string> showing: Peek.title;
+    in property <Peek> peek;
+    property <string> showing: root.peek.title;
     changed showing => { lines.go-to-end(); }
     follow-timer := Timer {
         interval: 1ms;
@@ -185,17 +187,17 @@ component Output inherits VerticalLayout {
             }
         }
     }
-    if Peek.note != "": VerticalLayout {
+    if root.peek.note != "": VerticalLayout {
         padding-left: Theme.space-m;
         padding-right: Theme.space-m;
         padding-top: Theme.space-s;
         Caption {
-            text: Peek.note;
+            text: root.peek.note;
             wrap: word-wrap;
         }
     }
-    if Peek.output.length == 0 && Peek.note == "": Empty {
-        text: Peek.running ? "No output yet." : "No output.";
+    if root.peek.output.length == 0 && root.peek.note == "": Empty {
+        text: root.peek.running ? "No output yet." : "No output.";
     }
     Rectangle {
         vertical-stretch: 1;
@@ -226,7 +228,7 @@ component Output inherits VerticalLayout {
                     follow-timer.running = true;
                 }
             }
-            for line in Peek.output: HorizontalLayout {
+            for line in root.peek.output: HorizontalLayout {
                 padding-left: Theme.space-m;
                 padding-right: Theme.space-l;
                 Small {
@@ -253,7 +255,9 @@ component Output inherits VerticalLayout {
 }
 
 export component PeekPanel inherits Rectangle {
-    property <bool> conversation: Peek.kind == TaskKind.agent || Peek.kind == TaskKind.session;
+    in property <PaneId> pane-id;
+    in property <Peek> peek;
+    property <bool> conversation: root.peek.kind == TaskKind.agent || root.peek.kind == TaskKind.session;
     property <CjkChars> han-cjk: {
         language: Preferences.han-language == HanLanguage.japanese ? Cjk.japanese
             : Preferences.han-language == HanLanguage.simplified-chinese ? Cjk.simplified-chinese
@@ -270,7 +274,7 @@ export component PeekPanel inherits Rectangle {
             spacing: Theme.space-s;
             Icon {
                 source: root.conversation ? @image-url("@lucide/bot.svg") : @image-url("@lucide/square-terminal.svg");
-                tint: Peek.waiting ? Theme.warning-text : Theme.agent;
+                tint: root.peek.waiting ? Theme.warning-text : Theme.agent;
                 y: (parent.height - self.height) / 2;
             }
             VerticalLayout {
@@ -278,7 +282,7 @@ export component PeekPanel inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 Text {
-                    text: Peek.title;
+                    text: root.peek.title;
                     font-weight: 600;
                     color: Theme.text;
                     overflow: elide;
@@ -286,30 +290,30 @@ export component PeekPanel inherits Rectangle {
                     language: Theme.language-tag(root.han-cjk);
                 }
                 Caption {
-                    text: Peek.kind == TaskKind.session ? Peek.detail
-                        : Peek.running ? Peek.detail + " · running" : Peek.detail + " · ended";
+                    text: root.peek.kind == TaskKind.session ? root.peek.detail
+                        : root.peek.running ? root.peek.detail + " · running" : root.peek.detail + " · ended";
                     overflow: elide;
                     min-width: 0px;
                 }
             }
-            if Peek.can-open: IconButton {
+            if root.peek.can-open: IconButton {
                 icon: @image-url("@lucide/arrow-up-right.svg");
                 label: "Open session";
                 y: (parent.height - self.height) / 2;
-                clicked => { Peek.open-session(); }
+                clicked => { PeekActions.open-session(root.pane-id); }
             }
             IconButton {
                 icon: @image-url("@lucide/x.svg");
                 label: root.conversation ? "Stop following this agent" : "Stop following this command";
                 y: (parent.height - self.height) / 2;
-                clicked => { Peek.close(); }
+                clicked => { PeekActions.close(root.pane-id); }
             }
         }
         Rectangle {
             height: 1px;
             background: Theme.divider;
         }
-        if Peek.waiting: Rectangle {
+        if root.peek.waiting: Rectangle {
             background: Theme.card;
             VerticalLayout {
                 padding: Theme.space-s;
@@ -333,14 +337,16 @@ export component PeekPanel inherits Rectangle {
                 }
             }
         }
-        if Peek.waiting: Rectangle {
+        if root.peek.waiting: Rectangle {
             height: 1px;
             background: Theme.divider;
         }
         if root.conversation: Conversation {
+            peek: root.peek;
             vertical-stretch: 1;
         }
         if !root.conversation: Output {
+            peek: root.peek;
             vertical-stretch: 1;
         }
     }

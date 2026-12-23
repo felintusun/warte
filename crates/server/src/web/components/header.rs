@@ -1,7 +1,7 @@
 //! The bar across the top (`ui/topbar.slint`).
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::{PaneAction, WindowAction};
 use warte_core::present::model::{PlaceView, SideView};
 use warte_core::present::{Appearance, Look};
 
@@ -99,7 +99,7 @@ pub fn Header() -> Element {
                 IconButton {
                     icon: Lucide::ArrowLeft,
                     label: "Back (Alt+Left)",
-                    onclick: move |_| view.act(Action::Back),
+                    onclick: move |_| view.act(WindowAction::Back),
                 }
             }
             // Warte's heron, at the size of the grid it is drawn on.
@@ -110,7 +110,7 @@ pub fn Header() -> Element {
                     button {
                         class: "crumb",
                         r#type: "button",
-                        onclick: move |_| view.act(Action::OpenStart),
+                        onclick: move |_| view.act(WindowAction::OpenStart),
                         "Projects"
                     }
                     span { class: "crumb-rule", "aria-hidden": "true", "/" }
@@ -120,7 +120,7 @@ pub fn Header() -> Element {
                         class: "crumb trimmed",
                         r#type: "button",
                         "aria-label": "Project {nav.project_name}",
-                        onclick: move |_| view.act(Action::EnterProject(project.clone().into())),
+                        onclick: move |_| view.act(WindowAction::EnterProject(project.clone().into())),
                         "{nav.project_name}"
                     }
                     span { class: "crumb-rule", "aria-hidden": "true", "/" }
@@ -140,7 +140,7 @@ pub fn Header() -> Element {
                     r#type: "button",
                     "aria-label": "{needs_label}",
                     title: "Go to a session that waits for you",
-                    onclick: move |_| view.act(Action::NextWaiting),
+                    onclick: move |_| view.act(WindowAction::NextWaiting),
                     Icon { icon: Lucide::Hand, class: "small" }
                     span { class: "header-needs-text", "{needs}" }
                 }
@@ -174,7 +174,7 @@ pub fn Header() -> Element {
                     "aria-pressed": "{changes.open}",
                     onclick: move |_| {
                         let open = view.changes.peek().open;
-                        view.act(if open { Action::CloseChanges } else { Action::ShowChanges });
+                        view.pane(if open { PaneAction::CloseChanges } else { PaneAction::ShowChanges });
                     },
                     Icon { icon: Lucide::FileDiff, class: "small" }
                     span { class: "header-btw-text",
@@ -192,7 +192,7 @@ pub fn Header() -> Element {
                         class: if side_lit { "lit" },
                         r#type: "button",
                         "aria-label": if side_shown { "Fold the side questions away" } else { "Side questions (/btw)" },
-                        onclick: move |_| view.act(Action::ToggleSide),
+                        onclick: move |_| view.pane(PaneAction::ToggleSide),
                         Icon { icon: Lucide::MessageCircleDashed, class: "small" }
                         span { class: "header-btw-text", "btw" }
                         // An answer came while folded away.
@@ -231,7 +231,7 @@ pub fn Header() -> Element {
                     class: "header-btw {level(binding_limit)}",
                     r#type: "button",
                     "aria-label": if in_session { format!("Usage: {usage}") } else { "Usage overview".to_owned() },
-                    onclick: move |_| view.act(Action::ShowUsage),
+                    onclick: move |_| view.act(WindowAction::ShowUsage),
                     Icon { icon: Lucide::Gauge, class: "small" }
                     span { "{usage}" }
                 }
@@ -370,7 +370,7 @@ fn ThemePopover(look: Look, appearance: Appearance, close: EventHandler<()>) -> 
                         class: "theme-mode",
                         r#type: "button",
                         "aria-pressed": "{appearance == mode}",
-                        onclick: move |_| view.act(Action::ChooseAppearance(mode)),
+                        onclick: move |_| view.act(WindowAction::ChooseAppearance(mode)),
                         "{label}"
                     }
                 }
@@ -382,7 +382,7 @@ fn ThemePopover(look: Look, appearance: Appearance, close: EventHandler<()>) -> 
                         class: "theme-row",
                         r#type: "button",
                         "aria-pressed": "{look == candidate}",
-                        onclick: move |_| view.act(Action::ChooseLook(candidate)),
+                        onclick: move |_| view.act(WindowAction::ChooseLook(candidate)),
                         span { class: "theme-swatch", style: "background: {bg};",
                             span { class: "theme-dot", style: "background: {fg};" }
                             span { class: "theme-dot", style: "background: {accent};" }
@@ -411,7 +411,7 @@ fn Worktree() -> Element {
                 id: WORKTREE,
                 class: "worktree-button",
                 "aria-label": "Open the worktree {session.worktree_name}",
-                onclick: move |_| view.act(Action::OpenWorktree),
+                onclick: move |_| view.pane(PaneAction::OpenWorktree),
                 Icon { icon: Lucide::GitBranch, class: "small worktree-icon" }
                 span { class: "worktree-name", "{session.worktree_name}" }
                 if branch_differs {

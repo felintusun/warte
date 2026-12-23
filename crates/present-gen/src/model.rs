@@ -7,40 +7,17 @@ use i_slint_compiler::diagnostics::BuildDiagnostics;
 use i_slint_compiler::parser::{SyntaxKind, SyntaxNode, identifier_text, parse};
 use i_slint_compiler::source_path::SourcePath;
 
-/// The globals whose state the presenter owns, in no particular order: the others are the
-/// window's own.
-const PRESENTED: [&str; 13] = [
-    "Session",
-    "Composer",
-    "Sessions",
-    "Prompt",
-    "Peek",
-    "Changes",
-    "Side",
-    "Nav",
-    "Preferences",
-    "Usage",
-    "Transcript",
-    "MarkdownPreview",
-    "Machines",
-];
+/// The window-wide globals whose state the presenter owns; session-level state lives in
+/// `types.slint` structs, one per open column.
+const PRESENTED: [&str; 5] = ["Sessions", "Nav", "Preferences", "Usage", "Machines"];
 
-/// Properties of those globals that aren't state: the transcript's rows, which change one by one
-/// (`TranscriptChange`), and the window's own counters, bumped through `Command`s.
-const SKIPPED: [(&str, &str); 13] = [
-    ("Transcript", "entries"),
-    ("Transcript", "scroll-to-end-serial"),
-    ("Transcript", "opened-serial"),
-    ("Transcript", "images-shown"),
-    ("Composer", "focus-serial"),
-    ("Side", "focus-serial"),
+/// Properties of those globals that aren't state: window counters bumped through `Command`s.
+const SKIPPED: [(&str, &str); 5] = [
     ("Sessions", "opened-serial"),
     ("Nav", "created-serial"),
     ("Nav", "page-focus-serial"),
     ("Nav", "switcher-serial"),
     ("Nav", "new-project-serial"),
-    ("Session", "model-menu-serial"),
-    ("Session", "effort-menu-serial"),
 ];
 
 /// Why the model couldn't be read.
@@ -418,14 +395,15 @@ export struct Row { id: string, tones: [Tone], at: Point, picture: image, text: 
 
     const STATE: &str = r#"
 import { Row, Tone } from "types.slint";
-export global Session {
+export global Nav {
     in property <string> title: "x";
     in-out property <bool> chosen;
     out property <int> counted;
     in property <[Row]> rows;
+    in property <int> created-serial;
     callback open(string);
 }
-export global Transcript {
+export global Sessions {
     in property <bool> busy;
     in property <int> opened-serial;
 }
@@ -497,10 +475,7 @@ export global Focus {
             .collect();
         assert_eq!(
             fields,
-            [
-                ("Session", vec!["title", "rows"]),
-                ("Transcript", vec!["busy"])
-            ]
+            [("Nav", vec!["title", "rows"]), ("Sessions", vec!["busy"])]
         );
     }
 

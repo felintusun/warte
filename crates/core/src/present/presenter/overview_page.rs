@@ -291,7 +291,7 @@ impl<F: Frontend> Presenter<F> {
                 description: command.description.as_str().into(),
             })
             .collect();
-        self.composer.commands = items;
+        self.column.parts.composer.commands = items;
     }
 }
 

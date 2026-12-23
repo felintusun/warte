@@ -431,7 +431,8 @@ fn attach(
             recorder: crate::stt::Recorder::first_on_path(),
         },
     )
-    .with_switching(local_name, can_switch);
+    .with_switching(local_name, can_switch)
+    .with_side_by_side_default(!warte_core::settings::tiling_wm_present());
     let connect::Started {
         link,
         events,

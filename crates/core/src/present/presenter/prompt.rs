@@ -509,14 +509,15 @@ impl<F: Frontend> Presenter<F> {
         backend: crate::provider::Backend,
     ) {
         let Some(ask) = asks.front() else {
-            self.prompt.kind = PromptKind::None;
-            self.reviewing = Some(false);
-            self.prompt_shown = None;
+            self.column.parts.prompt.kind = PromptKind::None;
+            self.column.reviewing = Some(false);
+            self.column.prompt_shown = None;
             return;
         };
         let han = self.han;
-        let fresh = self.prompt_shown.as_ref() != Some(&ask.request);
-        let prompt = &mut self.prompt;
+        let column = &mut self.column;
+        let fresh = column.prompt_shown.as_ref() != Some(&ask.request);
+        let prompt = &mut column.parts.prompt;
         prompt.request = ask.request.to_string();
         prompt.queued = index_for_slint(asks.len() - 1);
         if fresh {
@@ -561,7 +562,7 @@ impl<F: Frontend> Presenter<F> {
                     })
                     .collect();
                 if fresh {
-                    self.reviewing = Some(true);
+                    column.reviewing = Some(true);
                 }
             }
             AskKind::Tool {
@@ -619,7 +620,7 @@ impl<F: Frontend> Presenter<F> {
                 prompt.takes_feedback = false;
             }
         }
-        self.prompt_shown = Some(ask.request.clone());
+        column.prompt_shown = Some(ask.request.clone());
     }
 }
 

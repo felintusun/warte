@@ -6,12 +6,16 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use dioxus::prelude::*;
-use warte_core::app::{Action, Event};
+use warte_core::app::{Event, PaneAction, WindowAction};
 use warte_core::chat::ImageKey;
 use warte_core::decode::Pixels;
+#[cfg(any(feature = "web", feature = "mobile"))]
+use warte_core::ids::PaneId;
 use warte_core::present::{Appearance, Image, Look, model};
 #[cfg(any(feature = "web", feature = "mobile"))]
-use warte_core::present::{Command, EntriesChange, Frontend, Menu, Seat};
+use warte_core::present::{
+    Command, EntriesChange, Frontend, Menu, PaneCommand, PresentedStrip, Seat,
+};
 
 #[cfg(any(feature = "web", feature = "mobile"))]
 use crate::web::platform;
@@ -150,7 +154,7 @@ impl View {
             model::Program::Opencode => (Backend::Opencode, SignInWith::Account),
             model::Program::Cursor => (Backend::Cursor, SignInWith::Account),
         };
-        self.act(Action::NewSession(backend, sign_in));
+        self.act(WindowAction::NewSession(backend, sign_in));
     }
 
     /// Opens a session one of the lists names (a project's card, what needs you, the switcher):
@@ -162,31 +166,47 @@ impl View {
         use warte_core::overview::SessionRef;
         let folder = std::path::PathBuf::from(folder);
         let Ok(session) = SessionId::try_from(session.to_owned()) else {
-            self.act(Action::EnterProject(folder));
+            self.act(WindowAction::EnterProject(folder));
             return;
         };
         let opens = match hosted.parse() {
             Ok(hosted) => SessionRef::Hosted { hosted, session },
             Err(_) => SessionRef::Session(session),
         };
-        self.act(Action::JumpTo(SessionTarget { folder, opens }));
+        self.act(WindowAction::JumpTo(SessionTarget { folder, opens }));
     }
 
-    /// Hands an action to the app.
-    pub fn act(&self, action: Action) {
+    /// Hands a window-wide action to the app.
+    pub fn act(&self, action: WindowAction) {
         if !self.try_act(action) {
             tracing::debug!("an action while no app runs");
         }
     }
 
-    /// Hands an action to the app; false if none takes it (the line isn't open yet, or the app
-    /// ended), so that what it carries isn't let go of.
+    /// Hands a window-wide action to the app; false if none takes it (the line isn't open yet,
+    /// or the app ended), so that what it carries isn't let go of.
     #[must_use]
-    pub fn try_act(&self, action: Action) -> bool {
+    pub fn try_act(&self, action: WindowAction) -> bool {
         self.events
             .peek()
             .as_ref()
             .is_some_and(|events| events.try_send(Event::Action(action)).is_ok())
+    }
+
+    /// Hands a focused-pane action to the app.
+    pub fn pane(&self, action: PaneAction) {
+        if !self.try_pane(action) {
+            tracing::debug!("a pane action while no app runs");
+        }
+    }
+
+    /// Hands a focused-pane action to the app; false if none takes it.
+    #[must_use]
+    pub fn try_pane(&self, action: PaneAction) -> bool {
+        self.events
+            .peek()
+            .as_ref()
+            .is_some_and(|events| events.try_send(Event::FocusedPane(action)).is_ok())
     }
 }
 
@@ -209,12 +229,17 @@ pub fn use_bumped(read: fn(&Page) -> u32, mut then: impl FnMut() + 'static) {
 #[cfg(any(feature = "web", feature = "mobile"))]
 pub struct PageFrontend {
     view: View,
+    /// The column shown on the page; multi-column layouts keep showing only the focused one.
+    focused: PaneId,
 }
 
 #[cfg(any(feature = "web", feature = "mobile"))]
 impl PageFrontend {
     pub fn new(view: View) -> Self {
-        Self { view }
+        Self {
+            view,
+            focused: PaneId::FIRST,
+        }
     }
 }
 
@@ -225,12 +250,29 @@ impl Frontend for PageFrontend {
         shown.set(nav.clone());
     }
 
-    fn session(&mut self, _old: Option<&model::Session>, session: &model::Session) {
+    fn strip(&mut self, strip: &PresentedStrip) {
+        if let Some(focused) = strip.slots.iter().find(|entry| entry.slot.focused) {
+            self.focused = focused.slot.id;
+        }
+    }
+
+    fn session(&mut self, column: PaneId, _old: Option<&model::Session>, session: &model::Session) {
+        if column != self.focused {
+            return;
+        }
         let mut shown = self.view.session;
         shown.set(session.clone());
     }
 
-    fn composer(&mut self, _old: Option<&model::Composer>, composer: &model::Composer) {
+    fn composer(
+        &mut self,
+        column: PaneId,
+        _old: Option<&model::Composer>,
+        composer: &model::Composer,
+    ) {
+        if column != self.focused {
+            return;
+        }
         let mut shown = self.view.composer;
         shown.set(composer.clone());
     }
@@ -240,7 +282,10 @@ impl Frontend for PageFrontend {
         shown.set(sessions.clone());
     }
 
-    fn entries(&mut self, change: EntriesChange) {
+    fn entries(&mut self, column: PaneId, change: EntriesChange) {
+        if column != self.focused {
+            return;
+        }
         let mut entries = self.view.entries;
         match change {
             EntriesChange::Reset(rows) => entries.set(rows),
@@ -253,22 +298,34 @@ impl Frontend for PageFrontend {
         }
     }
 
-    fn prompt(&mut self, _old: Option<&model::Prompt>, prompt: &model::Prompt) {
+    fn prompt(&mut self, column: PaneId, _old: Option<&model::Prompt>, prompt: &model::Prompt) {
+        if column != self.focused {
+            return;
+        }
         let mut shown = self.view.prompt;
         shown.set(prompt.clone());
     }
 
-    fn peek(&mut self, _old: Option<&model::Peek>, peek: &model::Peek) {
+    fn peek(&mut self, column: PaneId, _old: Option<&model::Peek>, peek: &model::Peek) {
+        if column != self.focused {
+            return;
+        }
         let mut shown = self.view.peek;
         shown.set(peek.clone());
     }
 
-    fn changes(&mut self, _old: Option<&model::Changes>, changes: &model::Changes) {
+    fn changes(&mut self, column: PaneId, _old: Option<&model::Changes>, changes: &model::Changes) {
+        if column != self.focused {
+            return;
+        }
         let mut shown = self.view.changes;
         shown.set(changes.clone());
     }
 
-    fn side(&mut self, _old: Option<&model::Side>, side: &model::Side) {
+    fn side(&mut self, column: PaneId, _old: Option<&model::Side>, side: &model::Side) {
+        if column != self.focused {
+            return;
+        }
         let mut shown = self.view.side;
         shown.set(side.clone());
     }
@@ -284,10 +341,17 @@ impl Frontend for PageFrontend {
     }
 
     // The page doesn't pin the newest prompt above the conversation.
-    fn transcript(&mut self, _old: Option<&model::Transcript>, _transcript: &model::Transcript) {}
+    fn transcript(
+        &mut self,
+        _column: PaneId,
+        _old: Option<&model::Transcript>,
+        _transcript: &model::Transcript,
+    ) {
+    }
 
     fn markdown_preview(
         &mut self,
+        _column: PaneId,
         _old: Option<&model::MarkdownPreview>,
         _preview: &model::MarkdownPreview,
     ) {
@@ -353,29 +417,28 @@ impl Frontend for PageFrontend {
         let mut draft = self.view.draft;
         match command {
             Command::Copy(text) => platform::copy(&text),
-            Command::SetDraft(text) => draft.set(text),
-            Command::AppendDraft(text) => {
-                let kept = draft.peek().clone();
-                draft.set(if kept.trim().is_empty() {
-                    text
-                } else {
-                    format!("{}\n\n{text}", kept.trim_end())
-                });
+            Command::Pane(column, column_command) => {
+                if column != self.focused {
+                    return;
+                }
+                match column_command {
+                    PaneCommand::SetDraft(text) => draft.set(text),
+                    PaneCommand::FocusComposer => page.write().focus_composer += 1,
+                    PaneCommand::FocusSide => page.write().focus_side += 1,
+                    PaneCommand::ScrollToEnd => page.write().scroll_to_end += 1,
+                    PaneCommand::OpenAtEnd => page.write().opened += 1,
+                    PaneCommand::ShowTasks => page.write().show_tasks += 1,
+                    PaneCommand::ModelIndex(index) => page.write().model_index = index,
+                    PaneCommand::ModeIndex(index) => page.write().mode_index = index,
+                    PaneCommand::EffortIndex(index) => page.write().effort_index = index,
+                    PaneCommand::OpenMenu(Menu::Model) => page.write().model_menu += 1,
+                    PaneCommand::OpenMenu(Menu::Effort) => page.write().effort_menu += 1,
+                    // The page has no rename dialog: the command waits in the draft for the name.
+                    PaneCommand::AskRename => draft.set("/rename ".to_owned()),
+                    PaneCommand::Reviewing(reviewing) => page.write().reviewing = reviewing,
+                }
             }
-            Command::FocusComposer => page.write().focus_composer += 1,
-            Command::FocusSide => page.write().focus_side += 1,
-            Command::ScrollToEnd => page.write().scroll_to_end += 1,
-            Command::OpenAtEnd => page.write().opened += 1,
-            Command::ShowTasks => page.write().show_tasks += 1,
             Command::ProjectsOpened => page.write().projects_opened += 1,
-            Command::ModelIndex(index) => page.write().model_index = index,
-            Command::ModeIndex(index) => page.write().mode_index = index,
-            Command::EffortIndex(index) => page.write().effort_index = index,
-            Command::OpenMenu(Menu::Model) => page.write().model_menu += 1,
-            Command::OpenMenu(Menu::Effort) => page.write().effort_menu += 1,
-            // The page has no rename dialog: the command waits in the draft for the name.
-            Command::AskRename => draft.set("/rename ".to_owned()),
-            Command::Reviewing(reviewing) => page.write().reviewing = reviewing,
             Command::ComposerHeight(height) => page.write().composer_height = height,
             Command::TextSize(pixels) => page.write().text_size = pixels,
             Command::Look(look) => page.write().look = look,
@@ -395,14 +458,11 @@ impl Frontend for PageFrontend {
             | Command::ClearSelection
             | Command::ToggleSwitcher
             | Command::OpenNewProject
+            | Command::CloseOldestPrompt(_)
             | Command::PopOut { .. }
             | Command::SwitchLocal
             | Command::SwitchServer(_) => {}
         }
-    }
-
-    fn draft(&self) -> String {
-        self.view.draft.peek().clone()
     }
 }
 

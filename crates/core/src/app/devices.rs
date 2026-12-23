@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use web_time::SystemTime;
 
-use super::{Acting, App, Event, Location, Reached, Reading, Redraw};
+use super::{Acting, App, Event, Location, Reached, Reading};
 use crate::ipc::{self, ActFailure, LocalAct, LocalRead, Read};
 use crate::present::model::{FoundBluetoothRow, InviteAddressRow, MachineRow};
 use crate::present::{Command, Frontend, Image, Seat};
@@ -106,17 +106,18 @@ impl<F: Frontend> App<F> {
     /// Opens the Machines page, loading paired wartends, Bluetooth peers, and (locally) paired
     /// devices.
     pub(super) fn open_machines(&mut self) {
-        if matches!(&self.location, Location::Session(_)) {
+        if !self.side_by_side_active() && matches!(&self.location, Location::Workspace) {
             self.leave();
-            self.watch = None;
-            self.chat.clear();
+            self.pane.watch = None;
+            self.pane.chat.clear();
             self.reset_session(None, None, self.default_backend);
+            self.clear_strip();
         }
         self.view.clear_selection();
         self.location = Location::Machines;
         self.sync_stt_project_topic();
         self.refresh_machines();
-        self.redraw = Redraw::everything();
+        self.mark_all_dirty();
         self.view.focus_page();
     }
 

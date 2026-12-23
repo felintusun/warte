@@ -2,37 +2,39 @@
 // controls on desktop. Also exports `TasksChip` and `ContextMeter` for the in-chat controls.
 
 import { Theme } from "theme.slint";
-import { FocusArea, LiveState, PlaceView, SessionRowKind, TaskKind } from "types.slint";
-import { Focus, Machines, Nav, Peek, Preferences, Session, Sessions, Usage } from "state.slint";
+import { FocusArea, LiveState, PlaceView, Session, SessionRowKind, TaskKind } from "types.slint";
+import { Focus, Machines, Nav, PaneId, PeekActions, Preferences, SessionActions, Sessions, Shell, Strip, Usage } from "state.slint";
 import { AreaFence, Bevel, Caption, Icon, IconButton, LiveDot, Meter, Pressable, Small, TextButton } from "widgets.slint";
 import { HeronMark } from "heron.slint";
 
 // What runs besides the turn's own steps, and how much ("2 agents, 1 command"); a click lists
 // it. The list opens downward below the bar.
 export component TasksChip inherits Pressable {
+    in property <PaneId> pane-id;
+    in property <Session> session;
+    in property <int> tasks-wanted;
     in property <length> window-height;
     height: Theme.chip;
     min-width: 0px;
     border-radius: Theme.radius-m;
-    border-width: Session.tasks-waiting ? 1px : 0px;
+    border-width: root.session.tasks-waiting ? 1px : 0px;
     border-color: Theme.warning-text;
-    accessible-label: "Running now: " + Session.tasks-summary;
+    accessible-label: "Running now: " + root.session.tasks-summary;
     clicked => { tasks-menu.show(); }
-    property <int> wanted: Session.tasks-wanted;
-    changed wanted => { tasks-menu.show(); }
+    changed tasks-wanted => { tasks-menu.show(); }
     HorizontalLayout {
         padding-left: Theme.space-s;
         padding-right: Theme.space-s;
         spacing: Theme.space-xs;
         Icon {
             source: @image-url("@lucide/layers.svg");
-            tint: Session.tasks-waiting ? Theme.warning-text : Theme.agent;
+            tint: root.session.tasks-waiting ? Theme.warning-text : Theme.agent;
             width: Theme.icon-small;
             y: (parent.height - self.height) / 2;
         }
         Small {
-            text: Session.tasks-summary;
-            color: Session.tasks-waiting ? Theme.warning-text : Theme.text-secondary;
+            text: root.session.tasks-summary;
+            color: root.session.tasks-waiting ? Theme.warning-text : Theme.text-secondary;
             vertical-alignment: center;
             overflow: elide;
             min-width: 0px;
@@ -63,27 +65,27 @@ export component TasksChip inherits Pressable {
                 HorizontalLayout {
                     spacing: Theme.space-s;
                     Text {
-                        text: Session.tasks-left-running ? "Still running" : "Running now";
+                        text: root.session.tasks-left-running ? "Still running" : "Running now";
                         color: Theme.text;
                         font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    if Session.tasks.length > 1: TextButton {
+                    if root.session.tasks.length > 1: TextButton {
                         text: "Stop all";
-                        clicked => { Session.stop-all-tasks(); }
+                        clicked => { SessionActions.stop-all-tasks(root.pane-id); }
                     }
                 }
-                for task in Session.tasks: Pressable {
+                for task in root.session.tasks: Pressable {
                     enabled: task.peekable;
                     tab-stop: task.peekable;
                     accessible-label: task.peekable ? "Follow " + task.title : task.title;
                     clicked => {
                         tasks-menu.close();
                         if task.kind == TaskKind.session {
-                            Peek.follow-hosted(task.hosted-id);
+                            PeekActions.follow-hosted(root.pane-id, task.hosted-id);
                         } else {
-                            Peek.follow(task.id);
+                            PeekActions.follow(root.pane-id, task.id);
                         }
                     }
                     HorizontalLayout {
@@ -139,9 +141,9 @@ export component TasksChip inherits Pressable {
                             y: (parent.height - self.height) / 2;
                             clicked => {
                                 if task.kind == TaskKind.session {
-                                    Session.end-hosted(task.hosted-id);
+                                    SessionActions.end-hosted(root.pane-id, task.hosted-id);
                                 } else {
-                                    Session.stop-task(task.id);
+                                    SessionActions.stop-task(root.pane-id, task.id);
                                 }
                             }
                         }
@@ -163,15 +165,16 @@ export component TasksChip inherits Pressable {
 
 // How full the context is: a short bar that warms as it fills, and the count.
 export component ContextMeter inherits HorizontalLayout {
+    in property <Session> session;
     height: Theme.chip;
     spacing: Theme.space-xs;
     Meter {
         width: 28px;
         y: (parent.height - self.height) / 2;
-        fraction: Session.context-fraction;
+        fraction: root.session.context-fraction;
     }
     Caption {
-        text: Session.context;
+        text: root.session.context;
         vertical-alignment: center;
     }
 }
@@ -179,7 +182,7 @@ export component ContextMeter inherits HorizontalLayout {
 // The session's title; a click lists the project's running sessions to switch to.
 component SessionSwitch inherits Pressable {
     in property <length> window-height;
-    property <string> title: Nav.session-title != "" ? Nav.session-title : Session.title;
+    property <string> title: Nav.session-title != "" ? Nav.session-title : Strip.focused-session.title;
     height: Theme.chip;
     min-width: min(label.preferred-width, 6rem);
     max-width: 20rem;
@@ -376,8 +379,8 @@ export component TopBar inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                     }
                     Text {
-                        text: Nav.view == PlaceView.session && Session.title != ""
-                            ? "Warte - " + Session.title
+                        text: Nav.view == PlaceView.session && Strip.focused-session.title != ""
+                            ? "Warte - " + Strip.focused-session.title
                             : Nav.view == PlaceView.project && Nav.project-name != ""
                             ? "Warte - " + Nav.project-name
                             : Nav.view == PlaceView.machines
@@ -553,7 +556,7 @@ export component TopBar inherits Rectangle {
                         font-size: 1rem * Theme.small;
                         vertical-alignment: center;
                         overflow: elide;
-                        min-width: 0px;
+                        min-width: min(self.preferred-width, 4rem);
                         max-width: 12rem;
                         accessible-role: none;
                     }
@@ -619,15 +622,15 @@ export component TopBar inherits Rectangle {
             }
             Pressable {
                 property <bool> show-session-limit: Nav.view == PlaceView.session
-                    && (Session.limit-five-hour >= 0 || Session.limit-seven-day >= 0);
-                property <bool> show-weekly: Session.limit-seven-day >= 0
-                    && (Session.limit-five-hour < 0 || Session.limit-seven-day > Session.limit-five-hour);
-                property <float> binding-limit: show-weekly ? Session.limit-seven-day : Session.limit-five-hour;
+                    && (Strip.focused-session.limit-five-hour >= 0 || Strip.focused-session.limit-seven-day >= 0);
+                property <bool> show-weekly: Strip.focused-session.limit-seven-day >= 0
+                    && (Strip.focused-session.limit-five-hour < 0 || Strip.focused-session.limit-seven-day > Strip.focused-session.limit-five-hour);
+                property <float> binding-limit: show-weekly ? Strip.focused-session.limit-seven-day : Strip.focused-session.limit-five-hour;
                 property <string> limit-text: !show-session-limit
                     ? "Usage"
                     : show-weekly
-                        ? "7d \{round(clamp(Session.limit-seven-day, 0, 1) * 100)}%"
-                        : "5h \{round(clamp(Session.limit-five-hour, 0, 1) * 100)}%";
+                        ? "7d \{round(clamp(Strip.focused-session.limit-seven-day, 0, 1) * 100)}%"
+                        : "5h \{round(clamp(Strip.focused-session.limit-five-hour, 0, 1) * 100)}%";
                 selected: Usage.open;
                 height: Theme.chip;
                 y: (parent.height - self.height) / 2;
@@ -640,7 +643,7 @@ export component TopBar inherits Rectangle {
                     if Usage.open {
                         Usage.close();
                     } else {
-                        Session.show-usage();
+                        Shell.show-usage();
                     }
                 }
                 HorizontalLayout {

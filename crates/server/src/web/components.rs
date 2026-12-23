@@ -1,7 +1,7 @@
 //! The window's parts, laid out as the native window's (`ui/app.slint`'s `AppWindow`).
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::{PaneAction, WindowAction};
 use warte_core::present::model::{PlaceView, PromptKind, SideView};
 
 use super::View;
@@ -157,13 +157,13 @@ fn stop(
     }
     let covered = view.usage.peek().open || *settings.0.peek();
     if view.composer.peek().editing_queued && !covered {
-        view.act(Action::CancelEditQueuedPrompt);
+        view.pane(PaneAction::CancelEditQueuedPrompt);
         return;
     }
     let changes = view.changes.peek();
     if changes.open {
         if !changes.editing_comment && !covered {
-            view.act(Action::CloseChanges);
+            view.pane(PaneAction::CloseChanges);
         }
         return;
     }
@@ -173,7 +173,7 @@ fn stop(
         && view.draft.peek().is_empty()
         && !covered;
     if stops {
-        view.act(Action::Interrupt);
+        view.pane(PaneAction::Interrupt);
     }
 }
 
@@ -216,7 +216,7 @@ pub fn Window() -> Element {
                     }
                     Shortcut::Back => {
                         if view.nav.peek().can_back {
-                            view.act(Action::Back);
+                            view.act(WindowAction::Back);
                         }
                     }
                     Shortcut::Focus(area) => current = area,

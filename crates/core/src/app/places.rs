@@ -14,7 +14,7 @@ use crate::settings;
 use crate::sidebar;
 use crate::trust;
 
-use super::{Acting, App, Deleting, Location, PendingDelete, Reading, Redraw, SessionTarget};
+use super::{Acting, App, Deleting, Location, PendingDelete, Reading, SessionTarget};
 
 impl<F: Frontend> App<F> {
     pub(super) fn refresh_overview(&mut self) {
@@ -32,7 +32,7 @@ impl<F: Frontend> App<F> {
             home.as_deref(),
             &options,
         );
-        self.redraw.overview = true;
+        self.dirty.overview = true;
     }
 
     pub(super) fn touch_recent_project(&mut self, path: &Path) {
@@ -66,11 +66,12 @@ impl<F: Frontend> App<F> {
         if matches!(&self.location, Location::Machines) {
             self.machines.leave_page();
         }
-        if matches!(&self.location, Location::Session(_)) {
+        if !self.side_by_side_active() && matches!(&self.location, Location::Workspace) {
             self.leave();
-            self.watch = None;
-            self.chat.clear();
+            self.pane.watch = None;
+            self.pane.chat.clear();
             self.reset_session(None, None, self.default_backend);
+            self.clear_strip();
         }
         self.view.clear_selection();
         self.location = Location::Start;
@@ -81,7 +82,7 @@ impl<F: Frontend> App<F> {
         self.sessions.clear();
         self.load_overview();
         self.list_live();
-        self.redraw = Redraw::everything();
+        self.mark_all_dirty();
         self.view.focus_page();
     }
 
@@ -89,15 +90,18 @@ impl<F: Frontend> App<F> {
         if matches!(&self.location, Location::Machines) {
             self.machines.leave_page();
         }
-        if matches!(&self.location, Location::Session(_)) {
-            self.leave();
-            self.watch = None;
-            self.chat.clear();
+        if !self.side_by_side_active() {
+            if matches!(&self.location, Location::Workspace) {
+                self.leave();
+                self.pane.watch = None;
+                self.pane.chat.clear();
+                self.clear_strip();
+            }
+            // Reset backend/sign-in back to the default so "New session here" doesn't inherit
+            // `claude-api-key` or another backend from an earlier session.
+            self.reset_session(None, None, self.default_backend);
         }
         self.view.clear_selection();
-        // Reset backend/sign-in back to the default so "New session here" doesn't inherit
-        // `claude-api-key` or another backend from an earlier session.
-        self.reset_session(None, None, self.default_backend);
         self.touch_recent_project(&path);
         self.switch_project_sessions(&path);
         self.location = Location::Project(path);
@@ -107,7 +111,7 @@ impl<F: Frontend> App<F> {
         self.deleting = Deleting::Not;
         self.load_sessions();
         self.list_live();
-        self.redraw = Redraw::everything();
+        self.mark_all_dirty();
         self.view.focus_page();
     }
 
@@ -115,7 +119,14 @@ impl<F: Frontend> App<F> {
         match &self.location {
             Location::Start => {}
             Location::Project(_) | Location::Machines => self.open_start(),
-            Location::Session(cwd) => self.enter_project(cwd.clone()),
+            Location::Workspace => {
+                let folder = self.pane.folder.clone();
+                if folder.as_os_str().is_empty() {
+                    self.open_start();
+                } else {
+                    self.enter_project(folder);
+                }
+            }
         }
     }
 
@@ -131,16 +142,14 @@ impl<F: Frontend> App<F> {
                     .find(|hosted| hosted.id == hosted_id)
                     .cloned()
                 {
-                    if !hosted.attached {
-                        self.attach(&hosted);
+                    if let Some(pane_id) = self.pane_of_session(&hosted.session)
+                        && !self.pane_is_watched(pane_id)
+                    {
+                        self.focus_pane(pane_id);
                         return;
                     }
-                    if self.status.session_id.as_ref() == Some(&hosted.session)
-                        && self.watch.is_none()
-                    {
-                        self.location = Location::Session(hosted.cwd);
-                        self.redraw.overview = true;
-                        self.view.focus_composer();
+                    if !hosted.attached {
+                        self.attach(&hosted);
                         return;
                     }
                 }
@@ -149,21 +158,26 @@ impl<F: Frontend> App<F> {
             }
             overview::SessionRef::Session(session) => session,
         };
-        if self.location.cwd() != Some(folder.as_path()) {
+        if let Some(pane_id) = self.pane_of_session(&session)
+            && !self.pane_is_watched(pane_id)
+        {
+            self.focus_pane(pane_id);
+            return;
+        }
+        if self.active_folder() != Some(folder.as_path()) {
             self.switch_project_sessions(&folder);
-            self.location = Location::Session(folder);
+            self.open_session_in_folder(folder, session);
             self.load_sessions();
         } else {
-            self.location = Location::Session(folder);
+            self.open_session_in_folder(folder, session);
         }
-        self.open_session(session);
     }
 
     pub(super) fn next_waiting(&mut self) {
         let Some(first) = self.built_overview.waiting.first() else {
             return;
         };
-        let current = self.status.session_id.as_ref();
+        let current = self.pane.status.session_id.as_ref();
         let chosen = self
             .built_overview
             .waiting
@@ -220,11 +234,10 @@ impl<F: Frontend> App<F> {
                 }
                 self.view.new_project_created();
                 self.touch_recent_project(&path);
-                self.location = Location::Session(path);
                 self.sessions.clear();
+                self.open_new_in_folder(path, self.default_backend, provider::SignInWith::Account);
                 self.load_sessions();
                 self.load_overview();
-                self.new_session(self.default_backend, provider::SignInWith::Account);
             }
             Err(error) => self.view.set_new_project_error(&error.to_string()),
         }
@@ -243,7 +256,7 @@ impl<F: Frontend> App<F> {
     /// Keeps `self.sessions` when staying in `cwd`; otherwise seeds it from `self.overview` so
     /// `Earlier` never blanks out while `Read::Sessions` runs.
     pub(super) fn switch_project_sessions(&mut self, cwd: &Path) {
-        if self.location.cwd() == Some(cwd) {
+        if self.active_folder() == Some(cwd) {
             return;
         }
         self.sessions = self
@@ -255,7 +268,7 @@ impl<F: Frontend> App<F> {
 
     /// Lists the working directory's sessions anew, e.g. once a new one has its title.
     pub(super) fn load_sessions(&mut self) {
-        let Some(cwd) = self.location.cwd().map(Path::to_path_buf) else {
+        let Some(cwd) = self.active_folder().map(Path::to_path_buf) else {
             return;
         };
         // Those listed already are summed up again only if their transcript changed.
@@ -271,23 +284,18 @@ impl<F: Frontend> App<F> {
     }
 
     pub(super) fn sessions_listed(&mut self, cwd: &Path, sessions: Vec<SessionInfo>) {
-        if self.location.cwd() != Some(cwd) {
+        self.backfill_pane_titles(&sessions);
+        if self.active_folder() != Some(cwd) {
             return;
         }
-        if let Some(id) = &self.status.session_id
-            && let Some(session) = sessions.iter().find(|session| &session.id == id)
-            && self.watch.is_none()
-        {
-            self.status.title = Some(session.title.clone());
-        }
         self.sessions = sessions;
-        self.redraw.sessions = true;
+        self.dirty.sessions = true;
     }
 
     /// Starts a fresh session with `backend` that reviews the project's older sessions, proposes
     /// what to remove, and cleans up only after approval.
     pub(super) fn start_cleanup_session(&mut self, backend: provider::Backend) {
-        let Some(folder) = self.location.cwd().map(Path::to_path_buf) else {
+        let Some(folder) = self.active_folder().map(Path::to_path_buf) else {
             return;
         };
         let own = self.own_mark();
@@ -296,7 +304,7 @@ impl<F: Frontend> App<F> {
             live: &self.live,
             hosted: &self.hosted,
             saved: &self.sessions,
-            shown: self.status.session_id.as_ref(),
+            shown: self.pane.status.session_id.as_ref(),
             folder: &folder,
             filter: "",
             show_older: true,
@@ -337,7 +345,7 @@ impl<F: Frontend> App<F> {
             title: saved.title.clone(),
             backend: saved.backend,
         });
-        self.redraw.sessions = true;
+        self.dirty.sessions = true;
     }
 
     /// Sends the confirmed session deletion to the daemon.
@@ -349,7 +357,7 @@ impl<F: Frontend> App<F> {
                 return;
             }
         };
-        self.redraw.sessions = true;
+        self.dirty.sessions = true;
         if self.is_session_running(&pending.id) {
             self.deleting = Deleting::Failed("That session is still running.".to_owned());
             return;
@@ -368,19 +376,24 @@ impl<F: Frontend> App<F> {
             Ok(()) => {
                 self.deleting = Deleting::Not;
                 self.sessions.retain(|session| &session.id != id);
-                self.redraw.sessions = true;
+                self.dirty.sessions = true;
                 self.load_sessions();
                 self.load_overview();
             }
             Err(failure) => {
                 self.deleting = Deleting::Failed(failure.to_string());
-                self.redraw.sessions = true;
+                self.dirty.sessions = true;
             }
         }
     }
 
     fn is_session_running(&self, id: &SessionId) -> bool {
-        self.status.session_id.as_ref() == Some(id)
+        self.pane.shows_session(id)
+            || self.other_live.iter().any(|pane| pane.shows_session(id))
+            || self
+                .parked_panes
+                .iter()
+                .any(|parked| &parked.session_id == id)
             || self.live.iter().any(|live| &live.id == id)
             || self.hosted.iter().any(|hosted| &hosted.session == id)
     }

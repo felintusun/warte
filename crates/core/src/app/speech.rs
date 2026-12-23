@@ -3,7 +3,7 @@
 use super::App;
 use crate::chat::Body;
 use crate::ids::{DictationId, SpeechId};
-use crate::present::{Command, Frontend, Seat};
+use crate::present::{Frontend, Seat};
 use crate::settings;
 use crate::stt::{self, DictationState, SttDomain, SttEngine};
 use crate::tts::{self, Found, SpeechLanguage, SpeechState, TtsEngine};
@@ -223,7 +223,7 @@ impl<F: Frontend> App<F> {
     }
 
     pub(super) fn set_stt_project_topic(&mut self, topic: &str) {
-        let Some(folder) = self.location.cwd().map(std::path::Path::to_path_buf) else {
+        let Some(folder) = self.active_folder().map(std::path::Path::to_path_buf) else {
             return;
         };
         let trimmed = topic.trim().to_owned();
@@ -237,7 +237,7 @@ impl<F: Frontend> App<F> {
 
     /// Syncs the Settings "Project lingo" field with the active project's saved topic.
     pub(super) fn sync_stt_project_topic(&mut self) {
-        match self.location.cwd() {
+        match self.active_folder() {
             Some(folder) => {
                 let name = folder.file_name().map_or_else(
                     || folder.display().to_string(),
@@ -256,7 +256,7 @@ impl<F: Frontend> App<F> {
         if !domain_prompt.is_empty() {
             parts.push(domain_prompt.to_owned());
         }
-        if let Some(folder) = self.location.cwd() {
+        if let Some(folder) = self.active_folder() {
             if let Some(topic) = self.settings.stt_project_topic(folder) {
                 parts.push(topic.to_owned());
             }
@@ -470,7 +470,7 @@ impl<F: Frontend> App<F> {
             Ok(text) => {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    self.view.command(Command::AppendDraft(trimmed.to_owned()));
+                    self.append_draft(trimmed);
                     self.view.focus_composer();
                 }
             }
@@ -481,7 +481,7 @@ impl<F: Frontend> App<F> {
     }
 
     fn speak_entry_inner(&mut self, index: usize, report_problem: bool) {
-        let Some(entry) = self.chat.entries.get(index) else {
+        let Some(entry) = self.pane.chat.entries.get(index) else {
             return;
         };
         let text = tts::spoken_text(entry.copy_text());
@@ -522,7 +522,7 @@ impl<F: Frontend> App<F> {
     }
 
     fn last_turn_assistant_entry(&self) -> Option<usize> {
-        for (index, entry) in self.chat.entries.iter().enumerate().rev() {
+        for (index, entry) in self.pane.chat.entries.iter().enumerate().rev() {
             if entry.nested {
                 continue;
             }

@@ -2,7 +2,7 @@
 //! another process runs, watched; a folder not trusted yet; signing in to Claude Code.
 
 use dioxus::prelude::*;
-use warte_core::app::Action;
+use warte_core::app::{PaneAction, WindowAction};
 
 use crate::web::View;
 use crate::web::widgets::{Button, Icon, IconButton, Lucide, take_focus};
@@ -27,7 +27,7 @@ pub fn WatchBar() -> Element {
                     Button {
                         primary: true,
                         icon: Lucide::Copy,
-                        onclick: move |_| view.act(Action::ContinueHere),
+                        onclick: move |_| view.pane(PaneAction::ContinueHere),
                         "Continue here as a copy"
                     }
                 }
@@ -100,13 +100,13 @@ pub fn TrustBar() -> Element {
                     button {
                         class: "button",
                         onmounted: take_focus,
-                        onclick: move |_| view.act(Action::StartWithoutFolderSettings),
+                        onclick: move |_| view.pane(PaneAction::StartWithoutFolderSettings),
                         "Start without its settings"
                     }
                 }
                 Button {
                     primary: true,
-                    onclick: move |_| view.act(Action::TrustFolder),
+                    onclick: move |_| view.pane(PaneAction::TrustFolder),
                     "Trust this folder"
                 }
             }
@@ -133,17 +133,17 @@ pub fn SignInBar() -> Element {
                 IconButton {
                     icon: Lucide::Copy,
                     label: "Copy the command".to_owned(),
-                    onclick: move |_| view.act(Action::Copy(SIGN_IN_COMMAND.to_owned())),
+                    onclick: move |_| view.act(WindowAction::Copy(SIGN_IN_COMMAND.to_owned())),
                 }
             }
             div { class: "dock-bar-actions",
                 Button {
-                    onclick: move |_| view.act(Action::DismissSignIn),
+                    onclick: move |_| view.pane(PaneAction::DismissSignIn),
                     "Not now"
                 }
                 Button {
                     primary: true,
-                    onclick: move |_| view.act(Action::TrySignInAgain),
+                    onclick: move |_| view.pane(PaneAction::TrySignInAgain),
                     "Try again"
                 }
             }
