@@ -309,16 +309,18 @@ impl From<Error> for crate::ipc::StartFailure {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    #[test]
-    fn only_model_names_pass() {
-        assert!(model_name("opus").is_ok());
-        assert!(model_name("claude-sonnet-5-5[1m]").is_ok());
-        assert!(model_name("opencode/big-pickle").is_ok());
-        assert!(model_name("--dangerously-skip-permissions").is_err());
-        assert!(model_name("haiku; rm -rf ~").is_err());
-        assert!(model_name("").is_err());
+    #[test_case("opus" => true)]
+    #[test_case("claude-sonnet-5-5[1m]" => true)]
+    #[test_case("opencode/big-pickle" => true)]
+    #[test_case("--dangerously-skip-permissions" => false)]
+    #[test_case("haiku; rm -rf ~" => false)]
+    #[test_case("" => false; "empty")]
+    fn only_model_names_pass(name: &str) -> bool {
+        model_name(name).is_ok()
     }
 
     #[test]

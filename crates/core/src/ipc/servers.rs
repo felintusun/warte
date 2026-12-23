@@ -241,7 +241,10 @@ impl Servers {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
+    use crate::ipc::DeviceName;
     use crate::ipc::pairing::{Demo, Fingerprint, Pairing};
 
     fn pairing(host: &str) -> Server {
@@ -408,33 +411,22 @@ mod tests {
         assert!(servers.last_reached("notebook").is_none());
     }
 
+    #[test_case("  notebook  " => Some("notebook".to_owned()); "trimmed")]
+    #[test_case("My Laptop" => Some("My Laptop".to_owned()); "two words")]
+    #[test_case(&"a".repeat(DeviceName::LONGEST) => Some("a".repeat(DeviceName::LONGEST)); "the longest")]
+    #[test_case(&"a".repeat(DeviceName::LONGEST + 1) => None; "too long")]
+    #[test_case("" => None; "empty")]
+    #[test_case("   " => None; "blank")]
+    #[test_case("box\x1b[31m" => None; "an escape sequence")]
+    #[test_case("box\nline" => None; "two lines")]
+    #[test_case("-demo" => None; "a flag")]
+    #[test_case("http://demo.local:7878" => None; "an address")]
+    fn a_servers_name_is_trimmed_and_checked(typed: &str) -> Option<String> {
+        Servers::valid_name(typed)
+    }
+
     #[test]
-    fn valid_name_rejects_control_chars_flags_addresses_and_short_codes() {
-        assert_eq!(
-            Servers::valid_name("  notebook  ").as_deref(),
-            Some("notebook")
-        );
-        assert_eq!(
-            Servers::valid_name("My Laptop").as_deref(),
-            Some("My Laptop")
-        );
-        assert_eq!(
-            Servers::valid_name(&"a".repeat(super::super::device::DeviceName::LONGEST)).as_deref(),
-            Some(
-                "a".repeat(super::super::device::DeviceName::LONGEST)
-                    .as_str()
-            )
-        );
-        assert!(Servers::valid_name("").is_none());
-        assert!(Servers::valid_name("   ").is_none());
-        assert!(
-            Servers::valid_name(&"a".repeat(super::super::device::DeviceName::LONGEST + 1))
-                .is_none()
-        );
-        assert!(Servers::valid_name("box\x1b[31m").is_none());
-        assert!(Servers::valid_name("box\nline").is_none());
-        assert!(Servers::valid_name("-demo").is_none());
-        assert!(Servers::valid_name("http://demo.local:7878").is_none());
+    fn a_short_code_is_no_servers_name() {
         let code = super::super::code::ShortCode::random(
             super::super::code::Slot::new(1).expect("slot 1"),
         )

@@ -92,6 +92,7 @@ embed-resource.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+test-case.workspace = true
 clap_mangen.workspace = true
 dunce.workspace = true
 

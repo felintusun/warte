@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use test_case::test_case;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -343,40 +344,18 @@ fn a_line_is_silent_from_whatever_it_last_said() {
     assert_eq!(heard.ends_at(), message + PING + SILENT);
 }
 
-#[test]
-fn origin_header_must_match_host_and_port() {
-    assert!(origin_matches_host(
-        "https://localhost:7878",
-        "localhost:7878"
-    ));
-    assert!(origin_matches_host(
-        "https://Desktop.Local:7878",
-        "desktop.local:7878"
-    ));
-    assert!(origin_matches_host("https://example.com", "example.com"));
-    assert!(origin_matches_host(
-        "https://example.com",
-        "example.com:443"
-    ));
-    assert!(origin_matches_host("https://[::1]:7878", "[::1]:7878"));
-
-    assert!(!origin_matches_host("null", "localhost:7878"));
-    assert!(!origin_matches_host(
-        "https://evil.example",
-        "localhost:7878"
-    ));
-    assert!(!origin_matches_host(
-        "https://localhost:9999",
-        "localhost:7878"
-    ));
-    assert!(!origin_matches_host(
-        "https://localhost:7878/path",
-        "localhost:7878"
-    ));
-    assert!(!origin_matches_host(
-        "javascript://localhost:7878",
-        "localhost:7878"
-    ));
+#[test_case("https://localhost:7878", "localhost:7878" => true; "the same")]
+#[test_case("https://Desktop.Local:7878", "desktop.local:7878" => true; "in capitals")]
+#[test_case("https://example.com", "example.com" => true; "no port")]
+#[test_case("https://example.com", "example.com:443" => true; "the default port")]
+#[test_case("https://[::1]:7878", "[::1]:7878" => true; "an ipv6 address")]
+#[test_case("null", "localhost:7878" => false; "null")]
+#[test_case("https://evil.example", "localhost:7878" => false; "another host")]
+#[test_case("https://localhost:9999", "localhost:7878" => false; "another port")]
+#[test_case("https://localhost:7878/path", "localhost:7878" => false; "a path")]
+#[test_case("javascript://localhost:7878", "localhost:7878" => false; "another scheme")]
+fn origin_header_must_match_host_and_port(origin: &str, host: &str) -> bool {
+    origin_matches_host(origin, host)
 }
 
 #[tokio::test]

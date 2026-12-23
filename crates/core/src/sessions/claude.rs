@@ -583,6 +583,7 @@ pub fn transcript_of(session: &Path, task: &crate::external::wire::SubagentTask)
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use test_case::test_case;
 
     use super::*;
 
@@ -753,17 +754,13 @@ mod tests {
         std::fs::remove_dir_all(&scratch).expect("the scratch folder goes");
     }
 
-    #[test]
-    fn backend_from_version_identifies_acp_inboxes() {
-        assert_eq!(
-            backend_from_version("warte-agy 0.1.0"),
-            Some(crate::provider::Backend::Agy)
-        );
-        assert_eq!(
-            backend_from_version("warte-opencode 0.1.0"),
-            Some(crate::provider::Backend::Opencode)
-        );
-        assert_eq!(backend_from_version("2.1.322"), None);
+    #[test_case("warte-agy 0.1.0" => Some(crate::provider::Backend::Agy))]
+    #[test_case("warte-opencode 0.1.0" => Some(crate::provider::Backend::Opencode))]
+    #[test_case("2.1.322" => None)]
+    fn backend_from_version_identifies_acp_inboxes(
+        version: &str,
+    ) -> Option<crate::provider::Backend> {
+        backend_from_version(version)
     }
 
     #[test]

@@ -2037,6 +2037,7 @@ pub enum Destination {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use test_case::test_case;
 
     use super::*;
 
@@ -2169,21 +2170,22 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_command_answered_by_claude_code_says_nothing_of_the_sign_in() {
-        let result = |line: Value| {
-            serde_json::from_value::<TurnResult>(line)
-                .expect("a result")
-                .reached_a_model()
-        };
-        assert!(result(json!({
+    #[test_case(
+        json!({
             "subtype": "success", "is_error": false,
             "modelUsage": { "claude-haiku": { "inputTokens": 1, "contextWindow": 1000 } },
-        })));
-        assert!(!result(json!({
-            "subtype": "success", "is_error": false, "modelUsage": {},
-        })));
-        assert!(!result(json!({ "subtype": "success", "is_error": true })));
+        }) => true;
+        "a model answered"
+    )]
+    #[test_case(
+        json!({ "subtype": "success", "is_error": false, "modelUsage": {} }) => false;
+        "no model used"
+    )]
+    #[test_case(json!({ "subtype": "success", "is_error": true }) => false; "an error")]
+    fn a_command_answered_by_claude_code_says_nothing_of_the_sign_in(line: Value) -> bool {
+        serde_json::from_value::<TurnResult>(line)
+            .expect("a result")
+            .reached_a_model()
     }
 
     #[test]
@@ -2714,13 +2716,16 @@ mod tests {
         }
     }
 
+    #[test_case("ee79c043-bfa7-44c0-82b6-509839a05c22" => true)]
+    #[test_case("--dangerously-skip-permissions" => false)]
+    #[test_case("../../../etc/passwd" => false)]
+    #[test_case("ee79c043-bfa7-44c0-82b6-509839a05c2" => false)]
+    fn only_uuids_are_session_ids(text: &str) -> bool {
+        SessionId::try_from(text.to_owned()).is_ok()
+    }
+
     #[test]
-    fn only_uuids_are_session_ids() {
-        let id = |text: &str| SessionId::try_from(text.to_owned()).is_ok();
-        assert!(id("ee79c043-bfa7-44c0-82b6-509839a05c22"));
-        assert!(!id("--dangerously-skip-permissions"));
-        assert!(!id("../../../etc/passwd"));
-        assert!(!id("ee79c043-bfa7-44c0-82b6-509839a05c2"));
+    fn a_session_id_is_checked_as_it_is_read() {
         let record = json!({ "sessionId": "--settings={}" });
         assert!(serde_json::from_value::<HashMap<String, SessionId>>(record).is_err());
     }

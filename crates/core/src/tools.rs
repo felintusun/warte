@@ -385,6 +385,7 @@ pub fn result_text(content: Option<&UserContent>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use test_case::test_case;
 
     #[test]
     fn long_paths_lose_their_middle() {
@@ -395,18 +396,18 @@ mod tests {
         assert_eq!(shortened_path(Path::new("/srv/app"), 24), "/srv/app");
     }
 
-    #[test]
-    fn a_card_keeps_the_file_name_of_a_long_path() {
-        let cwd = Path::new("/srv/project");
-        let short = |path: &str| short_path(Path::new(path), cwd);
-        assert_eq!(short("/srv/project/src/main.rs"), "src/main.rs");
+    #[test_case("/srv/project/src/main.rs", "src/main.rs"; "in the project")]
+    #[test_case(
+        "/var/tmp/claude-1000/-home-someone-code-a-project/0a1b2c3d/scratchpad/shell.png",
+        "/…/scratchpad/shell.png";
+        "long"
+    )]
+    #[test_case("/etc/hosts", "/etc/hosts"; "short")]
+    fn a_card_keeps_the_file_name_of_a_long_path(path: &str, shown: &str) {
         assert_eq!(
-            short(
-                "/var/tmp/claude-1000/-home-someone-code-a-project/0a1b2c3d/scratchpad/shell.png"
-            ),
-            "/…/scratchpad/shell.png"
+            short_path(Path::new(path), Path::new("/srv/project")),
+            shown
         );
-        assert_eq!(short("/etc/hosts"), "/etc/hosts");
     }
 
     #[test]
@@ -429,78 +430,49 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cards_read_claude_codes_inputs() {
-        let cwd = Path::new("/p");
-        let line = |name: ToolName, input: Value| {
-            let view = describe(&name, &input, cwd, Depth::Full);
-            (view.title, view.summary, view.detail)
-        };
-        assert_eq!(
-            line(
-                ToolName::Read,
-                json!({ "file_path": "/p/a.rs", "offset": 10, "limit": 5 })
-            ),
-            ("Read".into(), "a.rs  lines 10–15".into(), String::new())
-        );
-        assert_eq!(
-            line(
-                ToolName::Grep,
-                json!({ "pattern": "fn main", "path": "/p/src", "glob": "*.rs" })
-            ),
-            (
-                "Grep".into(),
-                "fn main  (*.rs)  in src".into(),
-                String::new()
-            )
-        );
-        assert_eq!(
-            line(
-                ToolName::Agent,
-                json!({ "description": "Look around", "prompt": "List the files.", "subagent_type": "Explore" })
-            ),
-            (
-                "Agent · Explore".into(),
-                "Look around".into(),
-                "List the files.".into()
-            )
-        );
-        assert_eq!(
-            line(
-                ToolName::WebFetch,
-                json!({ "url": "https://example.com", "prompt": "The title" })
-            ),
-            (
-                "WebFetch".into(),
-                "https://example.com".into(),
-                "The title".into()
-            )
-        );
-        assert_eq!(
-            line(
-                ToolName::TodoWrite,
-                json!({ "todos": [
-                    { "content": "Read", "status": "completed", "activeForm": "Reading" },
-                    { "content": "Write", "status": "in_progress", "activeForm": "Writing" },
-                ] })
-            ),
-            (
-                "TodoWrite".into(),
-                "2 items".into(),
-                "☑ Read\n◐ Write".into()
-            )
-        );
-        assert_eq!(
-            line(
-                ToolName::AskUserQuestion,
-                json!({ "questions": [{ "question": "Which?", "header": "Pick", "options": [], "multiSelect": false }] })
-            ),
-            ("Question".into(), "Which?".into(), String::new())
-        );
-        assert_eq!(
-            line(ToolName::Grep, json!({})),
-            ("Grep".into(), String::new(), String::new())
-        );
+    #[test_case(
+        &ToolName::Read,
+        &json!({ "file_path": "/p/a.rs", "offset": 10, "limit": 5 }),
+        ["Read", "a.rs  lines 10–15", ""];
+        "read"
+    )]
+    #[test_case(
+        &ToolName::Grep,
+        &json!({ "pattern": "fn main", "path": "/p/src", "glob": "*.rs" }),
+        ["Grep", "fn main  (*.rs)  in src", ""];
+        "grep"
+    )]
+    #[test_case(
+        &ToolName::Agent,
+        &json!({ "description": "Look around", "prompt": "List the files.", "subagent_type": "Explore" }),
+        ["Agent · Explore", "Look around", "List the files."];
+        "agent"
+    )]
+    #[test_case(
+        &ToolName::WebFetch,
+        &json!({ "url": "https://example.com", "prompt": "The title" }),
+        ["WebFetch", "https://example.com", "The title"];
+        "web fetch"
+    )]
+    #[test_case(
+        &ToolName::TodoWrite,
+        &json!({ "todos": [
+            { "content": "Read", "status": "completed", "activeForm": "Reading" },
+            { "content": "Write", "status": "in_progress", "activeForm": "Writing" },
+        ] }),
+        ["TodoWrite", "2 items", "☑ Read\n◐ Write"];
+        "to-dos"
+    )]
+    #[test_case(
+        &ToolName::AskUserQuestion,
+        &json!({ "questions": [{ "question": "Which?", "header": "Pick", "options": [], "multiSelect": false }] }),
+        ["Question", "Which?", ""];
+        "a question"
+    )]
+    #[test_case(&ToolName::Grep, &json!({}), ["Grep", "", ""]; "an empty input")]
+    fn cards_read_claude_codes_inputs(name: &ToolName, input: &Value, shown: [&str; 3]) {
+        let view = describe(name, input, Path::new("/p"), Depth::Full);
+        assert_eq!([view.title, view.summary, view.detail], shown);
     }
 
     #[test]

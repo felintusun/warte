@@ -166,6 +166,7 @@ fn reset_of_reached(report: &UsageReport) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use test_case::test_case;
 
     use super::*;
 
@@ -174,32 +175,40 @@ mod tests {
             .expect("a usage report")
     }
 
-    #[test]
-    fn a_turn_waits_for_the_last_reached_limit_to_reset() {
-        let both = report(&json!([
+    #[test_case(
+        &json!([
             { "kind": "session", "percent": 100.0, "resets_at": "2026-11-13T18:30:00Z", "scope": null },
             { "kind": "weekly_all", "percent": 100.0, "resets_at": "2026-11-15T09:00:00Z", "scope": null },
             { "kind": "weekly_scoped", "percent": 40.0, "resets_at": "2026-11-16T09:00:00Z", "scope": null },
-        ]));
-        assert_eq!(
-            reset_of_reached(&both),
-            Some("2026-11-15T09:00:00Z".parse().expect("a time"))
-        );
-        let session = report(&json!([
+        ]),
+        Some("2026-11-15T09:00:00Z");
+        "two reached"
+    )]
+    #[test_case(
+        &json!([
             { "kind": "session", "percent": 100.0, "resets_at": "2026-11-13T18:30:00Z", "scope": null },
             { "kind": "weekly_all", "percent": 85.0, "resets_at": "2026-11-15T09:00:00Z", "scope": null },
-        ]));
+        ]),
+        Some("2026-11-13T18:30:00Z");
+        "one reached"
+    )]
+    #[test_case(
+        &json!([{ "kind": "session", "percent": 99.0, "resets_at": "2026-11-13T18:30:00Z", "scope": null }]),
+        None;
+        "none reached"
+    )]
+    #[test_case(
+        &json!([{ "kind": "session", "percent": 100.0, "resets_at": null, "scope": null }]),
+        None;
+        "no time said"
+    )]
+    fn a_turn_waits_for_the_last_reached_limit_to_reset(
+        limits: &serde_json::Value,
+        reset: Option<&str>,
+    ) {
         assert_eq!(
-            reset_of_reached(&session),
-            Some("2026-11-13T18:30:00Z".parse().expect("a time"))
+            reset_of_reached(&report(limits)),
+            reset.map(|time| time.parse().expect("a time"))
         );
-        let none_reached = report(&json!([
-            { "kind": "session", "percent": 99.0, "resets_at": "2026-11-13T18:30:00Z", "scope": null },
-        ]));
-        assert_eq!(reset_of_reached(&none_reached), None);
-        let unsaid = report(&json!([
-            { "kind": "session", "percent": 100.0, "resets_at": null, "scope": null },
-        ]));
-        assert_eq!(reset_of_reached(&unsaid), None);
     }
 }

@@ -96,6 +96,8 @@ fn is_safe_static_svg(svg: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     fn test_palette() -> DiagramPalette {
@@ -128,12 +130,10 @@ mod tests {
         assert!(render_svg_safe(&huge, test_palette()).is_none());
     }
 
-    #[test]
-    fn unsafe_svg_markup_is_rejected() {
-        assert!(!is_safe_static_svg("<svg><script>alert(1)</script></svg>"));
-        assert!(!is_safe_static_svg("<svg><foreignObject/></svg>"));
-        assert!(!is_safe_static_svg(
-            "<svg><image href=\"https://evil.example/x.png\"/></svg>"
-        ));
+    #[test_case("<svg><script>alert(1)</script></svg>"; "a script")]
+    #[test_case("<svg><foreignObject/></svg>"; "a foreign object")]
+    #[test_case("<svg><image href=\"https://evil.example/x.png\"/></svg>"; "an image elsewhere")]
+    fn unsafe_svg_markup_is_rejected(svg: &str) {
+        assert!(!is_safe_static_svg(svg));
     }
 }

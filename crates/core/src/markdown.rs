@@ -628,6 +628,8 @@ pub fn sanitize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     #[test]
@@ -662,14 +664,11 @@ mod tests {
         assert!(!text.contains("\\\n"), "no hard break in {text:?}");
     }
 
-    #[test]
-    fn slint_is_given_the_hard_breaks_it_needs() {
-        assert_eq!(
-            spaced_for_slint("one\n\ntwo\n\n- x\n\nthree"),
-            "one\n\n\\\ntwo\n\n- x\n\n\\\nthree"
-        );
-        assert_eq!(spaced_for_slint("alone"), "alone");
-        assert_eq!(spaced_for_slint(""), "");
+    #[test_case("one\n\ntwo\n\n- x\n\nthree", "one\n\n\\\ntwo\n\n- x\n\n\\\nthree"; "between paragraphs")]
+    #[test_case("alone", "alone"; "one paragraph")]
+    #[test_case("", ""; "empty")]
+    fn slint_is_given_the_hard_breaks_it_needs(markdown: &str, spaced: &str) {
+        assert_eq!(spaced_for_slint(markdown), spaced);
     }
 
     #[test]
@@ -714,49 +713,53 @@ mod tests {
 
     // The cases are GitHub Flavored Markdown 0.29's examples 621–631, with `https://` for
     // `www.`, which the window doesn't link.
-    #[test]
-    fn a_bare_address_is_a_link_without_its_trailing_punctuation() {
-        assert_eq!(
-            links_in("Visit https://www.commonmark.org/help for more information."),
-            ["https://www.commonmark.org/help"]
-        );
-        assert_eq!(
-            links_in("Visit https://www.commonmark.org/a.b."),
-            ["https://www.commonmark.org/a.b"]
-        );
-        assert_eq!(
-            links_in("https://www.google.com/search?q=Markup+(business)"),
-            ["https://www.google.com/search?q=Markup+(business)"]
-        );
-        assert_eq!(
-            links_in("https://www.google.com/search?q=Markup+(business)))"),
-            ["https://www.google.com/search?q=Markup+(business)"]
-        );
-        assert_eq!(
-            links_in("(https://www.google.com/search?q=Markup+(business))"),
-            ["https://www.google.com/search?q=Markup+(business)"]
-        );
-        assert_eq!(
-            links_in("https://www.google.com/search?q=(business))+ok"),
-            ["https://www.google.com/search?q=(business))+ok"]
-        );
-        assert_eq!(
-            links_in("https://www.google.com/search?q=commonmark&hl=en"),
-            ["https://www.google.com/search?q=commonmark&hl=en"]
-        );
-        assert_eq!(
-            links_in("https://www.commonmark.org/he<lp"),
-            ["https://www.commonmark.org/he"]
-        );
-        assert_eq!(
-            links_in(
-                "http://commonmark.org and https://encrypted.google.com/search?q=Markup+(business)"
-            ),
-            [
-                "http://commonmark.org",
-                "https://encrypted.google.com/search?q=Markup+(business)"
-            ]
-        );
+    #[test_case(
+        "Visit https://www.commonmark.org/help for more information.",
+        &["https://www.commonmark.org/help"];
+        "in a sentence"
+    )]
+    #[test_case(
+        "Visit https://www.commonmark.org/a.b.",
+        &["https://www.commonmark.org/a.b"];
+        "before a full stop"
+    )]
+    #[test_case(
+        "https://www.google.com/search?q=Markup+(business)",
+        &["https://www.google.com/search?q=Markup+(business)"];
+        "brackets of its own"
+    )]
+    #[test_case(
+        "https://www.google.com/search?q=Markup+(business)))",
+        &["https://www.google.com/search?q=Markup+(business)"];
+        "brackets too many"
+    )]
+    #[test_case(
+        "(https://www.google.com/search?q=Markup+(business))",
+        &["https://www.google.com/search?q=Markup+(business)"];
+        "in brackets"
+    )]
+    #[test_case(
+        "https://www.google.com/search?q=(business))+ok",
+        &["https://www.google.com/search?q=(business))+ok"];
+        "a bracket inside"
+    )]
+    #[test_case(
+        "https://www.google.com/search?q=commonmark&hl=en",
+        &["https://www.google.com/search?q=commonmark&hl=en"];
+        "an ampersand"
+    )]
+    #[test_case(
+        "https://www.commonmark.org/he<lp",
+        &["https://www.commonmark.org/he"];
+        "before an angle bracket"
+    )]
+    #[test_case(
+        "http://commonmark.org and https://encrypted.google.com/search?q=Markup+(business)",
+        &["http://commonmark.org", "https://encrypted.google.com/search?q=Markup+(business)"];
+        "two of them"
+    )]
+    fn a_bare_address_is_a_link_without_its_trailing_punctuation(text: &str, links: &[&str]) {
+        assert_eq!(links_in(text), links);
     }
 
     #[test]

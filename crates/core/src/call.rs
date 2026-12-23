@@ -188,6 +188,8 @@ impl AcpCall {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     fn call(kind: Option<AcpKind>, diffs: Vec<Diff>) -> AcpCall {
@@ -210,24 +212,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_call_is_summed_up_by_its_kind_and_what_it_changes() {
-        assert_eq!(
-            call(Some(AcpKind::Execute), Vec::new()).kind(),
-            ToolKind::Command
-        );
-        assert_eq!(
-            call(Some(AcpKind::Edit), vec![diff(Some("old"))]).kind(),
-            ToolKind::Edit
-        );
-        assert_eq!(
-            call(Some(AcpKind::Edit), vec![diff(None)]).kind(),
-            ToolKind::Write
-        );
-        assert_eq!(call(None, vec![diff(None)]).kind(), ToolKind::Write);
-        assert_eq!(
-            call(Some(AcpKind::Think), Vec::new()).kind(),
-            ToolKind::Other
-        );
+    #[test_case(Some(AcpKind::Execute), Vec::new() => ToolKind::Command)]
+    #[test_case(Some(AcpKind::Edit), vec![diff(Some("old"))] => ToolKind::Edit)]
+    #[test_case(Some(AcpKind::Edit), vec![diff(None)] => ToolKind::Write)]
+    #[test_case(None, vec![diff(None)] => ToolKind::Write)]
+    #[test_case(Some(AcpKind::Think), Vec::new() => ToolKind::Other)]
+    fn a_call_is_summed_up_by_its_kind_and_what_it_changes(
+        kind: Option<AcpKind>,
+        diffs: Vec<Diff>,
+    ) -> ToolKind {
+        call(kind, diffs).kind()
     }
 }

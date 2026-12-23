@@ -940,6 +940,8 @@ fn parse_opencode_agents(stdout: &str) -> Result<Vec<DefaultOption>, ProbeError>
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     fn scratch(label: &str) -> PathBuf {
@@ -1130,30 +1132,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
-    #[test]
-    fn agy_startup_mode_matches_cli_defaults() {
-        assert_eq!(agy_startup_mode_from(&AgyUserSettings::default()), "auto");
-        assert_eq!(
-            agy_startup_mode_from(&AgyUserSettings {
-                tool_permission: Some("strict".to_owned()),
-                ..AgyUserSettings::default()
-            }),
-            "default"
-        );
-        assert_eq!(
-            agy_startup_mode_from(&AgyUserSettings {
-                agent_mode: Some(String::new()),
-                ..AgyUserSettings::default()
-            }),
-            "default"
-        );
-        assert_eq!(
-            agy_startup_mode_from(&AgyUserSettings {
-                agent_mode: Some("accept-edits".to_owned()),
-                ..AgyUserSettings::default()
-            }),
-            "accept-edits"
-        );
+    #[test_case(None, None, "auto"; "nothing set")]
+    #[test_case(Some("strict"), None, "default"; "a tool permission")]
+    #[test_case(None, Some(""), "default"; "an empty mode")]
+    #[test_case(None, Some("accept-edits"), "accept-edits"; "a mode")]
+    fn agy_startup_mode_matches_cli_defaults(
+        tool_permission: Option<&str>,
+        agent_mode: Option<&str>,
+        mode: &str,
+    ) {
+        let settings = AgyUserSettings {
+            tool_permission: tool_permission.map(str::to_owned),
+            agent_mode: agent_mode.map(str::to_owned),
+            ..AgyUserSettings::default()
+        };
+        assert_eq!(agy_startup_mode_from(&settings), mode);
     }
 
     #[test]

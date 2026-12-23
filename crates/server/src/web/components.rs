@@ -337,18 +337,20 @@ fn Session() -> Element {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
+    use super::Area::{Conversation, Side, Writing};
     use super::*;
 
-    #[test]
-    fn f6_goes_round_the_areas_shown() {
-        use Area::{Conversation, Side, Writing};
-        assert_eq!(next_area(Some(Conversation), true, false), Writing);
-        assert_eq!(next_area(Some(Writing), true, false), Conversation);
-        assert_eq!(next_area(Some(Writing), true, true), Side);
-        assert_eq!(next_area(Some(Side), true, true), Conversation);
-        assert_eq!(next_area(Some(Conversation), false, false), Writing);
-        assert_eq!(next_area(Some(Conversation), false, true), Side);
-        assert_eq!(next_area(None, true, false), Conversation);
-        assert_eq!(next_area(Some(Side), true, false), Conversation);
+    #[test_case(Some(Conversation), true, false => Writing)]
+    #[test_case(Some(Writing), true, false => Conversation)]
+    #[test_case(Some(Writing), true, true => Side)]
+    #[test_case(Some(Side), true, true => Conversation)]
+    #[test_case(Some(Conversation), false, false => Writing)]
+    #[test_case(Some(Conversation), false, true => Side)]
+    #[test_case(None, true, false => Conversation)]
+    #[test_case(Some(Side), true, false => Conversation)]
+    fn f6_goes_round_the_areas_shown(from: Option<Area>, forward: bool, side_shown: bool) -> Area {
+        next_area(from, forward, side_shown)
     }
 }

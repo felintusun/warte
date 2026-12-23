@@ -1531,21 +1531,23 @@ pub enum LocalAct {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
+    #[test_case("  my app " => Ok("my app".to_owned()); "trimmed")]
+    #[test_case("..." => Ok("...".to_owned()); "three dots")]
+    #[test_case(" \t" => Err(NotAProjectName::Empty); "blank")]
+    #[test_case("a/b" => Err(NotAProjectName::Slash); "a path")]
+    #[test_case("/" => Err(NotAProjectName::Slash); "the root")]
+    #[test_case(".." => Err(NotAProjectName::Dots); "the parent")]
+    #[test_case("." => Err(NotAProjectName::Dots); "the folder itself")]
+    fn a_project_name_is_one_folder(typed: &str) -> Result<String, NotAProjectName> {
+        ProjectName::try_from(typed.to_owned()).map(|name| name.to_string())
+    }
+
     #[test]
-    fn a_project_name_is_one_folder() {
-        let name = |typed: &str| ProjectName::try_from(typed.to_owned());
-        assert_eq!(
-            name("  my app ").map(|name| name.to_string()),
-            Ok("my app".to_owned())
-        );
-        assert_eq!(name(" \t"), Err(NotAProjectName::Empty));
-        assert_eq!(name("a/b"), Err(NotAProjectName::Slash));
-        assert_eq!(name("/"), Err(NotAProjectName::Slash));
-        assert_eq!(name(".."), Err(NotAProjectName::Dots));
-        assert_eq!(name("."), Err(NotAProjectName::Dots));
-        assert_eq!(name("..."), Ok(ProjectName("...".to_owned())));
+    fn a_project_name_is_checked_as_it_arrives() {
         let arrived: Result<ProjectName, _> = serde_json::from_str("\"..\"");
         assert!(arrived.is_err());
     }

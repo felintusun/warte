@@ -470,6 +470,7 @@ mod manual;
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory as _, Parser as _};
+    use test_case::test_case;
 
     use super::*;
 
@@ -500,6 +501,16 @@ mod tests {
         }
     }
 
+    #[test_case("--resume"; "no id")]
+    // Ids end up on claude's command line: one that reads as an option is refused.
+    #[test_case("--resume --dangerously-skip-permissions"; "an option for an id")]
+    #[test_case("--resume ../../etc/x"; "a path for an id")]
+    #[test_case("--bogus"; "no such option")]
+    #[test_case("--permission-mode sometimes"; "no such mode")]
+    fn wrong_arguments_are_refused(line: &str) {
+        assert!(args(line).is_err());
+    }
+
     #[test]
     fn arguments_read_like_claudes() {
         let id = "ee79c043-bfa7-44c0-82b6-509839a05c22";
@@ -513,12 +524,6 @@ mod tests {
         assert_eq!(parsed.resume, SessionId::try_from(id.to_owned()).ok());
         assert_eq!(parsed.dir.as_deref(), Some(folder.as_str()));
         assert_eq!(parsed.prompt.as_deref(), Some("hello"));
-        assert!(args("--resume").is_err());
-        // Ids end up on claude's command line: one that reads as an option is refused.
-        assert!(args("--resume --dangerously-skip-permissions").is_err());
-        assert!(args("--resume ../../etc/x").is_err());
-        assert!(args("--bogus").is_err());
-        assert!(args("--permission-mode sometimes").is_err());
         assert!(args(&format!("{folder} hello extra")).is_err());
         let joined = args("--model=opus --permission-mode=acceptEdits").expect("valid arguments");
         assert_eq!(joined.model.as_deref(), Some("opus"));

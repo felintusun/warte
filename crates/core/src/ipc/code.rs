@@ -242,6 +242,8 @@ pub(crate) fn generator() -> impl bolero::generator::ValueGenerator<Output = Sho
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     fn code(text: &str) -> ShortCode {
@@ -283,34 +285,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn what_isnt_a_code_says_why() {
-        let refused = |text: &str| text.parse::<ShortCode>().err();
-        assert_eq!(refused("acorn-ember"), Some(NotAShortCode::Shape));
-        assert_eq!(refused("7-acorn"), Some(NotAShortCode::Shape));
-        assert_eq!(refused("7-acorn-ember-zoom"), Some(NotAShortCode::Shape));
-        assert_eq!(refused(""), Some(NotAShortCode::Shape));
-        assert_eq!(
-            refused("0-acorn-ember"),
-            Some(NotAShortCode::Slot(NotASlot))
-        );
-        assert_eq!(
-            refused("100-acorn-ember"),
-            Some(NotAShortCode::Slot(NotASlot))
-        );
-        assert_eq!(
-            refused("x-acorn-ember"),
-            Some(NotAShortCode::Slot(NotASlot))
-        );
-        assert_eq!(
-            refused("7-acron-ember"),
-            Some(NotAShortCode::Word("acron".to_owned()))
-        );
-        assert_eq!(
-            refused("7-castle-ember"),
-            Some(NotAShortCode::Word("castle".to_owned()))
-        );
-        assert_eq!(refused("7-acorn-t-shirt"), Some(NotAShortCode::Shape));
+    #[test_case("acorn-ember" => Some(NotAShortCode::Shape))]
+    #[test_case("7-acorn" => Some(NotAShortCode::Shape))]
+    #[test_case("7-acorn-ember-zoom" => Some(NotAShortCode::Shape))]
+    #[test_case("7-acorn-t-shirt" => Some(NotAShortCode::Shape))]
+    #[test_case("" => Some(NotAShortCode::Shape); "empty")]
+    #[test_case("0-acorn-ember" => Some(NotAShortCode::Slot(NotASlot)))]
+    #[test_case("100-acorn-ember" => Some(NotAShortCode::Slot(NotASlot)))]
+    #[test_case("x-acorn-ember" => Some(NotAShortCode::Slot(NotASlot)))]
+    #[test_case("7-acron-ember" => Some(NotAShortCode::Word("acron".to_owned())))]
+    #[test_case("7-castle-ember" => Some(NotAShortCode::Word("castle".to_owned())))]
+    fn what_isnt_a_code_says_why(text: &str) -> Option<NotAShortCode> {
+        text.parse::<ShortCode>().err()
     }
 
     #[test]

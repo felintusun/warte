@@ -187,21 +187,17 @@ pub enum DevicesRefused {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    #[test]
-    fn a_name_is_trimmed_and_bounded() {
-        assert_eq!(
-            DeviceName::parse("  Pixel 8 ").map(|name| name.as_str().to_owned()),
-            Ok("Pixel 8".to_owned())
-        );
-        assert_eq!(DeviceName::parse("   "), Err(NotADeviceName));
-        assert_eq!(DeviceName::parse("a\nb"), Err(NotADeviceName));
-        assert!(DeviceName::parse(&"x".repeat(DeviceName::LONGEST)).is_ok());
-        assert_eq!(
-            DeviceName::parse(&"x".repeat(DeviceName::LONGEST + 1)),
-            Err(NotADeviceName)
-        );
+    #[test_case("  Pixel 8 " => Ok("Pixel 8".to_owned()); "trimmed")]
+    #[test_case("   " => Err(NotADeviceName); "blank")]
+    #[test_case("a\nb" => Err(NotADeviceName); "two lines")]
+    #[test_case(&"x".repeat(DeviceName::LONGEST) => Ok("x".repeat(DeviceName::LONGEST)); "the longest")]
+    #[test_case(&"x".repeat(DeviceName::LONGEST + 1) => Err(NotADeviceName); "too long")]
+    fn a_name_is_trimmed_and_bounded(typed: &str) -> Result<String, NotADeviceName> {
+        DeviceName::parse(typed).map(|name| name.as_str().to_owned())
     }
 
     #[test]

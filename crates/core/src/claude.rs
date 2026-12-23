@@ -188,11 +188,24 @@ pub fn output_of_line(line: String) -> agent::Output {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    #[test]
-    fn a_result_or_request_the_window_cant_read_is_told_as_lost() {
-        let lost = |line: &str| match output_of_line(line.to_owned()) {
+    #[test_case(
+        r#"{"type":"result","subtype":"success","is_error":"no"}"#
+        => Some(agent::Lost::Result);
+        "a result"
+    )]
+    #[test_case(
+        r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":7}}"#
+        => Some(agent::Lost::Request(RequestId::try_from("r1".to_owned()).expect("request id")));
+        "a request"
+    )]
+    #[test_case(r#"{"type":"assistant","message":5}"# => None; "another message")]
+    #[test_case("not JSON at all" => None; "no json")]
+    fn a_result_or_request_the_window_cant_read_is_told_as_lost(line: &str) -> Option<agent::Lost> {
+        match output_of_line(line.to_owned()) {
             agent::Output::Unreadable { lost, .. } => Some(lost),
             agent::Output::Log(_) => None,
             other @ (agent::Output::Started { .. }
@@ -202,21 +215,11 @@ mod tests {
             | agent::Output::Waking { .. }
             | agent::Output::Woke { .. }
             | agent::Output::Ended(_)) => panic!("{line} read as {other:?}"),
-        };
-        assert_eq!(
-            lost(r#"{"type":"result","subtype":"success","is_error":"no"}"#),
-            Some(agent::Lost::Result)
-        );
-        assert_eq!(
-            lost(
-                r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":7}}"#
-            ),
-            Some(agent::Lost::Request(
-                RequestId::try_from("r1".to_owned()).expect("request id")
-            ))
-        );
-        assert_eq!(lost(r#"{"type":"assistant","message":5}"#), None);
-        assert_eq!(lost("not JSON at all"), None);
+        }
+    }
+
+    #[test]
+    fn a_result_without_a_cost_is_read() {
         assert!(matches!(
             output_of_line(
                 r#"{"type":"result","subtype":"success","result":"ok","total_cost_usd":null}"#

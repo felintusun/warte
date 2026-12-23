@@ -94,6 +94,8 @@ pub fn id_number(id: &SessionId, at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     #[test]
@@ -128,21 +130,12 @@ mod tests {
         assert!(names.len() > 195, "only {} names of 200", names.len());
     }
 
-    #[test]
-    fn a_project_is_named_after_its_folder() {
-        assert_eq!(
-            project_part(Path::new("/code/claude_but_sane")),
-            "claude-but-sane"
-        );
-        assert_eq!(
-            project_part(Path::new("/code/My Project.v2")),
-            "my-project-v2"
-        );
-        assert_eq!(
-            project_part(Path::new("/code/a-very-long-project-name-indeed")),
-            "a-very-long-project"
-        );
-        assert_eq!(project_part(Path::new("/home/someone/文档")), "project");
-        assert_eq!(project_part(Path::new("/")), "project");
+    #[test_case("/code/claude_but_sane", "claude-but-sane"; "underscores")]
+    #[test_case("/code/My Project.v2", "my-project-v2"; "capitals, a space and a dot")]
+    #[test_case("/code/a-very-long-project-name-indeed", "a-very-long-project"; "a long name")]
+    #[test_case("/home/someone/文档", "project"; "no ascii")]
+    #[test_case("/", "project"; "the root")]
+    fn a_project_is_named_after_its_folder(folder: &str, name: &str) {
+        assert_eq!(project_part(Path::new(folder)), name);
     }
 }

@@ -1658,6 +1658,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use strum::IntoEnumIterator;
+    use test_case::test_case;
 
     use super::changes_view::turn_facts;
     use super::menus::mode_menu;
@@ -1763,24 +1764,21 @@ mod tests {
         assert_eq!(presenter.transcript.asked_index, -1);
     }
 
-    #[test]
-    fn a_turns_facts_read_short() {
-        let turn = |duration_ms, tokens_in, tokens_out| chat::TurnEnd {
+    #[test_case(Some(18_400), 24_149, 312 => "Turn 3 · 18 s · 24.1k tokens in, 312 out")]
+    #[test_case(Some(125_000), 999, 1_050 => "Turn 3 · 2 min 5 s · 999 tokens in, 1.1k out")]
+    #[test_case(None, 0, 0 => "Turn 3 · 0 tokens in, 0 out")]
+    fn a_turns_facts_read_short(
+        duration_ms: Option<u64>,
+        tokens_in: u64,
+        tokens_out: u64,
+    ) -> String {
+        turn_facts(&chat::TurnEnd {
             number: 3,
             duration_ms,
             tokens_in,
             tokens_out,
             changed: None,
-        };
-        assert_eq!(
-            turn_facts(&turn(Some(18_400), 24_149, 312)),
-            "Turn 3 · 18 s · 24.1k tokens in, 312 out"
-        );
-        assert_eq!(
-            turn_facts(&turn(Some(125_000), 999, 1_050)),
-            "Turn 3 · 2 min 5 s · 999 tokens in, 1.1k out"
-        );
-        assert_eq!(turn_facts(&turn(None, 0, 0)), "Turn 3 · 0 tokens in, 0 out");
+        })
     }
 
     #[test]
@@ -1832,13 +1830,13 @@ mod tests {
         assert_eq!(ticked, 0);
     }
 
-    #[test]
-    fn a_question_is_answered_by_a_pick_or_by_writing() {
-        assert!(!answered(&[false, false], ""));
-        assert!(answered(&[false, true], ""));
-        assert!(answered(&[false, false], "neither, build it in CI"));
-        assert!(!answered(&[false, false], "  \n"));
-        assert!(!answered(&[], ""));
+    #[test_case(&[false, false], "" => false; "nothing picked")]
+    #[test_case(&[false, true], "" => true; "a pick")]
+    #[test_case(&[false, false], "neither, build it in CI" => true; "written")]
+    #[test_case(&[false, false], "  \n" => false; "only blanks written")]
+    #[test_case(&[], "" => false; "nothing to pick")]
+    fn a_question_is_answered_by_a_pick_or_by_writing(picked: &[bool], written: &str) -> bool {
+        answered(picked, written)
     }
 
     #[test]
@@ -1862,50 +1860,56 @@ mod tests {
         assert_eq!(command.summary_reads_as, tools::Writing::Code);
     }
 
-    #[test]
-    fn a_rule_to_remember_reads_as_claude_codes_dialog_says_it() {
-        let cwd = Path::new("/work/app");
-        let label = |suggestion: serde_json::Value| {
-            let suggestion: wire::Suggestion =
-                serde_json::from_value(suggestion).expect("a suggestion");
-            always_label(&suggestion, cwd)
-        };
-        let bash = |content: &str| serde_json::json!({"toolName": "Bash", "ruleContent": content});
-        assert_eq!(
-            label(serde_json::json!({
-                "type": "addRules", "destination": "localSettings",
-                "rules": [bash("npm test:*")],
-            })),
-            "Yes, and don't ask again for npm test commands in /work/app"
-        );
-        assert_eq!(
-            label(serde_json::json!({
-                "type": "addRules", "destination": "session",
-                "rules": [bash("cargo build:*"), bash("cargo test:*"), bash("ls")],
-            })),
-            "Yes, and don't ask again for cargo build, cargo test, and ls commands in /work/app"
-        );
-        assert_eq!(
-            label(serde_json::json!({
-                "type": "addRules", "destination": "userSettings",
-                "rules": [{"toolName": "WebFetch", "ruleContent": "domain:docs.rs"}],
-            })),
-            "Yes, and don't ask again for docs.rs in any project (user settings)"
-        );
-        assert_eq!(
-            label(serde_json::json!({
-                "type": "setMode", "mode": "acceptEdits", "destination": "session",
-            })),
-            "Yes, and switch to accept edits (auto-approve file edits and common file commands) \
-             for this session"
-        );
-        assert_eq!(
-            label(serde_json::json!({
-                "type": "addDirectories", "destination": "session",
-                "directories": ["/srv/a", "/srv/b"],
-            })),
-            "Yes, and always allow access to /srv/a and /srv/b from this project"
-        );
+    #[test_case(
+        serde_json::json!({
+            "type": "addRules", "destination": "localSettings",
+            "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}],
+        })
+        => "Yes, and don't ask again for npm test commands in /work/app";
+        "one command"
+    )]
+    #[test_case(
+        serde_json::json!({
+            "type": "addRules", "destination": "session",
+            "rules": [
+                {"toolName": "Bash", "ruleContent": "cargo build:*"},
+                {"toolName": "Bash", "ruleContent": "cargo test:*"},
+                {"toolName": "Bash", "ruleContent": "ls"},
+            ],
+        })
+        => "Yes, and don't ask again for cargo build, cargo test, and ls commands in /work/app";
+        "three commands"
+    )]
+    #[test_case(
+        serde_json::json!({
+            "type": "addRules", "destination": "userSettings",
+            "rules": [{"toolName": "WebFetch", "ruleContent": "domain:docs.rs"}],
+        })
+        => "Yes, and don't ask again for docs.rs in any project (user settings)";
+        "a site"
+    )]
+    #[test_case(
+        serde_json::json!({
+            "type": "setMode", "mode": "acceptEdits", "destination": "session",
+        })
+        => "Yes, and switch to accept edits (auto-approve file edits and common file commands) \
+            for this session";
+        "a mode"
+    )]
+    #[test_case(
+        serde_json::json!({
+            "type": "addDirectories", "destination": "session",
+            "directories": ["/srv/a", "/srv/b"],
+        })
+        => "Yes, and always allow access to /srv/a and /srv/b from this project";
+        "two folders"
+    )]
+    fn a_rule_to_remember_reads_as_claude_codes_dialog_says_it(
+        suggestion: serde_json::Value,
+    ) -> String {
+        let suggestion: wire::Suggestion =
+            serde_json::from_value(suggestion).expect("a suggestion");
+        always_label(&suggestion, Path::new("/work/app"))
     }
 
     #[test]
@@ -2005,19 +2009,20 @@ mod tests {
         assert!(!prompt.takes_feedback);
     }
 
-    #[test]
-    fn background_tasks_are_counted_by_kind() {
-        assert_eq!(tasks_summary(&[]), "");
-        assert_eq!(tasks_summary(&[wire::TaskKind::LocalBash]), "1 command");
-        assert_eq!(
-            tasks_summary(&[
-                wire::TaskKind::LocalBash,
-                wire::TaskKind::LocalAgent,
-                wire::TaskKind::Other,
-                wire::TaskKind::RemoteAgent,
-            ]),
-            "2 agents, 1 command, 1 task"
-        );
+    #[test_case(&[] => ""; "none")]
+    #[test_case(&[wire::TaskKind::LocalBash] => "1 command"; "one")]
+    #[test_case(
+        &[
+            wire::TaskKind::LocalBash,
+            wire::TaskKind::LocalAgent,
+            wire::TaskKind::Other,
+            wire::TaskKind::RemoteAgent,
+        ]
+        => "2 agents, 1 command, 1 task";
+        "several kinds"
+    )]
+    fn background_tasks_are_counted_by_kind(kinds: &[wire::TaskKind]) -> String {
+        tasks_summary(kinds)
     }
 
     fn task(kind: &str, agent: Option<&str>, description: &str) -> wire::BackgroundTask {
@@ -2096,11 +2101,11 @@ mod tests {
         assert_eq!(with(Some("Reading the parser")).1, "Reading the parser");
     }
 
-    #[test]
-    fn durations_read_briefly() {
-        assert_eq!(duration_text(45_000), "45s");
-        assert_eq!(duration_text(192_000), "3m 12s");
-        assert_eq!(duration_text(3_840_000), "1h 4m");
+    #[test_case(45_000 => "45s")]
+    #[test_case(192_000 => "3m 12s")]
+    #[test_case(3_840_000 => "1h 4m")]
+    fn durations_read_briefly(milliseconds: u64) -> String {
+        duration_text(milliseconds)
     }
 
     #[test]
@@ -2109,14 +2114,14 @@ mod tests {
         assert!((fraction_of(5, 0) - 1.0).abs() < 1e-6);
     }
 
-    #[test]
-    fn counts_are_short() {
-        assert_eq!(short_count(950), "950");
-        assert_eq!(short_count(1_000), "1k");
-        assert_eq!(short_count(4_250), "4.2k");
-        assert_eq!(short_count(45_300), "45k");
-        assert_eq!(short_count(1_000_000), "1M");
-        assert_eq!(short_count(1_250_000), "1.2M");
+    #[test_case(950 => "950")]
+    #[test_case(1_000 => "1k")]
+    #[test_case(4_250 => "4.2k")]
+    #[test_case(45_300 => "45k")]
+    #[test_case(1_000_000 => "1M")]
+    #[test_case(1_250_000 => "1.2M")]
+    fn counts_are_short(count: u64) -> String {
+        short_count(count)
     }
 
     #[derive(Default)]

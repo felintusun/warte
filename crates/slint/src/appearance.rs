@@ -123,12 +123,14 @@ fn kde_points() -> Option<f32> {
 #[cfg(target_os = "linux")]
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    #[test]
-    fn gnome_font_names_end_in_their_size() {
-        assert_eq!(font_points("Adwaita Sans 11"), Some(11.0));
-        assert_eq!(font_points("Cantarell 10.5"), Some(10.5));
-        assert_eq!(font_points("Sans"), None);
+    #[test_case("Adwaita Sans 11", Some(11.0))]
+    #[test_case("Cantarell 10.5", Some(10.5))]
+    #[test_case("Sans", None)]
+    fn gnome_font_names_end_in_their_size(name: &str, points: Option<f32>) {
+        assert_eq!(font_points(name), points);
     }
 }

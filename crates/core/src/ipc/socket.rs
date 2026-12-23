@@ -342,6 +342,8 @@ fn closed_or(error: std::io::Error) -> Error {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use test_case::test_case;
+
     use super::*;
     use crate::ipc::{FromDaemon, MAX_FRAME, MAX_MESSAGE, ToDaemon};
 
@@ -353,32 +355,17 @@ mod tests {
         Folder { fd, path }
     }
 
-    #[test]
-    fn a_window_is_the_program_beside_the_daemon() {
-        let daemon = Path::new("/home/someone/warte/target/release/wartend");
-        let window = Path::new("/home/someone/warte/target/release/warten");
-        let replaced = Path::new("/home/someone/warte/target/release/warten (deleted)");
-        let daemon_replaced = Path::new("/home/someone/warte/target/release/wartend (deleted)");
-        assert!(is_window_of(window, daemon));
-        assert!(is_window_of(replaced, daemon));
-        assert!(is_window_of(window, daemon_replaced));
-        assert!(
-            is_window_of(daemon, daemon),
-            "the daemon's own program is ours too"
-        );
-        assert!(
-            is_window_of(daemon, window),
-            "wartend asks a daemon that runs as `warten --daemon`"
-        );
-        assert!(!is_window_of(Path::new("/usr/bin/python3"), daemon));
-        assert!(!is_window_of(
-            Path::new("/home/someone/warte/target/debug/warten"),
-            daemon
-        ));
-        assert!(!is_window_of(
-            Path::new("/usr/bin/warten"),
-            Path::new("/usr/lib/warte/wartend")
-        ));
+    #[test_case("/warte/release/warten", "/warte/release/wartend" => true; "beside it")]
+    #[test_case("/warte/release/warten (deleted)", "/warte/release/wartend" => true; "a replaced window")]
+    #[test_case("/warte/release/warten", "/warte/release/wartend (deleted)" => true; "a replaced daemon")]
+    #[test_case("/warte/release/wartend", "/warte/release/wartend" => true; "the daemons own program")]
+    // wartend asks a daemon that runs as `warten --daemon`.
+    #[test_case("/warte/release/wartend", "/warte/release/warten" => true; "wartend asking a window")]
+    #[test_case("/usr/bin/python3", "/warte/release/wartend" => false; "another program")]
+    #[test_case("/warte/debug/warten", "/warte/release/wartend" => false; "another build")]
+    #[test_case("/usr/bin/warten", "/usr/lib/warte/wartend" => false; "another folder")]
+    fn a_window_is_the_program_beside_the_daemon(window: &str, daemon: &str) -> bool {
+        is_window_of(Path::new(window), Path::new(daemon))
     }
 
     #[test]

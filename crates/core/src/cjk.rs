@@ -153,74 +153,48 @@ fn is_han(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    #[test]
-    fn a_texts_language_comes_from_its_script() {
-        let han = CjkLanguage::TraditionalChinese;
-        let language = |text| CjkText::of(text, han).map(|cjk| cjk.language);
-        assert_eq!(
-            language("このテストは CI でだけ失敗します"),
-            Some(CjkLanguage::Japanese)
-        );
-        assert_eq!(language("ﾃｽﾄ"), Some(CjkLanguage::Japanese));
-        assert_eq!(
-            language("테스트가 실패합니다 (失敗)"),
-            Some(CjkLanguage::Korean)
-        );
-        assert_eq!(language("測試失敗"), Some(han));
-        // A guest keeps its language, for its glyph shapes.
-        assert_eq!(
-            language("The word テスト means test, as you may know"),
-            Some(CjkLanguage::Japanese)
-        );
-        assert_eq!(language("cargo test fails"), None);
-        assert_eq!(language("「」。、"), None);
+    #[test_case("このテストは CI でだけ失敗します" => Some(CjkLanguage::Japanese); "kana")]
+    #[test_case("ﾃｽﾄ" => Some(CjkLanguage::Japanese); "half width kana")]
+    #[test_case("테스트가 실패합니다 (失敗)" => Some(CjkLanguage::Korean); "hangul")]
+    #[test_case("測試失敗" => Some(CjkLanguage::TraditionalChinese); "han alone")]
+    // A guest keeps its language, for its glyph shapes.
+    #[test_case("The word テスト means test, as you may know" => Some(CjkLanguage::Japanese); "a guest")]
+    #[test_case("cargo test fails" => None; "latin")]
+    #[test_case("「」。、" => None; "punctuation")]
+    fn a_texts_language_comes_from_its_script(text: &str) -> Option<CjkLanguage> {
+        CjkText::of(text, CjkLanguage::TraditionalChinese).map(|cjk| cjk.language)
     }
 
-    #[test]
-    fn cjk_is_the_main_script_by_its_share_of_letters_outside_code() {
-        let han = CjkLanguage::SimplifiedChinese;
-        let standing = |text| CjkText::of(text, han).map(|cjk| cjk.standing);
-        assert_eq!(
-            standing("Use the 漢字 field for names"),
-            Some(Standing::Guest)
-        );
-        // Half as many CJK characters as other letters is where they become the main script.
-        assert_eq!(standing("漢字漢字漢 abcdefghijk"), Some(Standing::Guest));
-        assert_eq!(standing("漢字漢字漢字 abcdefghijkl"), Some(Standing::Main));
-        assert_eq!(
-            standing("`cargo test --workspace` を実行すると `src/main.rs` のテストが失敗します"),
-            Some(Standing::Main)
-        );
-        assert_eq!(
-            standing(
-                "テストが失敗します:\n```rust\nfn main() { println!(\"hello world, this is long\"); }\n```"
-            ),
-            Some(Standing::Main)
-        );
+    #[test_case("Use the 漢字 field for names" => Some(Standing::Guest); "a word")]
+    // Half as many CJK characters as other letters is where they become the main script.
+    #[test_case("漢字漢字漢 abcdefghijk" => Some(Standing::Guest); "under half")]
+    #[test_case("漢字漢字漢字 abcdefghijkl" => Some(Standing::Main); "half")]
+    #[test_case(
+        "`cargo test --workspace` を実行すると `src/main.rs` のテストが失敗します"
+        => Some(Standing::Main);
+        "beside inline code"
+    )]
+    #[test_case(
+        "テストが失敗します:\n```rust\nfn main() { println!(\"hello world, this is long\"); }\n```"
+        => Some(Standing::Main);
+        "before a code block"
+    )]
+    fn cjk_is_the_main_script_by_its_share_of_letters_outside_code(text: &str) -> Option<Standing> {
+        CjkText::of(text, CjkLanguage::SimplifiedChinese).map(|cjk| cjk.standing)
     }
 
-    #[test]
-    fn a_locale_names_its_cjk_language() {
-        assert_eq!(
-            CjkLanguage::of_locale("ja_JP.UTF-8"),
-            Some(CjkLanguage::Japanese)
-        );
-        assert_eq!(
-            CjkLanguage::of_locale("zh_TW.UTF-8"),
-            Some(CjkLanguage::TraditionalChinese)
-        );
-        assert_eq!(
-            CjkLanguage::of_locale("zh-Hant"),
-            Some(CjkLanguage::TraditionalChinese)
-        );
-        assert_eq!(
-            CjkLanguage::of_locale("zh_CN.UTF-8"),
-            Some(CjkLanguage::SimplifiedChinese)
-        );
-        assert_eq!(CjkLanguage::of_locale("ko_KR"), Some(CjkLanguage::Korean));
-        assert_eq!(CjkLanguage::of_locale("de_DE.UTF-8"), None);
-        assert_eq!(CjkLanguage::of_locale("en_GB.UTF-8"), None);
+    #[test_case("ja_JP.UTF-8" => Some(CjkLanguage::Japanese))]
+    #[test_case("zh_TW.UTF-8" => Some(CjkLanguage::TraditionalChinese))]
+    #[test_case("zh-Hant" => Some(CjkLanguage::TraditionalChinese))]
+    #[test_case("zh_CN.UTF-8" => Some(CjkLanguage::SimplifiedChinese))]
+    #[test_case("ko_KR" => Some(CjkLanguage::Korean))]
+    #[test_case("de_DE.UTF-8" => None)]
+    #[test_case("en_GB.UTF-8" => None)]
+    fn a_locale_names_its_cjk_language(locale: &str) -> Option<CjkLanguage> {
+        CjkLanguage::of_locale(locale)
     }
 }

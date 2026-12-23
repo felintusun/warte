@@ -238,6 +238,7 @@ mod tests {
     use std::io::Cursor;
 
     use image::{DynamicImage, ImageFormat};
+    use test_case::test_case;
 
     use super::*;
     use crate::decode::{SENT_VISUAL_TOKENS, sent_size};
@@ -255,13 +256,16 @@ mod tests {
         bytes.into_inner()
     }
 
+    #[test_case(1920, 1080 => (1920, 1080))]
+    #[test_case(2000, 1500 => (2000, 1500))]
+    #[test_case(3840, 2160 => (2576, 1449))]
+    #[test_case(200, 200 => (200, 200))]
+    fn images_are_scaled_as_the_vision_docs_say(width: u32, height: u32) -> (u32, u32) {
+        sent_size(width, height)
+    }
+
     #[test]
-    fn images_are_scaled_as_the_vision_docs_say() {
-        assert_eq!(sent_size(1920, 1080), (1920, 1080));
-        assert_eq!(sent_size(2000, 1500), (2000, 1500));
-        assert_eq!(sent_size(3840, 2160), (2576, 1449));
-        assert_eq!(sent_size(200, 200), (200, 200));
-        // Within the long edge, but more tokens than taken: scaled to fit those.
+    fn an_image_within_the_long_edge_is_scaled_to_the_tokens_taken() {
         let (width, height) = sent_size(2400, 2400);
         assert!(width.div_ceil(28) * height.div_ceil(28) <= SENT_VISUAL_TOKENS);
         assert_eq!(width, height);

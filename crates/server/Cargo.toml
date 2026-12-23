@@ -58,6 +58,7 @@ embed-resource.workspace = true
 
 [dev-dependencies]
 clap_mangen.workspace = true
+test-case.workspace = true
 
 [features]
 default = []

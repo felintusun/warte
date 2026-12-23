@@ -908,21 +908,23 @@ fn break_line(text: &str, from: i32, to: i32) -> LineBreak {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    fn broken(text: &str, from: i32, to: i32) -> (String, i32) {
+    #[test_case("ab", 1, 1 => ("a\nb".to_owned(), 2); "at the caret")]
+    #[test_case("abcd", 3, 1 => ("a\nd".to_owned(), 2); "over a selection")]
+    #[test_case("", 0, 0 => ("\n".to_owned(), 1); "an empty draft")]
+    // 今 is three bytes: an offset inside it goes before it.
+    #[test_case("今日", 4, 4 => ("今\n日".to_owned(), 4); "inside the second character")]
+    #[test_case("今日", 2, 2 => ("\n今日".to_owned(), 1); "inside the first character")]
+    #[test_case("ab", 99, -5 => ("\n".to_owned(), 1); "outside the draft")]
+    fn a_line_break_replaces_the_selection_at_the_caret(
+        text: &str,
+        from: i32,
+        to: i32,
+    ) -> (String, i32) {
         let LineBreak { text, caret } = break_line(text, from, to);
         (text.into(), caret)
-    }
-
-    #[test]
-    fn a_line_break_replaces_the_selection_at_the_caret() {
-        assert_eq!(broken("ab", 1, 1), ("a\nb".to_owned(), 2));
-        assert_eq!(broken("abcd", 3, 1), ("a\nd".to_owned(), 2));
-        assert_eq!(broken("", 0, 0), ("\n".to_owned(), 1));
-        // 今 is three bytes: an offset inside it goes before it.
-        assert_eq!(broken("今日", 4, 4), ("今\n日".to_owned(), 4));
-        assert_eq!(broken("今日", 2, 2), ("\n今日".to_owned(), 1));
-        assert_eq!(broken("ab", 99, -5), ("\n".to_owned(), 1));
     }
 }

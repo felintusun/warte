@@ -1482,44 +1482,30 @@ pub fn strip_ansi(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use test_case::test_case;
 
     use super::*;
 
-    #[test]
-    fn a_prompt_that_starts_with_a_tag_is_a_prompt() {
-        for prompt in [
-            "<Esc> doesn't close the menu",
-            "<pasted_content>a log</pasted_content> what does this say?",
-            "Why does <command-name>/clear</command-name> show up in my transcript?",
-            "Print <bash-input>ls</bash-input> literally",
-        ] {
-            assert_eq!(UserText::of(prompt), UserText::Prompt(prompt), "{prompt}");
-        }
-        for for_model in [
-            "<task-notification><task-id>t1</task-id></task-notification>",
-            "<system-reminder>Remember</system-reminder>",
-            "<local-command-caveat>Caveat</local-command-caveat>",
-            "<fork-boilerplate>You are a worker fork.</fork-boilerplate>",
-        ] {
-            assert_eq!(UserText::of(for_model), UserText::ForModel, "{for_model}");
-        }
-        assert_eq!(
-            UserText::of(
-                "<command-message>clear</command-message>\n<command-name>/clear</command-name>\n<command-args></command-args>"
-            ),
-            UserText::Command {
-                name: "/clear",
-                args: ""
-            }
-        );
-        assert_eq!(
-            UserText::of("<bash-input>ls</bash-input>"),
-            UserText::Shell("ls")
-        );
-        assert_eq!(
-            UserText::of("<local-command-stdout>Done</local-command-stdout>"),
-            UserText::Stdout("Done")
-        );
+    #[test_case("<Esc> doesn't close the menu")]
+    #[test_case("<pasted_content>a log</pasted_content> what does this say?")]
+    #[test_case("Why does <command-name>/clear</command-name> show up in my transcript?")]
+    #[test_case("Print <bash-input>ls</bash-input> literally")]
+    fn a_prompt_with_a_tag_is_a_prompt(prompt: &str) {
+        assert_eq!(UserText::of(prompt), UserText::Prompt(prompt));
+    }
+
+    #[test_case("<task-notification><task-id>t1</task-id></task-notification>" => UserText::ForModel)]
+    #[test_case("<system-reminder>Remember</system-reminder>" => UserText::ForModel)]
+    #[test_case("<local-command-caveat>Caveat</local-command-caveat>" => UserText::ForModel)]
+    #[test_case("<fork-boilerplate>You are a worker fork.</fork-boilerplate>" => UserText::ForModel)]
+    #[test_case(
+        "<command-message>clear</command-message>\n<command-name>/clear</command-name>\n<command-args></command-args>"
+        => UserText::Command { name: "/clear", args: "" }
+    )]
+    #[test_case("<bash-input>ls</bash-input>" => UserText::Shell("ls"))]
+    #[test_case("<local-command-stdout>Done</local-command-stdout>" => UserText::Stdout("Done"))]
+    fn claude_codes_own_tags_are_read(text: &str) -> UserText<'_> {
+        UserText::of(text)
     }
 
     fn stream(chat: &mut Chat, event: Value) {

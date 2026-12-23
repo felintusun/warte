@@ -3309,6 +3309,8 @@ fn child_sessions<'a>(
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::asks::answered;
     use super::composer::{argument_hint, normalized, provisional_title, shell_command};
     use super::folder_trust::{Held, TrustAnswer};
@@ -5134,13 +5136,16 @@ mod tests {
         assert!(matches!(&gate, TrustGate::Checking { held: Some(held), .. } if *held == prompt()));
     }
 
+    #[test_case("!ls -a", Some("ls -a"); "a command")]
+    #[test_case("！ls", Some("ls"); "a full width mark")]
+    #[test_case("![screenshot](shot.png) why is this blank?", None; "an image")]
+    #[test_case("hi! there", None; "a mark further on")]
+    fn a_draft_is_a_shell_command_by_how_it_starts(draft: &str, command: Option<&str>) {
+        assert_eq!(shell_command(&normalized(draft)), command);
+    }
+
     #[test]
-    fn a_draft_is_read_by_how_it_starts() {
-        let shell = |draft: &str| shell_command(&normalized(draft)).map(str::to_owned);
-        assert_eq!(shell("!ls -a"), Some("ls -a".to_owned()));
-        assert_eq!(shell("！ls"), Some("ls".to_owned()));
-        assert_eq!(shell("![screenshot](shot.png) why is this blank?"), None);
-        assert_eq!(shell("hi! there"), None);
+    fn a_full_width_mark_is_read_only_at_the_start() {
         assert_eq!(normalized("／clear"), "/clear");
         assert_eq!(normalized("今日は！"), "今日は！");
         assert!(matches!(
@@ -5149,94 +5154,70 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn silence_is_told_while_an_answer_is_awaited() {
-        let half_a_minute_on = Duration::from_millis(31_400);
-        assert_eq!(
-            gone_quiet(&Doing::Starting, false, half_a_minute_on),
-            Some(Duration::from_secs(31))
-        );
-        assert_eq!(
-            gone_quiet(
-                &Doing::Silent(Duration::from_secs(31)),
-                false,
-                Duration::from_secs(45)
-            ),
-            Some(Duration::from_secs(45))
-        );
-        assert_eq!(
-            gone_quiet(&Doing::Starting, false, Duration::from_secs(29)),
-            None
-        );
-        assert_eq!(gone_quiet(&Doing::Starting, true, half_a_minute_on), None);
-        assert_eq!(
-            gone_quiet(&Doing::Compacting, false, half_a_minute_on),
-            None
-        );
-        assert_eq!(gone_quiet(&Doing::Nothing, false, half_a_minute_on), None);
-        let retry = Retry {
-            attempt: 2,
-            most: 10,
-            status: None,
-            cause: wire::RetryCause::Unknown,
-        };
-        assert_eq!(
-            gone_quiet(&Doing::Retrying(retry), false, half_a_minute_on),
-            None
-        );
-    }
-
-    #[test]
-    fn a_retry_says_why() {
-        let retry = |status, cause| Retry {
+    const fn third_retry(status: Option<u16>, cause: wire::RetryCause) -> Retry {
+        Retry {
             attempt: 3,
             most: 10,
             status,
             cause,
-        };
-        assert_eq!(
-            retry(None, wire::RetryCause::Unknown).to_string(),
-            "Retrying 3/10 · no connection to the API"
-        );
-        assert_eq!(
-            retry(Some(529), wire::RetryCause::Overloaded).to_string(),
-            "Retrying 3/10 · the API is overloaded"
-        );
-        assert_eq!(
-            retry(Some(502), wire::RetryCause::ServerError).to_string(),
-            "Retrying 3/10 · the API answered 502"
-        );
+        }
     }
 
-    #[test]
-    fn a_command_hints_what_it_takes_until_something_follows() {
+    const HALF_A_MINUTE_ON: Duration = Duration::from_millis(31_400);
+
+    #[test_case(&Doing::Starting, false, HALF_A_MINUTE_ON => Some(Duration::from_secs(31)); "starting")]
+    #[test_case(
+        &Doing::Silent(Duration::from_secs(31)), false, Duration::from_secs(45)
+        => Some(Duration::from_secs(45));
+        "silent for longer"
+    )]
+    #[test_case(&Doing::Starting, false, Duration::from_secs(29) => None; "too soon")]
+    #[test_case(&Doing::Starting, true, HALF_A_MINUTE_ON => None; "asking you")]
+    #[test_case(&Doing::Compacting, false, HALF_A_MINUTE_ON => None; "compacting")]
+    #[test_case(&Doing::Nothing, false, HALF_A_MINUTE_ON => None; "nothing under way")]
+    #[test_case(
+        &Doing::Retrying(third_retry(None, wire::RetryCause::Unknown)), false, HALF_A_MINUTE_ON
+        => None;
+        "retrying"
+    )]
+    fn silence_is_told_while_an_answer_is_awaited(
+        doing: &Doing,
+        asking: bool,
+        quiet: Duration,
+    ) -> Option<Duration> {
+        gone_quiet(doing, asking, quiet)
+    }
+
+    #[test_case(None, wire::RetryCause::Unknown => "Retrying 3/10 · no connection to the API")]
+    #[test_case(Some(529), wire::RetryCause::Overloaded => "Retrying 3/10 · the API is overloaded")]
+    #[test_case(Some(502), wire::RetryCause::ServerError => "Retrying 3/10 · the API answered 502")]
+    fn a_retry_says_why(status: Option<u16>, cause: wire::RetryCause) -> String {
+        third_retry(status, cause).to_string()
+    }
+
+    #[test_case("/compact ", "[instructions]"; "the command and a space")]
+    #[test_case("/compact", ""; "no space yet")]
+    #[test_case("/compact k", ""; "something follows")]
+    #[test_case("/compact  ", ""; "two spaces")]
+    #[test_case("/cost ", ""; "takes nothing")]
+    #[test_case("/unknown ", ""; "no such command")]
+    #[test_case("compact ", ""; "no slash")]
+    fn a_command_hints_what_it_takes_until_something_follows(draft: &str, hint: &str) {
         let commands: Vec<wire::CommandInfo> = serde_json::from_value(serde_json::json!([
             { "name": "compact", "argumentHint": "[instructions]" },
             { "name": "cost" },
         ]))
         .expect("commands");
-        assert_eq!(argument_hint("/compact ", &commands), "[instructions]");
-        assert_eq!(argument_hint("/compact", &commands), "");
-        assert_eq!(argument_hint("/compact k", &commands), "");
-        assert_eq!(argument_hint("/compact  ", &commands), "");
-        assert_eq!(argument_hint("/cost ", &commands), "");
-        assert_eq!(argument_hint("/unknown ", &commands), "");
-        assert_eq!(argument_hint("compact ", &commands), "");
+        assert_eq!(argument_hint(draft, &commands), hint);
     }
 
-    #[test]
-    fn the_first_prompt_names_a_session() {
-        assert_eq!(
-            provisional_title("\n  Fix the flaky test \nin CI"),
-            Some("Fix the flaky test")
-        );
-        assert_eq!(
-            provisional_title("このテストを直して"),
-            Some("このテストを直して")
-        );
-        assert_eq!(provisional_title("/compact keep the plan"), None);
-        assert_eq!(provisional_title("／clear"), None);
-        assert_eq!(provisional_title(" \n "), None);
+    #[test_case("\n  Fix the flaky test \nin CI" => Some("Fix the flaky test"); "its first line")]
+    #[test_case("このテストを直して" => Some("このテストを直して"); "japanese")]
+    #[test_case("/compact keep the plan" => None; "a command")]
+    #[test_case("／clear" => None; "a command with a full width slash")]
+    #[test_case(" \n " => None; "blank")]
+    fn the_first_prompt_names_a_session(prompt: &str) -> Option<&str> {
+        provisional_title(prompt)
     }
 
     #[test]
