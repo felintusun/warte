@@ -417,6 +417,11 @@ export global Changes {
     // What the snapshots left out, why there are none, or that they are being read.
     in property <string> note;
     in property <[ChangedFile]> files;
+    // How many of the files you marked reviewed (and that haven't changed since).
+    in property <int> reviewed;
+    // The files listed before and after the one shown, by their `index`; -1 at either end.
+    in property <int> previous-file: -1;
+    in property <int> next-file: -1;
     // The file shown, and its diff.
     in property <string> file-path;
     in property <bool> file-is-markdown;
@@ -539,6 +544,9 @@ export global Nav {
 // The settings page, over the conversation or page (Ctrl+,).
 export global Preferences {
     in-out property <bool> open;
+    // Letters move and act in the diff and the Markdown review (J, K, N, P, C, R, [ and ]).
+    in property <bool> single-keys: true;
+    callback set-single-keys(bool);
     // Opens Settings directly on the Speech tab (triggered by clicking the disabled mic button).
     in-out property <bool> open-to-speech;
     in property <SendKey> send-key;

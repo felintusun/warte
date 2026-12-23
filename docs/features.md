@@ -129,8 +129,13 @@ turn says its number, how long it took and the tokens it sent and got, then what
   script would change it; "between turns" when it changed outside any turn.
 - **Mark reviewed:** the mark stays until the file changes again, then the file says "changed
   since". Press **Reviewed** again to take the mark off.
-- **Comments:** comment on any line of a diff. **Send to Claude** sends them together, each with
-  its file, its line's number and the line.
+- **Comments:** comment on any line of a diff with the button that shows beside its numbers as you
+  point at it or move to it. **Send to Claude** sends them together, each with its file, its
+  line's number and the line.
+- **The keyboard:** the diff is one stop for Tab. Up and Down (or J and K) move from line to line,
+  N and P to the next and previous change, ] and [ to the next and previous file. Enter or C
+  comments on the line, Delete takes its comment off, R marks the file reviewed. Letters can be
+  turned off in Settings, under Sessions.
 
 Files `.gitignore` names, `.git`, repositories and worktrees inside the folder, binary files and
 files over 1 MiB are left out, and the view says how many. Only sessions Warte runs are looked

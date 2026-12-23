@@ -661,6 +661,8 @@ pub enum Action {
     PeerMessages(settings::PeerMessages),
     /// Turns desktop notifications when another session waits for you on or off.
     Notifications(bool),
+    /// Turns letters without a modifier in the diff and the Markdown review on or off.
+    SingleKeyShortcuts(bool),
     /// Sets the editor folders open in, by its place among those offered.
     ChooseEditor(usize),
     /// Turns opt-in speech output (TTS) on or off.
@@ -1769,6 +1771,7 @@ impl<F: Frontend> App<F> {
         view.set_send_key(settings.send_with);
         view.set_peer_messages(settings.peer_messages);
         view.set_notifications(settings.notifications);
+        view.set_single_key_shortcuts(settings.single_key_shortcuts);
         view.set_han_language(settings.han_language());
         let editor_choices =
             open_in::Choices::reached(&self.found_editors, settings.editor.as_ref(), &self.reached);
@@ -2477,6 +2480,10 @@ impl<F: Frontend> App<F> {
                 self.settings.notifications = enabled;
                 self.view.set_notifications(enabled);
                 self.change_settings(settings::Change::Notifications(enabled));
+            }
+            Action::SingleKeyShortcuts(enabled) => {
+                self.view.set_single_key_shortcuts(enabled);
+                self.change_settings(settings::Change::SingleKeyShortcuts(enabled));
             }
             Action::ChooseEditor(index) => self.choose_editor(index),
             Action::TtsEnabled(enabled) => self.set_tts_enabled(enabled),
@@ -7057,6 +7064,21 @@ mod tests {
         test.drain_seats();
         test.send(Event::Action(Action::OpenInEditor));
         assert_eq!(test.drain_seats(), []);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn single_key_shortcuts_start_on_and_are_kept_when_turned_off() {
+        let mut test = TestApp::start(None, Settings::default());
+        test.app.begin(Vec::new(), Vec::new(), None, None, None);
+        assert!(test.latest_preferences().single_keys);
+
+        test.send(Event::Action(Action::SingleKeyShortcuts(false)));
+        assert!(!test.latest_preferences().single_keys);
+        assert!(test.drain_seats().iter().any(|seat| matches!(
+            seat,
+            Seat::KeepSetting(settings::Change::SingleKeyShortcuts(false))
+        )));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

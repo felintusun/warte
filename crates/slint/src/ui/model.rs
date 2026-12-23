@@ -705,6 +705,8 @@ impl ToSlint for present::DiffRow {
             styled: self.styled.to_slint(images),
             comment: self.comment.to_slint(images),
             editing: self.editing.to_slint(images),
+            previous_hunk: self.previous_hunk.to_slint(images),
+            next_hunk: self.next_hunk.to_slint(images),
         }
     }
 }
@@ -1762,6 +1764,15 @@ pub(super) fn apply_changes(
         Some(_) => {}
         None => global.set_files(new.files.to_slint(images)),
     }
+    if old.is_none_or(|old| old.reviewed != new.reviewed) {
+        global.set_reviewed(new.reviewed.to_slint(images));
+    }
+    if old.is_none_or(|old| old.previous_file != new.previous_file) {
+        global.set_previous_file(new.previous_file.to_slint(images));
+    }
+    if old.is_none_or(|old| old.next_file != new.next_file) {
+        global.set_next_file(new.next_file.to_slint(images));
+    }
     if old.is_none_or(|old| old.file_path != new.file_path) {
         global.set_file_path(new.file_path.to_slint(images));
     }
@@ -1957,6 +1968,9 @@ pub(super) fn apply_preferences(
     images: &Drawing,
 ) {
     let global = window.global::<slint_ui::Preferences>();
+    if old.is_none_or(|old| old.single_keys != new.single_keys) {
+        global.set_single_keys(new.single_keys.to_slint(images));
+    }
     if old.is_none_or(|old| old.send_key != new.send_key) {
         global.set_send_key(new.send_key.to_slint(images));
     }

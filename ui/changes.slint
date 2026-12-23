@@ -5,7 +5,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, DiffRow, DiffRowKind } from "types.slint";
-import { Changes, Session } from "state.slint";
+import { Changes, Preferences, Session } from "state.slint";
 import { Caption, Icon, IconButton, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 
@@ -125,30 +125,119 @@ component FileRow inherits Pressable {
     }
 }
 
+// A line of the diff as one item of a list: the line the keyboard is on (`current`) is the
+// diff's one Tab stop, and only it, a hovered line or a line with a comment shows the comment
+// button. Enter or C comments on the line, Delete removes its comment.
 component DiffRowView inherits VerticalLayout {
     in property <DiffRow> diff-line;
     in property <int> index;
+    in property <int> count;
     in property <length> number-width;
-    // The editor kept or dropped its comment, taking the focus with it: the line's comment
-    // button, made inside its `if`, takes it back.
+    in property <bool> current;
+    // The diff has the keyboard: the current line takes the focus, also as it is made.
+    in property <bool> keyboard;
+    // The line took the focus, from a click or the keyboard, or gave it up.
+    callback picked;
+    callback left;
+    property <bool> commentable: root.diff-line.kind != DiffRowKind.gap;
+    // The pointer is on the comment button, in the gutter before the numbers.
+    property <bool> on-button: root.commentable && hover.has-hover
+        && hover.mouse-x < Theme.space-xs + 24px
+        && hover.mouse-y < 1rem * Theme.code-size * Theme.code-line-factor / 2 + 12px;
+    property <string> number: root.diff-line.new != "" ? root.diff-line.new : root.diff-line.old;
+    function comment() {
+        if root.commentable {
+            Changes.edit-comment(root.index);
+        }
+    }
+    // The editor kept or dropped its comment, taking the focus with it: the line takes it back.
     property <bool> refocus;
-    property <int> refocus-serial;
     property <bool> editing: root.diff-line.editing;
     changed editing => {
         if !self.editing && self.refocus {
             self.refocus = false;
-            self.refocus-serial += 1;
+            line.focus();
+        }
+    }
+    changed current => {
+        if root.current && root.keyboard {
+            line.focus();
+        }
+    }
+    init => {
+        if root.current && root.keyboard {
+            line.focus();
         }
     }
     band := Rectangle {
         background: root.diff-line.kind == DiffRowKind.added ? Theme.added
             : root.diff-line.kind == DiffRowKind.removed ? Theme.removed
             : transparent;
-        hover := TouchArea { }
+        line := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: root.current;
+            accessible-role: list-item;
+            accessible-item-index: root.index;
+            accessible-item-count: root.count;
+            accessible-label: root.diff-line.kind == DiffRowKind.gap ? "Unchanged lines"
+                : (root.diff-line.kind == DiffRowKind.added ? "Added, line \{root.diff-line.new}: "
+                    : root.diff-line.kind == DiffRowKind.removed ? "Removed, old line \{root.diff-line.old}: "
+                    : "Line \{root.number}: ") + root.diff-line.text;
+            accessible-description: root.diff-line.comment != "" ? "Your comment: " + root.diff-line.comment : "";
+            accessible-action-default => { root.comment(); }
+            changed has-focus => {
+                if self.has-focus {
+                    root.picked();
+                } else {
+                    root.left();
+                }
+            }
+            key-pressed(event) => {
+                if event.text == Key.Return || (event.text == "c" && Preferences.single-keys) {
+                    root.comment();
+                    return accept;
+                }
+                if event.text == Key.Delete && root.diff-line.comment != "" {
+                    Changes.set-comment(root.index, "");
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        // The keyboard's line, marked by more than its tint.
+        if root.current && line.has-focus: Rectangle {
+            border-width: 2px;
+            border-color: Theme.accent;
+        }
         HorizontalLayout {
-            padding-left: Theme.space-s;
+            padding-left: Theme.space-xs;
             padding-right: Theme.space-s;
             spacing: Theme.space-s;
+            // The comment button, in the gutter beside the numbers. Not a Tab stop: the line's
+            // Enter does what it does.
+            // Outside the layout's heights, so a line keeps its height as the button shows; it is
+            // centred on the line's first row of text.
+            Rectangle {
+                width: 24px;
+                if root.commentable && (hover.has-hover || root.current || root.diff-line.comment != ""): Rectangle {
+                    y: (1rem * Theme.code-size * Theme.code-line-factor - self.height) / 2;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.radius-s;
+                    background: root.on-button && hover.pressed ? Theme.pressed : root.on-button ? Theme.hover : transparent;
+                    accessible-role: none;
+                    if root.on-button: Tooltip {
+                        text: root.diff-line.comment == "" ? @markdown("Comment (Enter)") : @markdown("Edit the comment (Enter)");
+                    }
+                    Icon {
+                        source: root.diff-line.comment == "" ? @image-url("@lucide/message-square-plus.svg") : @image-url("@lucide/message-square-text.svg");
+                        tint: root.diff-line.comment == "" ? Theme.text-secondary : Theme.accent;
+                        width: Theme.icon-small;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
             for number in [root.diff-line.old, root.diff-line.new]: Text {
                 width: root.number-width;
                 text: number;
@@ -181,27 +270,27 @@ component DiffRowView inherits VerticalLayout {
                     line-height-factor: Theme.code-line-factor;
                 }
             }
-            VerticalLayout {
-                alignment: start;
-                width: 22px;
-                if root.diff-line.kind != DiffRowKind.gap: IconButton {
-                    property <int> refocus: root.refocus-serial;
-                    changed refocus => { self.focus(); }
-                    icon: root.diff-line.comment == "" ? @image-url("@lucide/message-square-plus.svg") : @image-url("@lucide/message-square-text.svg");
-                    label: (root.diff-line.comment == "" ? "Comment on line " : "Edit the comment on line ") + (root.diff-line.new != "" ? root.diff-line.new : root.diff-line.old);
-                    tint: root.diff-line.comment == "" ? Theme.text-tertiary : Theme.accent;
-                    width: 22px;
-                    height: 22px;
-                    icon-size: Theme.icon-small;
-                    // Subtle at rest so the diff reads first, while staying visible for discovery.
-                    opacity: hover.has-hover || root.diff-line.comment != "" ? 1 : 0.65;
-                    clicked => { Changes.edit-comment(root.index); }
+        }
+        // Over the whole line, as the code's text takes clicks of its own: a click puts the
+        // keyboard on the line, and one in the gutter is the comment button's.
+        hover := TouchArea {
+            mouse-cursor: root.on-button ? pointer : default;
+            clicked => {
+                line.focus();
+                if root.on-button {
+                    root.comment();
                 }
             }
         }
     }
     if root.diff-line.comment != "" && !root.diff-line.editing: Rectangle {
         background: Theme.selected;
+        card := TouchArea {
+            clicked => {
+                line.focus();
+                root.comment();
+            }
+        }
         HorizontalLayout {
             padding: Theme.space-s;
             padding-left: Theme.space-l;
@@ -217,14 +306,33 @@ component DiffRowView inherits VerticalLayout {
                 wrap: word-wrap;
                 min-width: 0px;
                 horizontal-stretch: 1;
+                accessible-role: none;
             }
-            IconButton {
-                icon: @image-url("@lucide/trash.svg");
-                label: "Remove the comment";
-                width: 22px;
-                height: 22px;
-                icon-size: Theme.icon-small;
-                clicked => { Changes.set-comment(root.index, ""); }
+            // Delete takes it off the line from the keyboard.
+            VerticalLayout {
+                alignment: start;
+                width: 24px;
+                if card.has-hover || hover.has-hover || root.current: Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.radius-s;
+                    background: remove.pressed ? Theme.pressed : remove.has-hover ? Theme.hover : transparent;
+                    accessible-role: none;
+                    remove := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Changes.set-comment(root.index, ""); }
+                        if self.has-hover: Tooltip {
+                            text: @markdown("Delete the comment (Delete)");
+                        }
+                    }
+                    Icon {
+                        source: @image-url("@lucide/x.svg");
+                        tint: Theme.text-secondary;
+                        width: Theme.icon-small;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
             }
         }
     }
@@ -301,12 +409,122 @@ component DiffPane inherits VerticalLayout {
             wrap: word-wrap;
         }
     }
-    ListView {
+    // The line the keyboard is on, -1 before there is one, and whether the diff has the
+    // keyboard: a line that becomes current then takes the focus.
+    property <int> cursor: -1;
+    property <bool> keyboard;
+    // Another file was asked for from the keyboard: its first change takes the focus once its
+    // diff is read.
+    property <bool> landing;
+    property <int> rows: Changes.diff.length;
+    property <string> path: Changes.file-path;
+    changed path => {
+        root.cursor = -1;
+    }
+    changed rows => {
+        if root.landing && root.rows > 0 {
+            root.landing = false;
+            root.go(root.first-change());
+        }
+    }
+    function first-change() -> int {
+        return Changes.diff[0].kind == DiffRowKind.added || Changes.diff[0].kind == DiffRowKind.removed
+            ? 0 : max(0, Changes.diff[0].next-hunk);
+    }
+    function go(row: int) {
+        if root.rows == 0 {
+            return;
+        }
+        root.cursor = clamp(row, 0, root.rows - 1);
+        root.keyboard = true;
+        diff-list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+    }
+    function to-file(file: int) {
+        if file >= 0 {
+            root.landing = true;
+            Changes.select(file);
+        }
+    }
+    FocusScope {
         vertical-stretch: 1;
-        for row[index] in Changes.diff: DiffRowView {
-            diff-line: row;
-            index: index;
-            number-width: 3.5rem * Theme.code-size;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // The lines' keys that they leave to the diff: moving, and the file's.
+        key-pressed(event) => {
+            let letters = Preferences.single-keys && !event.modifiers.control && !event.modifiers.alt;
+            let at = max(root.cursor, 0);
+            if event.text == Key.DownArrow || (letters && event.text == "j") {
+                root.go(root.cursor + 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow || (letters && event.text == "k") {
+                root.go(root.cursor - 1);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                root.go(root.cursor + 20);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                root.go(root.cursor - 20);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.go(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.go(root.rows - 1);
+                return accept;
+            }
+            if letters && event.text == "n" {
+                if root.cursor < 0 {
+                    root.go(root.first-change());
+                } else if Changes.diff[at].next-hunk >= 0 {
+                    root.go(Changes.diff[at].next-hunk);
+                }
+                return accept;
+            }
+            if letters && event.text == "p" {
+                if Changes.diff[at].previous-hunk >= 0 {
+                    root.go(Changes.diff[at].previous-hunk);
+                }
+                return accept;
+            }
+            if letters && event.text == "]" {
+                root.to-file(Changes.next-file);
+                return accept;
+            }
+            if letters && event.text == "[" {
+                root.to-file(Changes.previous-file);
+                return accept;
+            }
+            if letters && event.text == "r" {
+                Changes.toggle-reviewed();
+                return accept;
+            }
+            return reject;
+        }
+        diff-list := ListView {
+            width: parent.width;
+            height: parent.height;
+            accessible-label: "Diff of " + Changes.file-path;
+            for row[index] in Changes.diff: DiffRowView {
+                diff-line: row;
+                index: index;
+                count: root.rows;
+                number-width: 3.5rem * Theme.code-size;
+                // Before the keyboard has a line, the first is the Tab stop.
+                current: root.cursor == index || (root.cursor < 0 && index == 0);
+                keyboard: root.keyboard;
+                picked => {
+                    root.cursor = index;
+                    root.keyboard = true;
+                }
+                left => {
+                    root.keyboard = false;
+                }
+            }
         }
     }
 }
@@ -352,7 +570,10 @@ export component ChangesPanel inherits Rectangle {
                         text: "Changes";
                     }
                     Caption {
-                        text: Changes.summary;
+                        text: Changes.files.length == 0 ? ""
+                            : Changes.reviewed > 0
+                            ? Changes.summary + " · \{Changes.reviewed} of \{Changes.files.length} reviewed"
+                            : Changes.summary;
                         overflow: elide;
                         min-width: 0px;
                     }
@@ -445,7 +666,27 @@ export component ChangesPanel inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
-        if !root.stacked: HorizontalLayout {
+        // Nothing changed in the scope picked: the heron waits, and the summary says so.
+        if Changes.files.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: Theme.space-m;
+            Image {
+                source: @image-url("../assets/heron.svg");
+                colorize: Theme.text-tertiary;
+                width: 56px;
+                height: 56px;
+                x: (parent.width - self.width) / 2;
+                accessible-role: none;
+            }
+            Text {
+                text: Changes.summary;
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        if Changes.files.length > 0 && !root.stacked: HorizontalLayout {
             vertical-stretch: 1;
             FileList {
                 width: min(340px, root.width * 40%);
@@ -458,7 +699,7 @@ export component ChangesPanel inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
-        if root.stacked: VerticalLayout {
+        if Changes.files.length > 0 && root.stacked: VerticalLayout {
             vertical-stretch: 1;
             FileList {
                 height: min(max(120px, Changes.files.length * 3.5rem), 30% * root.height);

@@ -250,6 +250,10 @@ pub(crate) fn wire(window: &AppWindow, events: &Sender<Event>) {
         let actions = actions.clone();
         move |enabled| actions.send(Action::Notifications(enabled))
     });
+    window.global::<Preferences>().on_set_single_keys({
+        let actions = actions.clone();
+        move |enabled| actions.send(Action::SingleKeyShortcuts(enabled))
+    });
     window
         .global::<Preferences>()
         .on_choose_editor(actions.on_index(Action::ChooseEditor));

@@ -55,6 +55,29 @@ pub(super) fn summary_words(summary: changes::Summary) -> String {
     format!("{files} · +{} −{}", summary.added, summary.removed)
 }
 
+/// Returns, for each row of a diff, where the hunks before and after it begin, given which rows
+/// are added or removed lines. A hunk begins at such a row that follows any other row or none.
+fn hunk_links(changed: &[bool]) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut starts = Vec::new();
+    let mut after_changed = false;
+    for (row, &is_changed) in changed.iter().enumerate() {
+        if is_changed && !after_changed {
+            starts.push(row);
+        }
+        after_changed = is_changed;
+    }
+    (0..changed.len())
+        .map(|row| {
+            let before = starts.partition_point(|&start| start < row);
+            let after = starts.partition_point(|&start| start <= row);
+            (
+                before.checked_sub(1).and_then(|at| starts.get(at)).copied(),
+                starts.get(after).copied(),
+            )
+        })
+        .collect()
+}
+
 pub(super) fn change_review(review: changes::Review) -> model::ChangeReview {
     match review {
         changes::Review::NotReviewed => model::ChangeReview::NotReviewed,
@@ -173,6 +196,20 @@ impl<F: Frontend> Presenter<F> {
                 }
             })
             .collect();
+        global.reviewed = index_for_slint(
+            files
+                .iter()
+                .filter(|file| file.review == changes::Review::Reviewed)
+                .count(),
+        );
+        let shown = global.files.iter().position(|file| file.selected);
+        global.previous_file = shown
+            .and_then(|at| at.checked_sub(1))
+            .and_then(|at| global.files.get(at))
+            .map_or(-1, |file| file.index);
+        global.next_file = shown
+            .and_then(|at| global.files.get(at + 1))
+            .map_or(-1, |file| file.index);
         (global.summary, global.note) = match &view.listed {
             Listed::Reading => (String::new(), "Reading the snapshots…".to_owned()),
             Listed::Failed(error) => (String::new(), format!("Couldn't read the changes: {error}")),
@@ -217,49 +254,90 @@ impl<F: Frontend> Presenter<F> {
             Some((_, Listed::Failed(error))) => {
                 (Vec::new(), format!("Couldn't read the diff: {error}"))
             }
-            Some((picked, Listed::Read(diff))) => (
-                diff_rows(diff)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(row, line)| match line {
-                        None => model::DiffRow {
-                            kind: model::DiffRowKind::Gap,
-                            styled: Styled::plain("⋯"),
-                            ..model::DiffRow::default()
-                        },
-                        Some(line) => model::DiffRow {
-                            kind: match line.kind {
-                                changes::LineKind::Same => model::DiffRowKind::Same,
-                                changes::LineKind::Removed => model::DiffRowKind::Removed,
-                                changes::LineKind::Added => model::DiffRowKind::Added,
+            Some((picked, Listed::Read(diff))) => {
+                let rows = diff_rows(diff);
+                let changed: Vec<bool> = rows
+                    .iter()
+                    .map(|line| line.is_some_and(|line| line.kind != changes::LineKind::Same))
+                    .collect();
+                let row_for_slint = |row: Option<usize>| row.map_or(-1, index_for_slint);
+                (
+                    rows.into_iter()
+                        .zip(hunk_links(&changed))
+                        .enumerate()
+                        .map(|(row, (line, (previous_hunk, next_hunk)))| match line {
+                            None => model::DiffRow {
+                                kind: model::DiffRowKind::Gap,
+                                styled: Styled::plain("⋯"),
+                                previous_hunk: row_for_slint(previous_hunk),
+                                next_hunk: row_for_slint(next_hunk),
+                                ..model::DiffRow::default()
                             },
-                            old: line
-                                .old
-                                .map_or_else(String::new, |number| number.to_string()),
-                            new: line
-                                .new
-                                .map_or_else(String::new, |number| number.to_string()),
-                            text: line.text.clone(),
-                            styled: Styled::plain(&line.text),
-                            comment: comments
-                                .iter()
-                                .find(|comment| {
-                                    comment.root == picked.root
-                                        && comment.path == picked.path
-                                        && comment.line.old == line.old
-                                        && comment.line.new == line.new
-                                })
-                                .map_or_else(String::new, |comment| comment.text.clone()),
-                            editing: view.editing == Some(row),
-                        },
-                    })
-                    .collect(),
-                if diff.cut {
-                    "Long diff: cut short.".to_owned()
-                } else {
-                    String::new()
-                },
-            ),
+                            Some(line) => model::DiffRow {
+                                kind: match line.kind {
+                                    changes::LineKind::Same => model::DiffRowKind::Same,
+                                    changes::LineKind::Removed => model::DiffRowKind::Removed,
+                                    changes::LineKind::Added => model::DiffRowKind::Added,
+                                },
+                                old: line
+                                    .old
+                                    .map_or_else(String::new, |number| number.to_string()),
+                                new: line
+                                    .new
+                                    .map_or_else(String::new, |number| number.to_string()),
+                                text: line.text.clone(),
+                                styled: Styled::plain(&line.text),
+                                comment: comments
+                                    .iter()
+                                    .find(|comment| {
+                                        comment.root == picked.root
+                                            && comment.path == picked.path
+                                            && comment.line.old == line.old
+                                            && comment.line.new == line.new
+                                    })
+                                    .map_or_else(String::new, |comment| comment.text.clone()),
+                                editing: view.editing == Some(row),
+                                previous_hunk: row_for_slint(previous_hunk),
+                                next_hunk: row_for_slint(next_hunk),
+                            },
+                        })
+                        .collect(),
+                    if diff.cut {
+                        "Long diff: cut short.".to_owned()
+                    } else {
+                        String::new()
+                    },
+                )
+            }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hunk_links;
+
+    #[test]
+    fn each_row_links_the_hunks_around_it() {
+        // Rows: same, added, removed, same, gap, added, same.
+        let changed = [false, true, true, false, false, true, false];
+        assert_eq!(
+            hunk_links(&changed),
+            [
+                (None, Some(1)),
+                (None, Some(5)),
+                (Some(1), Some(5)),
+                (Some(1), Some(5)),
+                (Some(1), Some(5)),
+                (Some(1), None),
+                (Some(5), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_diff_without_changed_rows_has_no_hunks() {
+        assert_eq!(hunk_links(&[false, false]), [(None, None), (None, None)]);
+        assert_eq!(hunk_links(&[]), []);
     }
 }

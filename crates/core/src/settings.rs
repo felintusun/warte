@@ -46,6 +46,8 @@ pub struct Settings {
     pub peer_messages: PeerMessages,
     /// Whether desktop notifications fire when another session starts waiting for you.
     pub notifications: bool,
+    /// Whether letters without a modifier move and act in the diff and the Markdown review.
+    pub single_key_shortcuts: bool,
     /// The editor a session's folder opens in; `None` for the first one found on PATH.
     pub editor: Option<Editor>,
     /// Whether text-to-speech output is opted into in Settings.
@@ -215,6 +217,7 @@ impl Default for Settings {
             han_text: None,
             peer_messages: PeerMessages::default(),
             notifications: true,
+            single_key_shortcuts: true,
             editor: None,
             tts_enabled: false,
             allow_model_downloads: true,
@@ -375,6 +378,7 @@ pub enum Change {
     NotForClaudeCode(#[cfg_attr(test, generator(crate::ipc::generate::path()))] PathBuf),
     PeerMessages(PeerMessages),
     Notifications(bool),
+    SingleKeyShortcuts(bool),
     Editor(Editor),
     TtsEnabled(bool),
     TtsAutoRead(bool),
@@ -431,6 +435,7 @@ impl Change {
             | Self::SendWith(_)
             | Self::HanText(_)
             | Self::Notifications(_)
+            | Self::SingleKeyShortcuts(_)
             | Self::Editor(_)
             | Self::TtsEnabled(_)
             | Self::TtsAutoRead(_)
@@ -475,6 +480,7 @@ impl Settings {
             send_with,
             han_text,
             notifications,
+            single_key_shortcuts,
             editor,
             tts_enabled,
             allow_model_downloads,
@@ -498,6 +504,7 @@ impl Settings {
         self.send_with = *send_with;
         self.han_text = *han_text;
         self.notifications = *notifications;
+        self.single_key_shortcuts = *single_key_shortcuts;
         self.editor.clone_from(editor);
         self.tts_enabled = *tts_enabled;
         self.allow_model_downloads = *allow_model_downloads;
@@ -544,6 +551,7 @@ impl Settings {
             }
             Change::PeerMessages(peer_messages) => self.peer_messages = peer_messages,
             Change::Notifications(enabled) => self.notifications = enabled,
+            Change::SingleKeyShortcuts(enabled) => self.single_key_shortcuts = enabled,
             Change::Editor(editor) => self.editor = Some(editor),
             Change::TtsEnabled(enabled) => self.tts_enabled = enabled,
             Change::TtsAutoRead(enabled) => self.tts_auto_read = enabled,
@@ -698,6 +706,7 @@ struct Config {
     new_projects_in: Option<PathBuf>,
     peer_messages: PeerMessages,
     notifications: bool,
+    single_key_shortcuts: bool,
     editor: Option<Editor>,
     tts_enabled: bool,
     allow_model_downloads: bool,
@@ -745,6 +754,7 @@ impl From<&Settings> for Config {
             new_projects_in: settings.new_projects_in.clone(),
             peer_messages: settings.peer_messages,
             notifications: settings.notifications,
+            single_key_shortcuts: settings.single_key_shortcuts,
             editor: settings.editor.clone(),
             tts_enabled: settings.tts_enabled,
             allow_model_downloads: settings.allow_model_downloads,
@@ -782,6 +792,7 @@ enum ConfigKey {
     NewProjectsIn,
     PeerMessages,
     Notifications,
+    SingleKeyShortcuts,
     Editor,
     TtsEnabled,
     TtsAutoRead,
@@ -854,6 +865,7 @@ impl Settings {
             han_text: config.han_text,
             peer_messages: config.peer_messages,
             notifications: config.notifications,
+            single_key_shortcuts: config.single_key_shortcuts,
             editor: config.editor,
             tts_enabled: config.tts_enabled,
             allow_model_downloads: config.allow_model_downloads,
@@ -901,6 +913,7 @@ impl Change {
             Self::NewProjectsIn(_) => Some(ConfigKey::NewProjectsIn),
             Self::PeerMessages(_) => Some(ConfigKey::PeerMessages),
             Self::Notifications(_) => Some(ConfigKey::Notifications),
+            Self::SingleKeyShortcuts(_) => Some(ConfigKey::SingleKeyShortcuts),
             Self::Editor(_) => Some(ConfigKey::Editor),
             Self::TtsEnabled(_) => Some(ConfigKey::TtsEnabled),
             Self::TtsAutoRead(_) => Some(ConfigKey::TtsAutoRead),
@@ -998,6 +1011,7 @@ impl From<Legacy> for Settings {
             han_text: legacy.han_text,
             peer_messages: legacy.peer_messages,
             notifications: true,
+            single_key_shortcuts: true,
             editor: None,
             tts_enabled: false,
             allow_model_downloads: true,

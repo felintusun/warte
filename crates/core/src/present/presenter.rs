@@ -362,6 +362,10 @@ impl<F: Frontend> Presenter<F> {
         self.preferences.notifications = enabled;
     }
 
+    pub fn set_single_key_shortcuts(&mut self, enabled: bool) {
+        self.preferences.single_keys = enabled;
+    }
+
     pub fn set_tts_enabled(&mut self, enabled: bool) {
         self.preferences.tts_enabled = enabled;
     }

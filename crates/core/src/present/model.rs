@@ -502,6 +502,8 @@ pub struct DiffRow {
     pub styled: Styled,
     pub comment: String,
     pub editing: bool,
+    pub previous_hunk: i32,
+    pub next_hunk: i32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -924,6 +926,9 @@ pub struct Changes {
     pub summary: String,
     pub note: String,
     pub files: Vec<ChangedFile>,
+    pub reviewed: i32,
+    pub previous_file: i32,
+    pub next_file: i32,
     pub file_path: String,
     pub file_is_markdown: bool,
     pub file_review: ChangeReview,
@@ -976,6 +981,7 @@ pub struct Nav {
 /// The `Preferences` global's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preferences {
+    pub single_keys: bool,
     pub send_key: SendKey,
     pub zoom_percent: i32,
     pub notifications: bool,

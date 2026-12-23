@@ -760,6 +760,16 @@ export component SettingsPanel inherits Rectangle {
                                     toggled(on) => { Preferences.set-notifications(on); }
                                 }
                             }
+                            RowDivider {}
+                            SettingRow {
+                                title: "Single-key shortcuts";
+                                detail: "J, K, N, P, C and R in Changes and Markdown review.";
+                                ToggleSwitch {
+                                    checked: Preferences.single-keys;
+                                    label: "Single-key shortcuts";
+                                    toggled(on) => { Preferences.set-single-keys(on); }
+                                }
+                            }
                             if Nav.machine == "": RowDivider {}
                             if Nav.machine == "": SettingRow {
                                 title: "Messages from other sessions";

@@ -252,6 +252,10 @@ export struct DiffRow {
     styled: styled-text,
     comment: string,
     editing: bool,
+    // Where the hunks before and after this row begin, as rows of the diff; -1 where there is
+    // none. A hunk begins at an added or removed line that follows an unchanged one or a gap.
+    previous-hunk: int,
+    next-hunk: int,
 }
 
 export enum SideState { pending, retrying, answered, failed }
