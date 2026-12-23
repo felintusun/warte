@@ -67,6 +67,8 @@ jobs:
       - run: >-
           python3 -c 'import os, sys; os.closerange(3, os.sysconf("SC_OPEN_MAX"));
           os.execvp(sys.argv[1], sys.argv[1:])' cargo test --locked
+      # wartend and its page are built only with the `server` feature.
+      - run: cargo test --locked -p warte-server --features server
       # warte-speech isn't a default member: built alone, for its audio preparation's tests.
       - run: cargo test --locked -p warte-speech
 
