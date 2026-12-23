@@ -1673,7 +1673,7 @@ impl<F: Frontend> App<F> {
                 open: Vec::new(),
             },
             command_matches: Vec::new(),
-            recall: Recall::Writing,
+            recall: Recall::default(),
             log: VecDeque::new(),
             live: Vec::new(),
             hosted: Vec::new(),
@@ -3310,7 +3310,7 @@ fn child_sessions<'a>(
 #[cfg(test)]
 mod tests {
     use super::asks::answered;
-    use super::composer::{Recalled, argument_hint, normalized, provisional_title, shell_command};
+    use super::composer::{argument_hint, normalized, provisional_title, shell_command};
     use super::folder_trust::TrustAnswer;
     use super::*;
 
@@ -3325,6 +3325,7 @@ mod tests {
     struct Recorder {
         sessions: std::sync::mpsc::Sender<present::model::Session>,
         commands: std::sync::mpsc::Sender<present::Command>,
+        draft: String,
     }
 
     impl Frontend for Recorder {
@@ -3393,12 +3394,15 @@ mod tests {
         fn show_image(&mut self, _key: ImageKey, _shown: Result<&crate::decode::Pixels, String>) {}
         fn keep_images(&mut self, _shown: &HashSet<ImageKey>) {}
         fn command(&mut self, command: present::Command) {
+            if let present::Command::SetDraft(text) = &command {
+                self.draft.clone_from(text);
+            }
             if self.commands.send(command).is_err() {
                 tracing::debug!("the test stopped listening");
             }
         }
         fn draft(&self) -> String {
-            String::new()
+            self.draft.clone()
         }
     }
 
@@ -3423,6 +3427,7 @@ mod tests {
                 Recorder {
                     sessions: shown_sessions,
                     commands: shown_commands,
+                    draft: String::new(),
                 },
                 events,
                 link,
@@ -3477,6 +3482,12 @@ mod tests {
         /// What the window was told to do since last asked.
         fn commands(&self) -> Vec<present::Command> {
             self.commands.try_iter().collect()
+        }
+
+        /// Writes `text` in the composer in place of what it holds, as the user does.
+        fn write(&mut self, text: &str) {
+            self.app.view.set_draft(text);
+            self.take(Event::Action(Action::DraftEdited(text.to_owned())));
         }
     }
 
@@ -4988,34 +4999,74 @@ mod tests {
 
     #[test]
     fn up_and_down_step_through_the_prompts() {
-        let mut recall = Recall::Writing;
+        let prompts = ["oldest", "middle", "newest"].map(str::to_owned);
+        let mut recall = Recall::default();
         assert!(!recall.has_older(0));
-        assert_eq!(recall.older(0, "half a thought"), None);
-        assert_eq!(recall, Recall::Writing);
-        assert_eq!(recall.newer(3), None);
+        assert_eq!(recall.older(&[], "half a thought"), None);
+        assert!(!recall.recalling());
+        assert_eq!(recall.newer(&prompts, "half a thought"), None);
 
         assert!(recall.has_older(3));
-        assert_eq!(recall.older(3, "half a thought"), Some(2));
-        assert_eq!(recall.older(3, "the newest, shown"), Some(1));
-        assert_eq!(recall.older(3, "the middle, shown"), Some(0));
+        let older = recall.older(&prompts, "half a thought");
+        assert_eq!(older.as_deref(), Some("newest"));
+        let older = recall.older(&prompts, "newest");
+        assert_eq!(older.as_deref(), Some("middle"));
+        let older = recall.older(&prompts, "middle");
+        assert_eq!(older.as_deref(), Some("oldest"));
         assert!(!recall.has_older(3));
-        assert_eq!(recall.older(3, "the oldest, shown"), None);
-        assert_eq!(
-            recall,
-            Recall::Recalled {
-                index: 0,
-                draft: "half a thought".to_owned()
-            },
-            "Up at the oldest stays there, the draft kept"
-        );
+        assert_eq!(recall.older(&prompts, "oldest"), None);
+        assert!(recall.recalling(), "Up at the oldest stays there");
 
-        assert_eq!(recall.newer(3), Some(Recalled::Prompt(1)));
-        assert_eq!(recall.newer(3), Some(Recalled::Prompt(2)));
-        assert_eq!(
-            recall.newer(3),
-            Some(Recalled::Draft("half a thought".to_owned()))
-        );
-        assert_eq!(recall, Recall::Writing);
+        let newer = recall.newer(&prompts, "oldest");
+        assert_eq!(newer.as_deref(), Some("middle"));
+        let newer = recall.newer(&prompts, "middle");
+        assert_eq!(newer.as_deref(), Some("newest"));
+        let newer = recall.newer(&prompts, "newest");
+        assert_eq!(newer.as_deref(), Some("half a thought"));
+        assert!(!recall.recalling());
+    }
+
+    #[test]
+    fn a_recalled_prompt_keeps_your_changes_as_you_step() {
+        let prompts = ["older", "newer"].map(str::to_owned);
+        let mut recall = Recall::default();
+        recall.older(&prompts, "half a thought");
+
+        let older = recall.older(&prompts, "newer, reworded");
+        assert_eq!(older.as_deref(), Some("older"));
+        let newer = recall.newer(&prompts, "older");
+        assert_eq!(newer.as_deref(), Some("newer, reworded"));
+        let newer = recall.newer(&prompts, "newer, reworded");
+        assert_eq!(newer.as_deref(), Some("half a thought"));
+        let older = recall.older(&prompts, "half a thought");
+        assert_eq!(older.as_deref(), Some("newer, reworded"));
+    }
+
+    #[test]
+    fn down_brings_your_draft_back_after_an_edit_to_a_recalled_prompt() {
+        let (mut driven, _generation) = started();
+        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.write("half a thought");
+
+        driven.take(Event::Action(Action::RecallOlder));
+        assert_eq!(driven.app.view.draft(), "run the tests");
+        driven.write("");
+        driven.take(Event::Action(Action::RecallNewer));
+
+        assert_eq!(driven.app.view.draft(), "half a thought");
+    }
+
+    #[test]
+    fn sending_forgets_the_draft_from_before() {
+        let (mut driven, _generation) = started();
+        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.write("half a thought");
+        driven.take(Event::Action(Action::RecallOlder));
+
+        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+        driven.take(Event::Action(Action::RecallNewer));
+
+        assert_eq!(driven.app.view.draft(), "");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! The composer: sending a draft or a shell command, slash commands, and stepping through
 //! earlier prompts.
 
+use std::collections::BTreeMap;
+
 use crate::chat::Body;
 use crate::decode::Picture;
 use crate::external::wire;
@@ -9,9 +11,17 @@ use crate::present::{Command, Frontend, Menu};
 
 use super::{App, Doing, LimitWait, SentPrompt, SignIn, TrustGate};
 
-/// Where the composer is among the session's prompts, as Up and Down step through them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) enum Recall {
+/// Where the composer is among the session's prompts, as Up and Down step through them. What you
+/// write at any step is kept until you send.
+#[derive(Debug, Default)]
+pub(super) struct Recall {
+    step: Step,
+    /// The prompts you changed after recalling them, by their index.
+    edits: BTreeMap<usize, String>,
+}
+
+#[derive(Debug, Default)]
+enum Step {
     /// The draft is the user's own.
     #[default]
     Writing,
@@ -20,47 +30,63 @@ pub(super) enum Recall {
     Recalled { index: usize, draft: String },
 }
 
-/// What Down puts in the draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Recalled {
-    /// The session's prompt at this index.
-    Prompt(usize),
-    /// What was being written before Up.
-    Draft(String),
-}
-
 impl Recall {
-    /// Steps back among `count` prompts, with `draft` in the composer, and returns the prompt to
-    /// show if there is an older one.
-    pub(super) fn older(&mut self, count: usize, draft: &str) -> Option<usize> {
-        let (index, kept) = match self {
-            Self::Writing => (count.checked_sub(1)?, draft.to_owned()),
-            Self::Recalled { index, draft } => (index.checked_sub(1)?, draft.clone()),
+    /// Steps back among `prompts`, with `shown` in the composer, and returns the text to show if
+    /// there is an older one.
+    pub(super) fn older(&mut self, prompts: &[String], shown: &str) -> Option<String> {
+        let (index, draft) = match &self.step {
+            Step::Writing => (prompts.len().checked_sub(1)?, shown.to_owned()),
+            Step::Recalled { index, draft } => (index.checked_sub(1)?, draft.clone()),
         };
-        *self = Self::Recalled { index, draft: kept };
-        Some(index)
+        let text = self.text(prompts, index)?;
+        self.keep_edit(prompts, shown);
+        self.step = Step::Recalled { index, draft };
+        Some(text)
     }
 
-    /// Steps forward among `count` prompts and returns the next one, or past the newest the
-    /// draft from before; `None` unless a prompt is recalled.
-    pub(super) fn newer(&mut self, count: usize) -> Option<Recalled> {
-        let Self::Recalled { index, draft } = std::mem::take(self) else {
+    /// Steps forward among `prompts`, with `shown` in the composer, and returns the text to
+    /// show, past the newest the draft from before; `None` unless a prompt is recalled.
+    pub(super) fn newer(&mut self, prompts: &[String], shown: &str) -> Option<String> {
+        self.keep_edit(prompts, shown);
+        let Step::Recalled { index, draft } = std::mem::take(&mut self.step) else {
             return None;
         };
         let next = index.saturating_add(1);
-        if next < count {
-            *self = Self::Recalled { index: next, draft };
-            Some(Recalled::Prompt(next))
-        } else {
-            Some(Recalled::Draft(draft))
-        }
+        let Some(text) = self.text(prompts, next) else {
+            return Some(draft);
+        };
+        self.step = Step::Recalled { index: next, draft };
+        Some(text)
     }
 
     /// Returns whether Up has an older prompt to bring, among `count`.
     pub(super) fn has_older(&self, count: usize) -> bool {
-        match self {
-            Self::Writing => count > 0,
-            Self::Recalled { index, .. } => *index > 0,
+        match &self.step {
+            Step::Writing => count > 0,
+            Step::Recalled { index, .. } => *index > 0,
+        }
+    }
+
+    /// Returns whether an earlier prompt is in the composer, as it was sent or changed since.
+    pub(super) fn recalling(&self) -> bool {
+        matches!(self.step, Step::Recalled { .. })
+    }
+
+    fn text(&self, prompts: &[String], index: usize) -> Option<String> {
+        self.edits
+            .get(&index)
+            .or_else(|| prompts.get(index))
+            .cloned()
+    }
+
+    fn keep_edit(&mut self, prompts: &[String], shown: &str) {
+        let Step::Recalled { index, .. } = &self.step else {
+            return;
+        };
+        if prompts.get(*index).is_some_and(|prompt| prompt == shown) {
+            self.edits.remove(index);
+        } else {
+            self.edits.insert(*index, shown.to_owned());
         }
     }
 }
@@ -79,13 +105,13 @@ impl<F: Frontend> App<F> {
         }
         // In the terminal these start over; the CLI behind a pipe doesn't.
         if matches!(text, "/clear" | "/new") {
-            self.put_draft("");
+            self.clear_draft();
             self.new_session(self.status.backend, self.status.sign_in_with);
             return;
         }
         // Claude Code asks for this, but only its terminal has it.
         if text == "/login" {
-            self.put_draft("");
+            self.clear_draft();
             self.status.sign_in = SignIn::Asked;
             return;
         }
@@ -93,7 +119,7 @@ impl<F: Frontend> App<F> {
         if let Some(question) = text.strip_prefix("/btw")
             && (question.is_empty() || question.starts_with(char::is_whitespace))
         {
-            self.put_draft("");
+            self.clear_draft();
             self.ask_side(question);
             return;
         }
@@ -105,7 +131,7 @@ impl<F: Frontend> App<F> {
             && (title.is_empty() || title.starts_with(char::is_whitespace))
             && self.status.capabilities().rename
         {
-            self.put_draft("");
+            self.clear_draft();
             if title.trim().is_empty() {
                 self.view.command(Command::AskRename);
             } else {
@@ -115,7 +141,7 @@ impl<F: Frontend> App<F> {
         }
         // Behind a pipe these print their usage; the terminal opens a picker, as the menus do.
         if text == "/model" {
-            self.put_draft("");
+            self.clear_draft();
             self.view.open_menu(Menu::Model);
             return;
         }
@@ -125,7 +151,7 @@ impl<F: Frontend> App<F> {
         {
             let argument = argument.trim();
             if argument.is_empty() {
-                self.put_draft("");
+                self.clear_draft();
                 self.open_effort_menu();
                 return;
             }
@@ -136,7 +162,7 @@ impl<F: Frontend> App<F> {
                 .find(|level| level.to_string().eq_ignore_ascii_case(argument))
                 .cloned();
             if let Some(level) = offered {
-                self.put_draft("");
+                self.clear_draft();
                 self.set_effort(level);
                 return;
             }
@@ -161,7 +187,7 @@ impl<F: Frontend> App<F> {
                 self.view.scroll_to_end();
                 return;
             }
-            self.put_draft("");
+            self.clear_draft();
             self.run_shell(text, command.trim());
             return;
         }
@@ -184,7 +210,7 @@ impl<F: Frontend> App<F> {
             }
             None => text,
         };
-        self.put_draft("");
+        self.clear_draft();
         // Sent past the card on how to sign in: the process running can't take up a new sign-in.
         if self.status.sign_in.waits_for_user() && !self.under_way() {
             self.status.sign_in = SignIn::Unknown;
@@ -374,9 +400,6 @@ impl<F: Frontend> App<F> {
 
     /// Lists the slash commands the draft could become.
     pub(super) fn draft_edited(&mut self, draft: &str) {
-        // An edit makes the draft the user's own, a recalled prompt changed too.
-        self.recall = Recall::Writing;
-        self.show_recall();
         let draft = normalized(draft);
         self.view.set_shell_mode(shell_command(&draft).is_some());
         self.view
@@ -440,6 +463,13 @@ impl<F: Frontend> App<F> {
         self.draft_edited(text);
     }
 
+    /// Empties the composer once its text is sent or run, and forgets what Up and Down kept.
+    fn clear_draft(&mut self) {
+        self.recall = Recall::default();
+        self.put_draft("");
+        self.show_recall();
+    }
+
     /// Returns the session's prompts as the conversation shows them, oldest first, including
     /// those of a resumed session's transcript, whichever window or terminal sent them.
     pub(super) fn prompts(&self) -> Vec<String> {
@@ -464,41 +494,28 @@ impl<F: Frontend> App<F> {
             .iter()
             .filter(|entry| matches!(entry.body, Body::User { .. }))
             .count();
-        let recalling = matches!(self.recall, Recall::Recalled { .. });
         self.view
-            .set_recall(self.recall.has_older(count), recalling);
+            .set_recall(self.recall.has_older(count), self.recall.recalling());
     }
 
     /// Shows the prompt before the one shown, or the newest, keeping the draft to come back to.
     pub(super) fn recall_older(&mut self) {
-        let prompts = self.prompts();
-        let mut recall = self.recall.clone();
-        let Some(text) = recall
-            .older(prompts.len(), &self.view.draft())
-            .and_then(|index| prompts.get(index))
-        else {
-            return;
-        };
-        // Put in the draft as an edit is, which makes it the user's own: the step is kept after.
-        self.put_draft(text);
-        self.recall = recall;
-        self.show_recall();
-        self.view.focus_composer();
+        let recalled = self.recall.older(&self.prompts(), &self.view.draft());
+        self.show_recalled(recalled);
     }
 
     /// Shows the prompt after the one shown, or past the newest the draft as it was.
     pub(super) fn recall_newer(&mut self) {
-        let prompts = self.prompts();
-        let mut recall = self.recall.clone();
-        let text = match recall.newer(prompts.len()) {
-            Some(Recalled::Prompt(index)) => prompts.get(index).cloned().unwrap_or_default(),
-            Some(Recalled::Draft(draft)) => draft,
-            None => return,
-        };
-        self.put_draft(&text);
-        self.recall = recall;
-        self.show_recall();
-        self.view.focus_composer();
+        let recalled = self.recall.newer(&self.prompts(), &self.view.draft());
+        self.show_recalled(recalled);
+    }
+
+    fn show_recalled(&mut self, recalled: Option<String>) {
+        if let Some(text) = recalled {
+            self.put_draft(&text);
+            self.show_recall();
+            self.view.focus_composer();
+        }
     }
 
     /// Puts `!` in front of the draft or takes it away, for the `>_` button.

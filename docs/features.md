@@ -378,6 +378,10 @@ in this window.
 The text box sits at the bottom of the conversation. Its top line takes the accent colour while you
 write.
 
+Up on the first line goes to the start of what you wrote; Up again brings back the session's
+earlier prompts, and Down returns through them to your text. What you wrote or changed on the way is
+kept until you send.
+
 Under the text you find:
 
 - **The permission mode,** coloured by how much it lets through, **the model,** and with Claude

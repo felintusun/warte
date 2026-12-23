@@ -258,7 +258,7 @@ impl<F: Frontend> App<F> {
         // The project page's filter would hide running sessions from the top bar's list.
         self.session_filter.clear();
         self.redraw.sessions = true;
-        self.recall = Recall::Writing;
+        self.recall = Recall::default();
         self.show_recall();
     }
 
