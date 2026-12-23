@@ -1531,7 +1531,7 @@ component SendButton inherits Rectangle {
         : touch.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
     animate background { duration: Motion.fast; easing: ease-out; }
     Icon {
-        source: root.stop ? @image-url("@lucide/square.svg") : @image-url("@lucide/arrow-up.svg");
+        source: root.stop ? @image-url("@lucide/square.svg") : @image-url("@lucide/corner-down-left.svg");
         tint: root.stop ? Theme.danger-text : root.ready ? Theme.on-accent : Theme.text-faint;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
