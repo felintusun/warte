@@ -9,6 +9,7 @@ use crate::external::wire;
 use crate::ids::PromptId;
 use crate::present::{Command, Frontend, Menu};
 
+use super::folder_trust::Held;
 use super::{App, Doing, LimitWait, SentPrompt, SignIn, TrustGate};
 
 /// Where the composer is among the session's prompts, as Up and Down step through them. What you
@@ -95,7 +96,8 @@ impl<F: Frontend> App<F> {
     pub(super) fn send(&mut self, text: &str) {
         let text = normalized(text.trim());
         let text = text.as_ref();
-        if text.is_empty() && self.attached.is_empty() && self.notes_waiting() == 0 {
+        if text.is_empty() && self.attached.is_empty() {
+            self.send_notes();
             return;
         }
         // Nothing runs before the folder is trusted: the prompt waits in the composer.
@@ -191,6 +193,12 @@ impl<F: Frontend> App<F> {
             self.run_shell(text, command.trim());
             return;
         }
+        // While no process can start yet (its folder's trust is still read, or asked about), the
+        // prompt waits in the composer.
+        if !self.ready_for_prompt() {
+            self.wait_for_trust(text);
+            return;
+        }
         // Your notes go with a prompt, after your words; a command to the program (`/compact`)
         // goes without them.
         let notes = if text.starts_with('/') {
@@ -198,38 +206,55 @@ impl<F: Frontend> App<F> {
         } else {
             self.take_notes()
         };
-        let with_notes;
-        let text = match notes {
-            Some(notes) if text.is_empty() => {
-                with_notes = notes;
-                with_notes.as_str()
-            }
-            Some(notes) => {
-                with_notes = format!("{text}\n\n{notes}");
-                with_notes.as_str()
-            }
-            None => text,
-        };
         self.clear_draft();
+        let images = std::mem::take(&mut self.attached);
+        self.view.render_attached(&self.attached);
+        match notes {
+            Some(notes) if text.is_empty() => self.send_prompt(&notes, &images),
+            Some(notes) => self.send_prompt(&format!("{text}\n\n{notes}"), &images),
+            None => self.send_prompt(text, &images),
+        }
+    }
+
+    /// Sends the notes waiting as a message of their own, leaving what is in the composer. They
+    /// keep waiting while nothing can be sent.
+    pub(super) fn send_notes(&mut self) {
+        if self.notes_waiting() == 0 || self.watch.is_some() {
+            return;
+        }
+        if !self.asks.is_empty() {
+            self.chat.info("Answer the question above first.");
+            self.view.scroll_to_end();
+            return;
+        }
+        if !matches!(self.trust_gate, TrustGate::Open) || !self.ready_for_prompt() {
+            self.trust_gate.hold(Held::Notes);
+            return;
+        }
+        if let Some(notes) = self.take_notes() {
+            self.send_prompt(&notes, &[]);
+        }
+    }
+
+    /// Starts a process if none runs, and returns whether one can take a prompt.
+    fn ready_for_prompt(&mut self) -> bool {
         // Sent past the card on how to sign in: the process running can't take up a new sign-in.
         if self.status.sign_in.waits_for_user() && !self.under_way() {
             self.status.sign_in = SignIn::Unknown;
             self.stop();
         }
-        // A process starts if none runs; while one can't yet (its folder's trust is still read,
-        // or asked about), the prompt waits in the composer.
-        if !self.ensure_process() {
-            self.wait_for_trust(text);
-            return;
-        }
-        let images = std::mem::take(&mut self.attached);
-        self.view.render_attached(&self.attached);
+        self.ensure_process()
+    }
+
+    /// Shows a prompt in the conversation and hands it to the process, queued behind a turn
+    /// under way.
+    fn send_prompt(&mut self, text: &str, images: &[Picture]) {
         let prompt = PromptId::new_random();
         let queued = self.under_way();
         if queued {
-            self.chat.queue_user(prompt, text, images.clone());
+            self.chat.queue_user(prompt, text, images.to_vec());
         } else {
-            self.chat.user_images(&images);
+            self.chat.user_images(images);
             if !text.is_empty() {
                 self.chat.send_user(prompt, text);
                 self.show_recall();
@@ -237,7 +262,7 @@ impl<F: Frontend> App<F> {
         }
         self.last_prompt = Some(SentPrompt {
             text: text.to_owned(),
-            images: images.clone(),
+            images: images.to_vec(),
         });
         // Until Claude Code names the session, its first prompt does.
         if self.status.title.is_none()
@@ -245,7 +270,7 @@ impl<F: Frontend> App<F> {
         {
             self.status.title = Some(title.to_owned());
         }
-        self.start_turn(prompt, &images, text, !queued);
+        self.start_turn(prompt, images, text, !queued);
     }
 
     /// Hands a prompt to the running process, which starts a turn with it.

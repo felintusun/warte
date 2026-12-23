@@ -3311,7 +3311,7 @@ fn child_sessions<'a>(
 mod tests {
     use super::asks::answered;
     use super::composer::{argument_hint, normalized, provisional_title, shell_command};
-    use super::folder_trust::TrustAnswer;
+    use super::folder_trust::{Held, TrustAnswer};
     use super::*;
 
     use crate::agent;
@@ -5092,14 +5092,18 @@ mod tests {
             held: None,
         };
 
+        let prompt = || Held::Prompt("edit the notes".to_owned());
+
         let mut gate = checking();
-        gate.hold("edit the notes");
+        gate.hold(prompt());
+        gate.hold(Held::Notes);
         assert_eq!(
             gate.answered(first, crate::ipc::FolderTrust::Accepted),
             TrustAnswer::Trusted {
                 resume: None,
-                held: Some("edit the notes".to_owned())
-            }
+                held: Some(prompt())
+            },
+            "the prompt takes the notes with it"
         );
         assert!(matches!(gate, TrustGate::Open));
 
@@ -5113,23 +5117,21 @@ mod tests {
         );
 
         let mut gate = checking();
-        gate.hold("edit the notes");
+        gate.hold(prompt());
         assert_eq!(
             gate.answered(first, crate::ipc::FolderTrust::Untrusted(Vec::new())),
             TrustAnswer::Asked
         );
-        gate.hold("sent again before deciding");
+        gate.hold(prompt());
         assert!(matches!(gate, TrustGate::Asking { .. }));
 
         let mut gate = checking();
-        gate.hold("edit the notes");
+        gate.hold(prompt());
         assert_eq!(
             gate.answered(first.next(), crate::ipc::FolderTrust::Accepted),
             TrustAnswer::Stale
         );
-        assert!(
-            matches!(&gate, TrustGate::Checking { held: Some(held), .. } if held == "edit the notes")
-        );
+        assert!(matches!(&gate, TrustGate::Checking { held: Some(held), .. } if *held == prompt()));
     }
 
     #[test]
@@ -5980,10 +5982,20 @@ mod tests {
         test.send(Event::Action(Action::SetLineComment(5, "Lost.".to_owned())));
         assert_eq!(test.app.line_comments.len(), 1);
 
+        test.app
+            .settings
+            .apply(settings::Change::Trust(PathBuf::from("/code/beep")));
+        test.app.location = Location::Session(PathBuf::from("/code/beep"));
         test.send(Event::Action(Action::SendLineComments));
         assert!(test.app.line_comments.is_empty());
         assert!(test.app.changes.is_none());
-        assert!(test.drain_daemon().iter().any(|msg| matches!(
+        let sent = test.drain_daemon();
+        let prompts = prompts_in(&sent);
+        assert!(
+            matches!(prompts.as_slice(), [prompt] if prompt.contains("Use a docstring.")),
+            "{prompts:?}"
+        );
+        assert!(sent.iter().any(|msg| matches!(
             msg,
             ToDaemon::Act { act: Act::ChangesLooked { session: looked }, .. } if *looked == session
         )));
@@ -7957,6 +7969,53 @@ mod tests {
         let prompt = the_one_prompt(&driven);
         assert!(prompt.contains("Which Friday?"), "{prompt}");
         assert!(!prompt.starts_with(char::is_whitespace));
+        assert_eq!(driven.app.notes_waiting(), 0);
+    }
+
+    #[test]
+    fn sending_from_the_review_leaves_your_draft() {
+        let (mut driven, _generation) = started();
+        review(&mut driven, "docs/plan.md", "# Plan\n\nShip it on Friday.");
+        driven.take(Event::Action(Action::StartPreviewAnnotation {
+            section: Some(1),
+            kind: crate::plan::AnnotationKind::Comment,
+        }));
+        driven.take(Event::Action(Action::SaveNewPreviewAnnotation(
+            "Which Friday?".to_owned(),
+        )));
+        driven.write("half a thought");
+        driven.sent();
+
+        driven.take(Event::Action(Action::SendPreviewComments));
+
+        let prompt = the_one_prompt(&driven);
+        assert!(prompt.contains("Which Friday?"), "{prompt}");
+        assert!(!prompt.contains("half a thought"), "{prompt}");
+        assert_eq!(driven.app.view.draft(), "half a thought");
+        assert_eq!(driven.app.notes_waiting(), 0);
+    }
+
+    #[test]
+    fn notes_sent_while_trust_is_read_go_once_trusted() {
+        let (mut driven, _generation) = note_kept();
+        let request = ActId::default();
+        driven.app.stop();
+        driven.app.trust_gate = TrustGate::Checking {
+            request,
+            resume: None,
+            held: None,
+        };
+
+        driven.take(Event::Action(Action::Send(String::new())));
+        assert_eq!(driven.app.notes_waiting(), 1);
+        assert!(prompts_in(&driven.sent()).is_empty());
+        driven.take(Event::Trusted {
+            request,
+            trust: crate::ipc::FolderTrust::Accepted,
+        });
+
+        let prompt = the_one_prompt(&driven);
+        assert!(prompt.contains("Which Friday?"), "{prompt}");
         assert_eq!(driven.app.notes_waiting(), 0);
     }
 

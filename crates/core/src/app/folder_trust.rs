@@ -11,6 +11,15 @@ use crate::settings;
 
 use super::{Acting, App};
 
+/// What was sent while the folder's trust was still read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Held {
+    /// A prompt; the notes waiting go with it.
+    Prompt(String),
+    /// The notes waiting, on their own.
+    Notes,
+}
+
 /// Where a start stands on its folder's trust.
 #[derive(Debug, Default)]
 pub(super) enum TrustGate {
@@ -23,7 +32,7 @@ pub(super) enum TrustGate {
     Checking {
         request: ActId,
         resume: Option<Resume>,
-        held: Option<String>,
+        held: Option<Held>,
     },
     /// The user is asked to trust the folder, shown what its configuration would run; the
     /// start waits for them.
@@ -52,7 +61,7 @@ pub(super) enum TrustAnswer {
     /// Trusted in the terminal: the start goes ahead, and then the prompt held for it.
     Trusted {
         resume: Option<Resume>,
-        held: Option<String>,
+        held: Option<Held>,
     },
     /// The user is asked now; a prompt held waits in the composer for them to send again.
     Asked,
@@ -61,11 +70,15 @@ pub(super) enum TrustAnswer {
 }
 
 impl TrustGate {
-    /// Holds a prompt sent before the start, to go once the folder is found trusted, while its
+    /// Holds what was sent before the start, to go once the folder is found trusted, while its
     /// trust is still being read. Once you are asked, you send it yourself.
-    pub(super) fn hold(&mut self, prompt: &str) {
+    pub(super) fn hold(&mut self, sent: Held) {
         if let Self::Checking { held, .. } = self {
-            *held = Some(prompt.to_owned());
+            // A prompt already held takes the notes with it.
+            if sent == Held::Notes && held.is_some() {
+                return;
+            }
+            *held = Some(sent);
         }
     }
 
@@ -106,8 +119,10 @@ impl<F: Frontend> App<F> {
                     self.accepted_in_terminal.insert(cwd.to_path_buf());
                 }
                 self.launch(resume, FolderConfiguration::Read);
-                if let Some(prompt) = held {
-                    self.send(&prompt);
+                match held {
+                    Some(Held::Prompt(prompt)) => self.send(&prompt),
+                    Some(Held::Notes) => self.send_notes(),
+                    None => {}
                 }
             }
             TrustAnswer::Asked | TrustAnswer::Stale => {}
@@ -230,6 +245,6 @@ impl<F: Frontend> App<F> {
     /// folder is found trusted in the terminal (see [`TrustGate::hold`]).
     pub(super) fn wait_for_trust(&mut self, text: &str) {
         self.put_draft(text);
-        self.trust_gate.hold(text);
+        self.trust_gate.hold(Held::Prompt(text.to_owned()));
     }
 }

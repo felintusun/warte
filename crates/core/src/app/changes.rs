@@ -380,8 +380,7 @@ impl<F: Frontend> App<F> {
             return;
         }
         self.close_changes();
-        // An empty message sends the notes waiting: these and any others.
-        self.send("");
+        self.send_notes();
     }
 
     /// Reads the open view again after a turn of the session shown changed its folder.

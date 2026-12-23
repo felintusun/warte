@@ -648,7 +648,7 @@ impl<F: Frontend> App<F> {
         };
         if matches!(self.location, super::Location::Session(_)) {
             self.stop_speaking();
-            self.send("");
+            self.send_notes();
         } else if let Some(notes) = self.take_notes() {
             self.view.command(Command::AppendDraft(notes));
             self.view.focus_composer();
