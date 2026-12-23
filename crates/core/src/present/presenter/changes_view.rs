@@ -315,29 +315,27 @@ impl<F: Frontend> Presenter<F> {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::hunk_links;
 
-    #[test]
-    fn each_row_links_the_hunks_around_it() {
-        // Rows: same, added, removed, same, gap, added, same.
-        let changed = [false, true, true, false, false, true, false];
-        assert_eq!(
-            hunk_links(&changed),
-            [
-                (None, Some(1)),
-                (None, Some(5)),
-                (Some(1), Some(5)),
-                (Some(1), Some(5)),
-                (Some(1), Some(5)),
-                (Some(1), None),
-                (Some(5), None),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_diff_without_changed_rows_has_no_hunks() {
-        assert_eq!(hunk_links(&[false, false]), [(None, None), (None, None)]);
-        assert_eq!(hunk_links(&[]), []);
+    #[test_case(&[], &[]; "no rows")]
+    #[test_case(&[false, false], &[(None, None), (None, None)]; "no changed rows")]
+    #[test_case(&[true, true], &[(None, None), (Some(0), None)]; "one hunk")]
+    #[test_case(
+        &[true, false, true],
+        &[(None, Some(2)), (Some(0), Some(2)), (Some(0), None)];
+        "a row between two hunks"
+    )]
+    #[test_case(
+        &[false, true, true, false],
+        &[(None, Some(1)), (None, None), (Some(1), None), (Some(1), None)];
+        "rows around a hunk"
+    )]
+    fn each_row_links_the_hunks_around_it(
+        changed: &[bool],
+        links: &[(Option<usize>, Option<usize>)],
+    ) {
+        assert_eq!(hunk_links(changed), links);
     }
 }
