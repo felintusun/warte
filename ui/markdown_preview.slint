@@ -589,6 +589,9 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     selection-reader.text,
                     root.pending-selection-kind,
                 );
+                // The selection has its note; a Remove or Don't change opens no editor to take
+                // the focus, and with it the selection, away.
+                TextSelection.clear();
             }
             root.pending-selection-owner = "";
         }
@@ -754,17 +757,6 @@ export component MarkdownPreviewPanel inherits Rectangle {
             }
         }
 
-        if MarkdownPreview.mode == PreviewMode.rendered && TextSelection.in-preview: HorizontalLayout {
-            alignment: start;
-            padding-left: Theme.space-m;
-            padding-right: Theme.space-m;
-            padding-top: Theme.space-xs;
-            IntentBar {
-                chose(kind) => { root.capture-rendered-selection(kind); }
-                dismissed => { TextSelection.clear(); }
-            }
-        }
-
         // Main 3-column workbench body
         HorizontalLayout {
             vertical-stretch: 1;
@@ -906,7 +898,10 @@ export component MarkdownPreviewPanel inherits Rectangle {
                                         root.cursor = index;
                                         root.keyboard = true;
                                     }
-                                    noted-selection(kind) => { root.capture-rendered-selection(kind); }
+                                    noted-selection(kind) => {
+                                        root.cursor = index;
+                                        root.capture-rendered-selection(kind);
+                                    }
                                     left => {
                                         root.keyboard = false;
                                     }
@@ -935,6 +930,18 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     init => {
                         Focus.keys-shown = false;
                     }
+                    // Over the document, so that nothing moves under the pointer as a drag
+                    // selects.
+                    if TextSelection.in-preview: IntentBar {
+                        width: self.preferred-width;
+                        height: self.preferred-height;
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - Theme.space-m;
+                        drop-shadow-blur: 12px;
+                        drop-shadow-color: Theme.shadow;
+                        chose(kind) => { root.capture-rendered-selection(kind); }
+                        dismissed => { TextSelection.clear(); }
+                    }
                     if Focus.keys-shown: KeySheet {
                         x: parent.width - self.width - Theme.space-m;
                         y: Theme.space-m;
@@ -950,27 +957,12 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     }
                 }
 
-                if MarkdownPreview.mode == PreviewMode.source: VerticalLayout {
+                if MarkdownPreview.mode == PreviewMode.source: Rectangle {
                     width: parent.width;
                     height: parent.height;
-                    if source-input.has-selection: HorizontalLayout {
-                        alignment: start;
-                        padding-left: Theme.space-m;
-                        padding-right: Theme.space-m;
-                        padding-top: Theme.space-xs;
-                        IntentBar {
-                            chose(kind) => {
-                                MarkdownPreview.annotate-source-selection(
-                                    source-input.anchor-position-byte-offset,
-                                    source-input.cursor-position-byte-offset,
-                                    kind,
-                                );
-                            }
-                            dismissed => { source-input.clear-selection(); }
-                        }
-                    }
                     Flickable {
-                        vertical-stretch: 1;
+                        width: parent.width;
+                        height: parent.height;
                         content-width: self.width;
                         content-height: max(self.height, source-input.preferred-height + 2 * Theme.space-m);
                         source-input := TextInput {
@@ -988,6 +980,23 @@ export component MarkdownPreviewPanel inherits Rectangle {
                             selection-background-color: Theme.selection;
                             selection-foreground-color: Theme.selection-text;
                         }
+                    }
+                    // Over the text, as in the rendered view.
+                    if source-input.has-selection: IntentBar {
+                        width: self.preferred-width;
+                        height: self.preferred-height;
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - Theme.space-m;
+                        drop-shadow-blur: 12px;
+                        drop-shadow-color: Theme.shadow;
+                        chose(kind) => {
+                            MarkdownPreview.annotate-source-selection(
+                                source-input.anchor-position-byte-offset,
+                                source-input.cursor-position-byte-offset,
+                                kind,
+                            );
+                        }
+                        dismissed => { source-input.clear-selection(); }
                     }
                 }
 
