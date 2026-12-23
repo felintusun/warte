@@ -5,7 +5,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { DiffKind, DiffLine, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewMode, PreviewOutlineItem, PreviewSection } from "types.slint";
 import { Clipboard, Composer, Focus, MarkdownPreview, Preferences, TextSelection } from "state.slint";
-import { AreaFence, Caption, Icon, IconButton, Pressable, Small, TextButton, Title } from "widgets.slint";
+import { AreaFence, Caption, Icon, IconButton, KeySheet, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 import { BlockView } from "transcript.slint";
 
@@ -845,6 +845,10 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     // select a range as it moves.
                     key-pressed(event) => {
                         let letters = Preferences.single-keys && !event.modifiers.control && !event.modifiers.alt;
+                        if letters && event.text == "?" {
+                            Focus.keys-shown = !Focus.keys-shown;
+                            return accept;
+                        }
                         let down = event.text == Key.DownArrow || (letters && (event.text == "j" || event.text == "J"));
                         let up = event.text == Key.UpArrow || (letters && (event.text == "k" || event.text == "K"));
                         if (down || up) && event.modifiers.shift {
@@ -927,6 +931,22 @@ export component MarkdownPreviewPanel inherits Rectangle {
                                 }
                             }
                         }
+                    }
+                    init => {
+                        Focus.keys-shown = false;
+                    }
+                    if Focus.keys-shown: KeySheet {
+                        x: parent.width - self.width - Theme.space-m;
+                        y: Theme.space-m;
+                        rows: [
+                            { keys: "↑ ↓  J K", does: "Next or previous part" },
+                            { keys: "Shift+↑ ↓", does: "Select a range" },
+                            { keys: "Enter  C", does: "Comment" },
+                            { keys: "S", does: "Suggest a wording" },
+                            { keys: "X", does: "Remove" },
+                            { keys: "Menu  .", does: "All notes" },
+                            { keys: "Esc", does: "Clear the selection, then close" },
+                        ];
                     }
                 }
 

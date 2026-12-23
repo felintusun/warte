@@ -115,8 +115,8 @@ A part you point at or move to shows a comment button beside it and "…" for th
 second part for a range, and a bar offers the same four. A part asked not to change is checked
 when the next revision comes, and the view says if it changed. The keyboard works as in Changes:
 Up and Down (or J and K) move from part to part, Shift with them selects a range, Enter or C
-comments, S suggests, X removes, and the Menu key or "." opens "…". Esc clears a selection before
-it closes the view.
+comments, S suggests, X removes, the Menu key or "." opens "…", and ? lists the keys. Esc clears a
+selection before it closes the view.
 
 Your comments on changes and your notes on a Markdown file wait above the composer ("3 notes go
 with your message") and go after the words of your next message. Send with nothing written, or
@@ -147,8 +147,8 @@ turn says its number, how long it took and the tokens it sent and got, then what
   point at it or move to it. Each goes with its file, its line's number and the line.
 - **The keyboard:** the diff is one stop for Tab. Up and Down (or J and K) move from line to line,
   N and P to the next and previous change, ] and [ to the next and previous file. Enter or C
-  comments on the line, Delete takes its comment off, R marks the file reviewed. Letters can be
-  turned off in Settings, under Sessions.
+  comments on the line, Delete takes its comment off, R marks the file reviewed, ? lists the keys.
+  Letters can be turned off in Settings, under Sessions.
 
 Files `.gitignore` names, `.git`, repositories and worktrees inside the folder, binary files and
 files over 1 MiB are left out, and the view says how many. Only sessions Warte runs are looked

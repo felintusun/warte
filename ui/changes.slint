@@ -5,8 +5,8 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, DiffRow, DiffRowKind } from "types.slint";
-import { Changes, Composer, Preferences, Session } from "state.slint";
-import { Caption, Icon, IconButton, Pressable, Small, TextButton, Title } from "widgets.slint";
+import { Changes, Composer, Focus, Preferences, Session } from "state.slint";
+import { Caption, Icon, IconButton, KeySheet, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 
 component ScopeButton inherits Pressable {
@@ -453,6 +453,10 @@ component DiffPane inherits VerticalLayout {
         key-pressed(event) => {
             let letters = Preferences.single-keys && !event.modifiers.control && !event.modifiers.alt;
             let at = max(root.cursor, 0);
+            if letters && event.text == "?" {
+                Focus.keys-shown = !Focus.keys-shown;
+                return accept;
+            }
             if event.text == Key.DownArrow || (letters && event.text == "j") {
                 root.go(root.cursor + 1);
                 return accept;
@@ -525,6 +529,22 @@ component DiffPane inherits VerticalLayout {
                     root.keyboard = false;
                 }
             }
+        }
+        init => {
+            Focus.keys-shown = false;
+        }
+        if Focus.keys-shown: KeySheet {
+            x: parent.width - self.width - Theme.space-m;
+            y: Theme.space-m;
+            rows: [
+                { keys: "↑ ↓  J K", does: "Next or previous line" },
+                { keys: "N P", does: "Next or previous change" },
+                { keys: "] [", does: "Next or previous file" },
+                { keys: "Enter  C", does: "Comment on the line" },
+                { keys: "Delete", does: "Take the comment off" },
+                { keys: "R", does: "Mark the file reviewed" },
+                { keys: "Esc", does: "Close Changes" },
+            ];
         }
     }
 }

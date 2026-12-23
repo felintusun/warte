@@ -3275,6 +3275,10 @@ export component AppWindow inherits Window {
                 }
             }
             if event.text == Key.Escape {
+                if Focus.keys-shown {
+                    Focus.keys-shown = false;
+                    return accept;
+                }
                 if root.switcher-open {
                     if root.switcher-preedit {
                         return reject;

@@ -288,6 +288,50 @@ export component Pressable inherits Rectangle {
     forward-focus: keys;
 }
 
+// The keys of a view, as `?` shows them over it.
+export component KeySheet inherits Rectangle {
+    in property <[{keys: string, does: string}]> rows;
+    width: sheet.preferred-width;
+    height: sheet.preferred-height;
+    background: Theme.surface-raised;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.control-border;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: list;
+    accessible-label: "Keys";
+    sheet := VerticalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-xs;
+        Text {
+            text: "Keys";
+            color: Theme.text;
+            font-weight: 600;
+        }
+        for row in root.rows: HorizontalLayout {
+            spacing: Theme.space-m;
+            accessible-role: list-item;
+            accessible-label: row.keys + ": " + row.does;
+            Text {
+                text: row.keys;
+                font-family: Theme.mono;
+                color: Theme.text;
+                width: 7rem;
+                accessible-role: none;
+            }
+            Text {
+                text: row.does;
+                color: Theme.text-secondary;
+                accessible-role: none;
+            }
+        }
+        Caption {
+            text: "? or Esc closes this";
+        }
+    }
+}
+
 // A button that is only an icon, its label as the tooltip.
 export component IconButton inherits Rectangle {
     in property <image> icon;

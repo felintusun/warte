@@ -671,6 +671,8 @@ export global Focus {
     in-out property <FocusArea> wanted;
     in-out property <int> wanted-serial;
     in-out property <bool> pending;
+    // `?` shows the keys of the view you are in, over it; Esc hides them before anything else.
+    in-out property <bool> keys-shown;
 }
 
 // The usage panel: the CLI's `/usage` and `/context`, shown over the conversation or any page.
