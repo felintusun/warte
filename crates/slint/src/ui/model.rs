@@ -1335,6 +1335,9 @@ pub(super) fn apply_composer(
         Some(_) => {}
         None => global.set_images(new.images.to_slint(images)),
     }
+    if old.is_none_or(|old| old.notes != new.notes) {
+        global.set_notes(new.notes.to_slint(images));
+    }
     if old.is_none_or(|old| old.can_recall_older != new.can_recall_older) {
         global.set_can_recall_older(new.can_recall_older.to_slint(images));
     }

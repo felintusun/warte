@@ -56,6 +56,41 @@ impl ReviewedSnapshot {
     }
 }
 
+/// A review's notes taken out of it, waiting to go with your next message.
+#[derive(Debug, Clone)]
+pub(super) struct ReviewNotes {
+    /// The notes as the message gives them.
+    pub message: String,
+    pub count: usize,
+    /// What the document is checked against once the notes are sent.
+    snapshot: ReviewedSnapshot,
+}
+
+impl ReviewNotes {
+    /// Returns the notes of `preview`; `None` if it has none.
+    fn of(preview: &Preview, previous: Option<&ReviewedSnapshot>) -> Option<Self> {
+        if preview.annotations.is_empty() {
+            return None;
+        }
+        Some(Self {
+            message: plan::review_feedback_for_doc(
+                &preview.doc,
+                &preview.parts,
+                &preview.annotations,
+                preview.file_path.as_deref(),
+            ),
+            count: preview.annotations.len(),
+            snapshot: ReviewedSnapshot::of_sent(preview, previous),
+        })
+    }
+
+    /// Returns the message, and keeps the snapshot as the one of the review last sent.
+    pub(super) fn sent(self, last_reviewed: &mut Option<ReviewedSnapshot>) -> String {
+        *last_reviewed = Some(self.snapshot);
+        self.message
+    }
+}
+
 /// Active annotation editor target inside the Markdown review workbench.
 #[derive(Debug, Clone)]
 enum Editing {
@@ -256,6 +291,9 @@ impl<F: Frontend> App<F> {
             .markdown_preview
             .as_ref()
             .map_or(PreviewLayout::Popout, |preview| preview.layout);
+        if let Some(shown) = self.markdown_preview.take() {
+            self.keep_review_notes(&shown);
+        }
         self.markdown_preview = Some(Preview::from_markdown(
             file_path,
             trimmed,
@@ -265,10 +303,11 @@ impl<F: Frontend> App<F> {
         self.sync_markdown_preview();
     }
 
-    /// Closes the Markdown review workbench and discards unsubmitted annotations.
+    /// Closes the Markdown review workbench; its notes wait to go with your next message.
     pub(super) fn close_markdown_preview(&mut self) {
-        if self.markdown_preview.take().is_some() {
+        if let Some(preview) = self.markdown_preview.take() {
             self.view.clear_markdown_preview();
+            self.keep_review_notes(&preview);
         }
     }
 
@@ -597,65 +636,53 @@ impl<F: Frontend> App<F> {
         }
     }
 
-    /// Appends all formatted review annotations to the composer draft and closes the preview.
-    pub(super) fn insert_preview_comments(&mut self) {
-        let Some(preview) = self.markdown_preview.take() else {
-            return;
-        };
-        self.view.clear_markdown_preview();
-        let feedback = plan::review_feedback_for_doc(
-            &preview.doc,
-            &preview.parts,
-            &preview.annotations,
-            preview.file_path.as_deref(),
-        );
-        self.remember_reviewed_snapshot(&preview);
-        if !feedback.is_empty() {
-            self.view.command(Command::AppendDraft(feedback));
-            self.view.focus_composer();
-        }
-    }
-
-    /// Sends all formatted review annotations directly as the next prompt (or inserts into draft
-    /// if no session is open) and closes the preview (keeping it open when docked).
+    /// Sends the notes waiting, this review's with them, and closes the review unless it is
+    /// docked. Outside a session they go into the draft instead.
     pub(super) fn send_preview_comments(&mut self) {
-        let Some(mut preview) = self.markdown_preview.take() else {
+        let Some(docked) = self
+            .markdown_preview
+            .as_ref()
+            .map(|preview| preview.layout == PreviewLayout::Docked)
+        else {
             return;
         };
-        let feedback = plan::review_feedback_for_doc(
-            &preview.doc,
-            &preview.parts,
-            &preview.annotations,
-            preview.file_path.as_deref(),
-        );
-        self.remember_reviewed_snapshot(&preview);
-        if preview.layout == PreviewLayout::Docked {
-            preview.annotations.clear();
-            preview.editing = None;
-            preview.range = None;
-            preview.range_anchor = None;
-            self.markdown_preview = Some(preview);
-            self.sync_markdown_preview();
-        } else {
-            self.view.clear_markdown_preview();
-        }
-        if feedback.is_empty() {
-            return;
-        }
         if matches!(self.location, super::Location::Session(_)) {
             self.stop_speaking();
-            self.send(&feedback);
-        } else {
-            self.view.command(Command::AppendDraft(feedback));
+            self.send("");
+        } else if let Some(notes) = self.take_notes() {
+            self.view.command(Command::AppendDraft(notes));
             self.view.focus_composer();
+        }
+        if !docked {
+            self.close_markdown_preview();
         }
     }
 
-    fn remember_reviewed_snapshot(&mut self, preview: &Preview) {
-        self.last_reviewed_markdown = Some(ReviewedSnapshot::of_sent(
-            preview,
-            self.last_reviewed_markdown.as_ref(),
-        ));
+    /// Takes the notes of the open review, which stays open; `None` without any.
+    pub(super) fn take_open_review_notes(&mut self) -> Option<ReviewNotes> {
+        let preview = self.markdown_preview.as_ref()?;
+        let notes = ReviewNotes::of(preview, self.last_reviewed_markdown.as_ref())?;
+        self.clear_open_review_notes();
+        Some(notes)
+    }
+
+    /// Drops the notes of the open review, and the note or range you were at.
+    pub(super) fn clear_open_review_notes(&mut self) {
+        let Some(preview) = self.markdown_preview.as_mut() else {
+            return;
+        };
+        preview.annotations.clear();
+        preview.editing = None;
+        preview.range = None;
+        preview.range_anchor = None;
+        self.sync_markdown_preview();
+    }
+
+    /// Keeps the notes of a review that closes, to go with your next message.
+    fn keep_review_notes(&mut self, preview: &Preview) {
+        if let Some(notes) = ReviewNotes::of(preview, self.last_reviewed_markdown.as_ref()) {
+            self.kept_review_notes.push(notes);
+        }
     }
 
     fn sync_markdown_preview(&mut self) {

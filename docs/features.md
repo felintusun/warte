@@ -118,6 +118,12 @@ Up and Down (or J and K) move from part to part, Shift with them selects a range
 comments, S suggests, X removes, and the Menu key or "." opens "…". Esc clears a selection before
 it closes the view.
 
+Your comments on changes and your notes on a Markdown file wait above the composer ("3 notes go
+with your message") and go after the words of your next message. Send with nothing written, or
+**Send** in either view, and they go alone. A command to the program, such as `/compact`, goes
+without them. Closing a view keeps them; the × above the composer discards them. Switching to
+another session drops them.
+
 ## Changes
 
 ![The changes view showing what the last turn edited, with per-line diffs and review marks](screenshots/changes.webp)
@@ -138,8 +144,7 @@ turn says its number, how long it took and the tokens it sent and got, then what
 - **Mark reviewed:** the mark stays until the file changes again, then the file says "changed
   since". Press **Reviewed** again to take the mark off.
 - **Comments:** comment on any line of a diff with the button that shows beside its numbers as you
-  point at it or move to it. **Send to Claude** sends them together, each with its file, its
-  line's number and the line.
+  point at it or move to it. Each goes with its file, its line's number and the line.
 - **The keyboard:** the diff is one stop for Tab. Up and Down (or J and K) move from line to line,
   N and P to the next and previous change, ] and [ to the next and previous file. Enter or C
   comments on the line, Delete takes its comment off, R marks the file reviewed. Letters can be

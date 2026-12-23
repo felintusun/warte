@@ -4,7 +4,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { DiffKind, DiffLine, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewMode, PreviewOutlineItem, PreviewSection } from "types.slint";
-import { Clipboard, Focus, MarkdownPreview, Preferences, TextSelection } from "state.slint";
+import { Clipboard, Composer, Focus, MarkdownPreview, Preferences, TextSelection } from "state.slint";
 import { AreaFence, Caption, Icon, IconButton, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 import { BlockView } from "transcript.slint";
@@ -1091,14 +1091,9 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 overflow: elide;
             }
             TextButton {
-                text: "Add to message";
-                enabled: MarkdownPreview.comment-count > 0;
-                clicked => { MarkdownPreview.insert-comments(); }
-            }
-            TextButton {
                 text: "Send";
                 primary: true;
-                enabled: MarkdownPreview.comment-count > 0;
+                enabled: Composer.notes > 0;
                 clicked => { MarkdownPreview.send-comments(); }
             }
         }

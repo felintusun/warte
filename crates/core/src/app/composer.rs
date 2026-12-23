@@ -69,7 +69,7 @@ impl<F: Frontend> App<F> {
     pub(super) fn send(&mut self, text: &str) {
         let text = normalized(text.trim());
         let text = text.as_ref();
-        if text.is_empty() && self.attached.is_empty() {
+        if text.is_empty() && self.attached.is_empty() && self.notes_waiting() == 0 {
             return;
         }
         // Nothing runs before the folder is trusted: the prompt waits in the composer.
@@ -165,6 +165,25 @@ impl<F: Frontend> App<F> {
             self.run_shell(text, command.trim());
             return;
         }
+        // Your notes go with a prompt, after your words; a command to the program (`/compact`)
+        // goes without them.
+        let notes = if text.starts_with('/') {
+            None
+        } else {
+            self.take_notes()
+        };
+        let with_notes;
+        let text = match notes {
+            Some(notes) if text.is_empty() => {
+                with_notes = notes;
+                with_notes.as_str()
+            }
+            Some(notes) => {
+                with_notes = format!("{text}\n\n{notes}");
+                with_notes.as_str()
+            }
+            None => text,
+        };
         self.put_draft("");
         // Sent past the card on how to sign in: the process running can't take up a new sign-in.
         if self.status.sign_in.waits_for_user() && !self.under_way() {

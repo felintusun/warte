@@ -56,6 +56,7 @@ mod session;
 mod side;
 mod speech;
 mod tasks;
+mod tray;
 mod usage;
 mod worktree;
 
@@ -554,10 +555,10 @@ pub enum Action {
     RemovePreviewAnnotation(usize),
     /// Sends (or inserts) a prompt listing every altered verbatim Keep/Lock section.
     FlagPreviewLockViolations,
-    /// Inserts formatted Markdown review annotations into the composer draft.
-    InsertPreviewComments,
-    /// Sends formatted Markdown review annotations directly as the next prompt.
+    /// Sends the notes waiting, the Markdown review's with them.
     SendPreviewComments,
+    /// Drops the notes waiting to go with the next message.
+    DiscardNotes,
     /// Reads an assistant message aloud, or stops if that message is already being read.
     SpeakEntry(usize),
     /// Stops any utterance currently being read aloud.
@@ -1497,6 +1498,8 @@ pub struct App<F: Frontend> {
     last_reviewed_markdown: Option<markdown_preview::ReviewedSnapshot>,
     /// Comments on lines of the session's changes, not sent yet.
     line_comments: Vec<LineComment>,
+    /// The notes of Markdown reviews closed before they were sent.
+    kept_review_notes: Vec<markdown_preview::ReviewNotes>,
     /// What each read's answer is for, by request.
     answers: HashMap<ActId, Reading>,
     /// The newest `Read::Sessions` request sent, so a slower earlier one doesn't overwrite it.
@@ -1685,6 +1688,7 @@ impl<F: Frontend> App<F> {
             markdown_preview: None,
             last_reviewed_markdown: None,
             line_comments: Vec::new(),
+            kept_review_notes: Vec::new(),
             answers: HashMap::new(),
             sessions_request: None,
             settings_problem,
@@ -2293,8 +2297,8 @@ impl<F: Frontend> App<F> {
             }
             Action::RemovePreviewAnnotation(index) => self.remove_preview_annotation(index),
             Action::FlagPreviewLockViolations => self.flag_preview_lock_violations(),
-            Action::InsertPreviewComments => self.insert_preview_comments(),
             Action::SendPreviewComments => self.send_preview_comments(),
+            Action::DiscardNotes => self.discard_notes(),
             Action::SpeakEntry(index) => self.speak_entry(index),
             Action::StopSpeaking => self.stop_speaking(),
             Action::ToggleDictation => self.toggle_dictation(),
@@ -2593,6 +2597,7 @@ impl<F: Frontend> App<F> {
             &session_title,
             can_back,
         );
+        self.view.render_notes_waiting(self.notes_waiting());
         if self.status.session_id != self.told_shown {
             self.told_shown.clone_from(&self.status.session_id);
             self.view
@@ -7829,5 +7834,128 @@ mod tests {
             "/work/other",
         ))));
         assert!(!driven.app.show_older_sessions);
+    }
+
+    fn prompts_in(sent: &[ToDaemon]) -> Vec<String> {
+        commands_in(sent)
+            .into_iter()
+            .filter_map(|command| {
+                if let agent::Command::Prompt { text, .. } = command {
+                    Some(text)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn the_one_prompt(driven: &Driven) -> String {
+        let [prompt]: [String; 1] = prompts_in(&driven.sent())
+            .try_into()
+            .expect("one prompt sent");
+        prompt
+    }
+
+    fn review(driven: &mut Driven, path: &str, markdown: &str) {
+        driven.take(Event::MarkdownFileRead {
+            display_path: path.to_owned(),
+            fallback: None,
+            result: Ok(markdown.to_owned()),
+        });
+    }
+
+    /// A session with a Markdown review closed after a comment on its paragraph.
+    fn note_kept() -> (Driven, Generation) {
+        let (mut driven, generation) = started();
+        review(&mut driven, "docs/plan.md", "# Plan\n\nShip it on Friday.");
+        driven.take(Event::Action(Action::StartPreviewAnnotation {
+            section: Some(1),
+            kind: crate::plan::AnnotationKind::Comment,
+        }));
+        driven.take(Event::Action(Action::SaveNewPreviewAnnotation(
+            "Which Friday?".to_owned(),
+        )));
+        driven.take(Event::Action(Action::CloseMarkdownPreview));
+        driven.sent();
+        (driven, generation)
+    }
+
+    #[test]
+    fn notes_go_with_your_next_message_after_your_words() {
+        let (mut driven, _generation) = note_kept();
+        assert_eq!(driven.app.notes_waiting(), 1);
+
+        driven.take(Event::Action(Action::Send("Please revise.".to_owned())));
+
+        let prompt = the_one_prompt(&driven);
+        let (words, notes) = prompt
+            .split_once("\n\n")
+            .expect("the notes follow your words");
+        assert_eq!(words, "Please revise.");
+        assert!(notes.contains("Which Friday?"), "{notes}");
+        assert!(notes.contains("Ship it on Friday."), "{notes}");
+        assert_eq!(driven.app.notes_waiting(), 0);
+    }
+
+    #[test]
+    fn an_empty_message_sends_the_notes_alone() {
+        let (mut driven, _generation) = note_kept();
+
+        driven.take(Event::Action(Action::Send(String::new())));
+
+        let prompt = the_one_prompt(&driven);
+        assert!(prompt.contains("Which Friday?"), "{prompt}");
+        assert!(!prompt.starts_with(char::is_whitespace));
+        assert_eq!(driven.app.notes_waiting(), 0);
+    }
+
+    #[test]
+    fn an_empty_message_without_notes_sends_nothing() {
+        let (mut driven, _generation) = started();
+        driven.sent();
+
+        driven.take(Event::Action(Action::Send(String::new())));
+
+        assert!(prompts_in(&driven.sent()).is_empty());
+    }
+
+    #[test]
+    fn a_command_to_the_program_goes_without_the_notes() {
+        let (mut driven, _generation) = note_kept();
+
+        driven.take(Event::Action(Action::Send("/compact".to_owned())));
+
+        assert_eq!(prompts_in(&driven.sent()), ["/compact"]);
+        assert_eq!(driven.app.notes_waiting(), 1);
+    }
+
+    #[test]
+    fn discarded_notes_go_nowhere() {
+        let (mut driven, _generation) = note_kept();
+
+        driven.take(Event::Action(Action::DiscardNotes));
+        driven.take(Event::Action(Action::Send("Hello".to_owned())));
+
+        assert_eq!(prompts_in(&driven.sent()), ["Hello"]);
+    }
+
+    #[test]
+    fn opening_another_document_keeps_the_notes_of_the_first() {
+        let (mut driven, _generation) = started();
+        review(&mut driven, "docs/plan.md", "# Plan\n\nShip it on Friday.");
+        driven.take(Event::Action(Action::StartPreviewAnnotation {
+            section: Some(1),
+            kind: crate::plan::AnnotationKind::Comment,
+        }));
+        driven.take(Event::Action(Action::SaveNewPreviewAnnotation(
+            "Which Friday?".to_owned(),
+        )));
+
+        review(&mut driven, "docs/other.md", "# Other\n\nText.");
+        driven.sent();
+        driven.take(Event::Action(Action::Send(String::new())));
+
+        let prompt = the_one_prompt(&driven);
+        assert!(prompt.contains("Which Friday?"), "{prompt}");
     }
 }

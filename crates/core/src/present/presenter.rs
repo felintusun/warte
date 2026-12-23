@@ -1002,6 +1002,10 @@ impl<F: Frontend> Presenter<F> {
             .collect();
     }
 
+    pub fn render_notes_waiting(&mut self, count: usize) {
+        self.composer.notes = index_for_slint(count);
+    }
+
     /// Sets the composer's height as dragged; `None` fits it to its text.
     pub fn set_composer_height(&mut self, height_px: Option<u16>) {
         self.command(Command::ComposerHeight(height_px));

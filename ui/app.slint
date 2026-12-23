@@ -1514,7 +1514,7 @@ component CommandList inherits Rectangle {
 // sent and waits its turn).
 component SendButton inherits Rectangle {
     property <bool> stop: Session.busy && Composer.draft == "";
-    property <bool> ready: self.stop || Composer.draft != "";
+    property <bool> ready: self.stop || Composer.draft != "" || Composer.notes > 0;
     callback sent;
     accessible-role: button;
     accessible-label: root.stop ? "Stop" : "Send";
@@ -1743,6 +1743,32 @@ component EditArea inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+        // Your notes on changes and Markdown reviews, going with the next message, alone if it
+        // is empty.
+        if Composer.notes > 0: HorizontalLayout {
+            spacing: Theme.space-xs;
+            alignment: start;
+            Icon {
+                source: @image-url("@lucide/message-square-text.svg");
+                tint: Theme.accent;
+                width: Theme.icon-small;
+                y: (parent.height - self.height) / 2;
+            }
+            Small {
+                text: Composer.notes == 1 ? "1 note goes with your message"
+                    : "\{Composer.notes} notes go with your message";
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            IconButton {
+                icon: @image-url("@lucide/x.svg");
+                label: Composer.notes == 1 ? "Discard the note" : "Discard the notes";
+                width: 24px;
+                height: 24px;
+                icon-size: Theme.icon-small;
+                clicked => { Composer.discard-notes(); }
             }
         }
         // What a shell command does, said while the draft is one, before Enter runs it.

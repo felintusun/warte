@@ -5,7 +5,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, DiffRow, DiffRowKind } from "types.slint";
-import { Changes, Preferences, Session } from "state.slint";
+import { Changes, Composer, Preferences, Session } from "state.slint";
 import { Caption, Icon, IconButton, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 
@@ -730,10 +730,10 @@ export component ChangesPanel inherits Rectangle {
             }
             TextButton {
                 enabled: Changes.can-send;
-                text: Changes.comments == 1 ? "Send comment to \{Session.agent-name}" : "Send \{Changes.comments} comments to \{Session.agent-name}";
+                text: Composer.notes == 1 ? "Send note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}";
                 label: Changes.can-send
-                    ? (Changes.comments == 1 ? "Send the comment to \{Session.agent-name}" : "Send \{Changes.comments} comments to \{Session.agent-name}")
-                    : "Cannot send comments while watching a session in another window";
+                    ? (Composer.notes == 1 ? "Send the note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}")
+                    : "Cannot send notes while watching a session in another window";
                 may-shorten: true;
                 primary: Changes.can-send;
                 y: (parent.height - self.height) / 2;
@@ -757,10 +757,10 @@ export component ChangesPanel inherits Rectangle {
                 alignment: end;
                 TextButton {
                     enabled: Changes.can-send;
-                    text: Changes.comments == 1 ? "Send comment to \{Session.agent-name}" : "Send \{Changes.comments} comments to \{Session.agent-name}";
+                    text: Composer.notes == 1 ? "Send note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}";
                     label: Changes.can-send
-                        ? (Changes.comments == 1 ? "Send the comment to \{Session.agent-name}" : "Send \{Changes.comments} comments to \{Session.agent-name}")
-                        : "Cannot send comments while watching a session in another window";
+                        ? (Composer.notes == 1 ? "Send the note to \{Session.agent-name}" : "Send \{Composer.notes} notes to \{Session.agent-name}")
+                        : "Cannot send notes while watching a session in another window";
                     may-shorten: true;
                     primary: Changes.can-send;
                     clicked => {

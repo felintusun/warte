@@ -820,6 +820,7 @@ pub struct Composer {
     pub commands: Vec<CommandItem>,
     pub argument_hint: String,
     pub images: Vec<ImageChip>,
+    pub notes: i32,
     pub can_recall_older: bool,
     pub recalling: bool,
     pub shell: bool,

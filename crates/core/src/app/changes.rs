@@ -379,10 +379,9 @@ impl<F: Frontend> App<F> {
             self.chat.info("Answer the question above first.");
             return;
         }
-        let text = message(&self.line_comments, self.location.cwd());
-        self.line_comments.clear();
         self.close_changes();
-        self.send(&text);
+        // An empty message sends the notes waiting: these and any others.
+        self.send("");
     }
 
     /// Reads the open view again after a turn of the session shown changed its folder.

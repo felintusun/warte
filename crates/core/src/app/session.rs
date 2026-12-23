@@ -241,6 +241,7 @@ impl<F: Frontend> App<F> {
         self.last_reviewed_markdown = None;
         self.claude_trust_ask = ClaudeTrustAsk::Not;
         self.line_comments.clear();
+        self.kept_review_notes.clear();
         self.open_runs.clear();
         self.shell_rows.clear();
         // What failed belongs to the session it was sent in.

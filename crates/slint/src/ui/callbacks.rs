@@ -118,6 +118,7 @@ pub(crate) fn wire(window: &AppWindow, events: &Sender<Event>) {
     });
     composer.on_paste_image(actions.on(|| Action::PasteImage));
     composer.on_remove_image(actions.on_index(Action::RemoveImage));
+    composer.on_discard_notes(actions.on(|| Action::DiscardNotes));
     composer.on_break_line(|text, from, to| break_line(&text, from, to));
     composer.on_toggle_shell(actions.on(|| Action::ToggleShell));
     composer.on_toggle_dictation(actions.on(|| Action::ToggleDictation));
@@ -796,7 +797,6 @@ pub(crate) fn wire(window: &AppWindow, events: &Sender<Event>) {
     });
     preview.on_remove_annotation(actions.on_index(Action::RemovePreviewAnnotation));
     preview.on_flag_lock_violations(actions.on(|| Action::FlagPreviewLockViolations));
-    preview.on_insert_comments(actions.on(|| Action::InsertPreviewComments));
     preview.on_send_comments(actions.on(|| Action::SendPreviewComments));
 
     let prompt = window.global::<Prompt>();
