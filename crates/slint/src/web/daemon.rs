@@ -124,7 +124,7 @@ pub(crate) async fn run(requests: Receiver<ToDaemon>, events: Sender<Event>) {
                     Sink::Events(events.clone()).ended(key);
                 }
             }
-            ToDaemon::Act { request, act } => acted(&events, request, act),
+            ToDaemon::Act { request, act } => acted(&events, request, &act),
             ToDaemon::Read { request, read } => read_for(&events, request, read),
             ToDaemon::Local(Local::Act { request, act }) => acted_here(&events, request, &act),
             ToDaemon::Local(Local::Read { request, read }) => read_here(&events, request, read),
@@ -150,7 +150,7 @@ pub(crate) async fn run(requests: Receiver<ToDaemon>, events: Sender<Event>) {
 fn read_for(events: &Sender<Event>, request: ActId, read: Read) {
     let mut lines = Vec::new();
     let answer = match read {
-        Read::Live => Answer::Live(demo::running()),
+        Read::Live => Answer::Live(Vec::new()),
         Read::Projects => Answer::Projects(demo::projects()),
         Read::Overview { .. } => Answer::Overview(demo::overview()),
         Read::Sessions { cwd, limit, .. } => {
@@ -258,14 +258,11 @@ fn demo_folder(path: &Path) -> Result<std::path::PathBuf, String> {
 }
 
 /// Answers what the daemon is asked to do, as far as a browser can.
-fn acted(events: &Sender<Event>, request: ActId, act: Act) {
+fn acted(events: &Sender<Event>, request: ActId, act: &Act) {
     let event = match act {
-        Act::CheckTrust { folder } => Event::Trusted {
+        Act::CheckTrust { .. } => Event::Trusted {
             request,
-            trust: match demo::untrusted(&folder) {
-                Some(runs) => crate::ipc::FolderTrust::Untrusted(runs),
-                None => crate::ipc::FolderTrust::Accepted,
-            },
+            trust: crate::ipc::FolderTrust::Accepted,
         },
         // The page has no Claude Code to trust anything: it never asks.
         Act::CheckClaudeTrust { .. } => Event::ClaudeTrustRead {

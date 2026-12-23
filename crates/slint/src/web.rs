@@ -3,6 +3,7 @@
 use slint::ComponentHandle;
 
 use crate::app::{self, App, Desktop};
+use crate::demo::world as demo;
 use crate::ids::SessionId;
 use crate::settings::Settings;
 use crate::{generated, ui};
@@ -32,20 +33,7 @@ pub(crate) fn main() {
         events.clone(),
     );
     let mut settings = Settings::default();
-    settings.trusted_folders = vec![
-        warte_core::demo::world::Folder::FeatureShowcase
-            .path()
-            .to_path_buf(),
-        warte_core::demo::world::Folder::Trailhead
-            .path()
-            .to_path_buf(),
-    ];
-    settings.project_marks.insert(
-        warte_core::demo::world::Folder::FeatureShowcase
-            .path()
-            .to_path_buf(),
-        crate::settings::ProjectMark::Pinned,
-    );
+    settings.trusted_folders = vec![demo::folder().to_path_buf()];
     let mut app = App::new(
         frontend,
         events.clone(),
@@ -53,11 +41,7 @@ pub(crate) fn main() {
         Desktop::in_the_browser(crate::appearance::DEFAULT_TEXT_SIZE),
         Ok(settings),
         app::Start {
-            cwd: Some(
-                warte_core::demo::world::Folder::Trailhead
-                    .path()
-                    .to_path_buf(),
-            ),
+            cwd: Some(demo::folder().to_path_buf()),
             backend: crate::provider::Backend::Claude,
             model: None,
         },
@@ -65,7 +49,7 @@ pub(crate) fn main() {
     app.begin(
         Vec::new(),
         Vec::new(),
-        Some(SessionId::from(warte_core::demo::world::FIRST)),
+        Some(SessionId::from(demo::SHOWCASE)),
         None,
         None,
     );

@@ -56,7 +56,7 @@ pub async fn run(line: Line) {
                     )),
                 },
             ),
-            ToDaemon::Act { request, act } => acted(&outbox, request, act),
+            ToDaemon::Act { request, act } => acted(&outbox, request, &act),
             ToDaemon::Read { request, read } => read_for(&outbox, request, read),
             ToDaemon::Local(Local::Act { request, act }) => acted_here(&outbox, request, &act),
             ToDaemon::Local(Local::Read { request, read }) => read_here(&outbox, request, read),
@@ -75,24 +75,17 @@ pub async fn run(line: Line) {
     }
 }
 
-/// Sends the hello and the sessions the demo runs: none, but four "run in other terminals".
+/// Sends the hello and the sessions the demo runs: none.
 fn greet(outbox: &Sender<FromDaemon>) {
     let mut settings = Settings::default();
-    settings.trusted_folders = vec![
-        demo::Folder::FeatureShowcase.path().to_path_buf(),
-        demo::Folder::Trailhead.path().to_path_buf(),
-    ];
-    settings.project_marks.insert(
-        demo::Folder::FeatureShowcase.path().to_path_buf(),
-        crate::settings::ProjectMark::Pinned,
-    );
+    settings.trusted_folders = vec![demo::folder().to_path_buf()];
     tell(
         outbox,
         FromDaemon::Hello {
             protocol: PROTOCOL,
             settings: Ok(settings),
-            live: demo::running(),
-            home: Some(demo::Folder::Trailhead.path().to_path_buf()),
+            live: Vec::new(),
+            home: Some(demo::folder().to_path_buf()),
             backends: vec![crate::provider::Backend::Claude],
         },
     );
@@ -102,7 +95,7 @@ fn greet(outbox: &Sender<FromDaemon>) {
 /// Answers what a window reads from the demo project.
 fn read_for(outbox: &Sender<FromDaemon>, request: ActId, read: Read) {
     let answer = match read {
-        Read::Live => Answer::Live(demo::running()),
+        Read::Live => Answer::Live(Vec::new()),
         Read::Projects => Answer::Projects(demo::projects()),
         Read::Overview { .. } => Answer::Overview(demo::overview()),
         Read::Sessions { cwd, limit, .. } => {
@@ -215,14 +208,11 @@ fn tell(outbox: &Sender<FromDaemon>, message: FromDaemon) {
 }
 
 /// Answers what the daemon is asked to do, as far as the demo can.
-fn acted(outbox: &Sender<FromDaemon>, request: ActId, act: Act) {
+fn acted(outbox: &Sender<FromDaemon>, request: ActId, act: &Act) {
     let message = match act {
-        Act::CheckTrust { folder } => FromDaemon::Trusted {
+        Act::CheckTrust { .. } => FromDaemon::Trusted {
             request,
-            trust: match demo::untrusted(&folder) {
-                Some(runs) => crate::ipc::FolderTrust::Untrusted(runs),
-                None => crate::ipc::FolderTrust::Accepted,
-            },
+            trust: crate::ipc::FolderTrust::Accepted,
         },
         // The demo has no Claude Code to trust anything: it never asks.
         Act::CheckClaudeTrust { .. } => FromDaemon::ClaudeTrust {

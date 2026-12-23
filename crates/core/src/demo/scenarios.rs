@@ -21,15 +21,15 @@ use crate::external::wire::{
 pub async fn play(turn: Turn, prompt: String) {
     let lowered = prompt.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| lowered.contains(word));
-    let played = if has(&["smooth", "question"]) {
+    let played = if has(&["refused", "question"]) {
         questions(&turn).await
     } else if has(&["benchmark", "bench"]) {
         benchmark(&turn).await
-    } else if has(&["split", "plan"]) {
+    } else if has(&["per client", "plan"]) {
         plan(&turn).await
     } else if has(&["chart", "draw", "plot", "image", "picture"]) {
         chart(&turn).await
-    } else if has(&["elevation", "gain", "fix"]) {
+    } else if has(&["retries", "retry", "fix"]) {
         fix(&turn).await
     } else {
         guide(&turn).await
@@ -46,134 +46,104 @@ what you type runs nothing and isn't kept.
 
 Things to try:
 
-- **Fix the elevation gain**: Claude reads, explains and edits, and asks before it changes a file
+- **Fix the retries**: Claude reads, explains and edits, and asks before it changes a file
 - **Run the benchmark**: a command waiting for your permission, with a rule to always allow it
-- **Plan per-kilometre splits**: a plan you comment on part by part
-- **How should we smooth elevation?**: questions with a preview beside each answer
-- **Draw the gain chart**: an image in a tool's card
-- `/btw why 3 m?`: a side question, answered beside the conversation
+- **Plan a limit per client**: a plan you comment on part by part
+- **What should a refused request get?**: questions with a preview beside each answer
+- **Draw the burst chart**: an image in a tool's card
+- `/btw why a burst of 40?`: a side question, answered beside the conversation
 - `! git log --oneline`: a shell command
 
-Click **Projects** in the top bar for the start page and other projects, or press **Ctrl+K** to \
-switch sessions; the palette button at the top switches the look.";
+The palette button at the top switches the look.";
 
 async fn guide(turn: &Turn) -> Result<&'static str, Interrupted> {
     turn.say(GUIDE).await?;
     Ok("Guided.")
 }
 
-const GAIN_OLD: &str = "pub fn summarize(points: &[Point]) -> Summary {
-    let mut summary = Summary::default();
-    for pair in points.windows(2) {
-        let [from, to] = pair else { continue };
-        summary.distance_km += from.distance_km(to);
-        let climb_m = to.elevation_m - from.elevation_m;
-        if climb_m > 0.0 {
-            summary.gain_m += climb_m;
-        } else {
-            summary.loss_m -= climb_m;
-        }
+const RETRY_OLD: &str = "        self.tokens -= 1.0;
+        true
+    }";
+
+const RETRY_NEW: &str = "        self.tokens -= 1.0;
+        true
     }
-    summary
-}";
 
-const GAIN_NEW: &str =
-    "/// GPS elevation jitters by a few metres from fix to fix. A climb or descent counts once the
-/// track has moved this far from the last point counted, so the jitter adds nothing.
-const THRESHOLD_M: f64 = 3.0;
+    /// Returns how long until the next request is allowed, for a refused one's `Retry-After`.
+    pub fn retry_after(&self) -> Duration {
+        let missing = (1.0 - self.tokens).max(0.0);
+        Duration::from_secs_f64(missing / f64::from(self.config.requests_per_sec))
+    }";
 
-pub fn summarize(points: &[Point]) -> Summary {
-    let mut summary = Summary::default();
-    let Some(first) = points.first() else {
-        return summary;
-    };
-    let mut anchor_m = first.elevation_m;
-    for pair in points.windows(2) {
-        let [from, to] = pair else { continue };
-        summary.distance_km += from.distance_km(to);
-        let climb_m = to.elevation_m - anchor_m;
-        if climb_m >= THRESHOLD_M {
-            summary.gain_m += climb_m;
-            anchor_m = to.elevation_m;
-        } else if climb_m <= -THRESHOLD_M {
-            summary.loss_m -= climb_m;
-            anchor_m = to.elevation_m;
-        }
-    }
-    summary
-}";
+const RETRY_ANALYSIS: &str = "## What's going on
 
-const GAIN_ANALYSIS: &str = "## What's going on
-
-`summarize` adds up **every** rise between two consecutive points:
+`allow` only says **no**, not for how long:
 
 ```rust
-for pair in points.windows(2) {
-    let [from, to] = pair else { continue };
-    let climb_m = to.elevation_m - from.elevation_m;
-    if climb_m > 0.0 {
-        summary.gain_m += climb_m;
-    }
+if self.tokens < 1.0 {
+    return false;
 }
 ```
 
-GPS elevation jitters by 2 to 5 m from one fix to the next, so on a track with a point every second the noise alone climbs \
-hundreds of metres:
+So a refused client tries again at once and is refused again. For 100 requests, with a burst of \
+40 and 20 tokens a second:
 
-| Track | Points | Gain now | Reference |
+| Client | Sent | Refused | Done after |
 |---|---:|---:|---:|
-| ridge-loop | 5,124 | 1,412 m | ~860 m |
-| river-flat | 3,980 | 318 m | ~40 m |
+| tries again every 10 ms | 340 | 240 | 3 s |
+| waits for the next token | 160 | 60 | 3 s |
 
-The usual fix is a **hysteresis threshold**: a climb only counts once the track has moved at \
-least a few metres away from the last point counted. 3 m is what most trackers use.";
+Both finish at the same time; the first only makes more work. The bucket knows when its next token \
+comes, so it can tell the client.";
 
-const GAIN_DONE: &str = "Fixed. With the threshold the fixtures come out where they should:
+const RETRY_DONE: &str = "Fixed. `retry_after` returns the time to the next token, 50 ms for an \
+empty bucket:
 
-| Track | Before | After | Reference |
-|---|---:|---:|---:|
-| ridge-loop | 1,412 m | **868 m** | ~860 m |
-| river-flat | 318 m | **41 m** | ~40 m |
+| Tokens left | `retry_after` |
+|---:|---:|
+| 0.0 | **50 ms** |
+| 0.5 | **25 ms** |
+| 1.0 | **0 ms** |
 
-All 7 tests pass. Distance is unchanged, since it doesn't depend on elevation.";
+All 7 tests pass. `allow` is unchanged; the server can now send the time as `Retry-After`.";
 
 async fn fix(turn: &Turn) -> Result<&'static str, Interrupted> {
-    turn.say("I'll look at how the summary is computed first.")
+    turn.say("I'll look at what a refused request is told first.")
         .await?;
-    let stats = turn.path("src/stats.rs");
+    let limiter = turn.path("src/rate_limit.rs");
     turn.run(
         ToolName::Read,
-        input(&ReadInput::whole(stats.clone())),
-        "     1\t//! Distance and elevation for a track.\n     2\t\n     3\tuse crate::gpx::Point;",
+        input(&ReadInput::whole(limiter.clone())),
+        "     1\t//! A token-bucket rate limiter.\n     2\t\n     3\tuse std::time::{Duration, Instant};",
         400,
     )
     .await?;
     turn.run(
         ToolName::Grep,
         input(&GrepInput {
-            pattern: "elevation_m".to_owned(),
+            pattern: "allow\\(".to_owned(),
             path: Some(turn.path("src")),
             glob: None,
         }),
-        "src/gpx.rs:6:    pub elevation_m: f64,\nsrc/stats.rs:17:        let climb_m = to.elevation_m - from.elevation_m;",
+        "src/rate_limit.rs:13:    pub fn allow(&mut self, now: Instant) -> bool {\nsrc/server.rs:41:        if !limiter.allow(Instant::now()) {",
         350,
     )
     .await?;
     turn.run(
         ToolName::Bash,
         command(
-            "cargo run -q -- tests/fixtures/*.gpx",
-            "Summarize the fixture tracks",
+            "cargo run -q --example retries",
+            "Simulate a client that tries again at once",
         ),
-        "ridge-loop     14.2 km  ↑  1412 m  ↓  1398 m\nriver-flat      9.8 km  ↑   318 m  ↓   321 m",
+        "sent 340   allowed 100   refused 240   in 3.0 s",
         800,
     )
     .await?;
-    turn.say(GAIN_ANALYSIS).await?;
+    turn.say(RETRY_ANALYSIS).await?;
     let change = input(&EditInput::once(
-        stats.clone(),
-        GAIN_OLD.to_owned(),
-        GAIN_NEW.to_owned(),
+        limiter.clone(),
+        RETRY_OLD.to_owned(),
+        RETRY_NEW.to_owned(),
     ));
     let edit = turn.call(ToolName::Edit, change.clone());
     let suggestions = [Suggestion::SetMode {
@@ -184,14 +154,14 @@ async fn fix(turn: &Turn) -> Result<&'static str, Interrupted> {
         .await?;
     if !allowed(&answer) {
         turn.result(&edit, declined(&answer), true);
-        turn.say("Left `stats.rs` as it was.").await?;
+        turn.say("Left `rate_limit.rs` as it was.").await?;
         return Ok("Declined.");
     }
     turn.result(
         &edit,
         text(format!(
             "The file {} has been updated successfully.",
-            stats.display()
+            limiter.display()
         )),
         false,
     );
@@ -202,17 +172,14 @@ async fn fix(turn: &Turn) -> Result<&'static str, Interrupted> {
         1200,
     )
     .await?;
-    turn.say(GAIN_DONE).await?;
+    turn.say(RETRY_DONE).await?;
     Ok("Fixed.")
 }
 
 async fn benchmark(turn: &Turn) -> Result<&'static str, Interrupted> {
-    turn.say("I'll run the `summarize` benchmark, to see what the threshold costs.")
+    turn.say("I'll run the `allow` benchmark, to see what the refill costs.")
         .await?;
-    let bench = command(
-        "cargo bench --bench summarize",
-        "Run the summarize benchmark",
-    );
+    let bench = command("cargo bench --bench allow", "Run the allow benchmark");
     let bash = turn.call(ToolName::Bash, bench.clone());
     let suggestions = [Suggestion::AddRules {
         rules: vec![Rule {
@@ -231,51 +198,49 @@ async fn benchmark(turn: &Turn) -> Result<&'static str, Interrupted> {
     turn.result(
         &bash,
         text(
-            "summarize/ridge-loop   time:   [412.3 µs 415.0 µs 418.1 µs]\n                       change: [+1.2% +1.8% +2.5%]\n\
-             summarize/river-flat   time:   [301.7 µs 303.2 µs 304.9 µs]\n                       change: [+0.9% +1.4% +2.0%]",
+            "allow/full-bucket      time:   [4.12 ns 4.15 ns 4.18 ns]\n                       change: [+1.2% +1.8% +2.5%]\n\
+             allow/empty-bucket     time:   [3.01 ns 3.03 ns 3.05 ns]\n                       change: [+0.9% +1.4% +2.0%]",
         ),
         false,
     );
     turn.say(
-        "The threshold costs under 2%: about 415 µs for the 5,124 points of `ridge-loop`. \
-         Reading the GPX takes far longer than that.",
+        "The refill costs under 2%: about 4 ns for an allowed request, 3 ns for a refused one. \
+         Reading the clock takes longer than that.",
     )
     .await?;
     Ok("Benchmarked.")
 }
 
-const SPLITS_PLAN: &str = "# Plan: per-kilometre splits
+const CLIENTS_PLAN: &str = "# Plan: a limit per client
 
 ## Context
 
-Runners and hikers want to see where a track got slow. `trailhead` prints one line per track; \
-there is no way to see how the pace changed along the way.
+All clients share one bucket, so one busy client uses up the tokens of everyone else.
 
 ## Changes
 
-1. Add `stats::splits(points, every_km)`, which cuts the track wherever the distance passes a \
-multiple of `every_km` and returns each part's distance, time, gain and loss.
-2. Interpolate the point where a kilometre ends, so a split is exactly 1 km long and not wherever \
-the next fix happens to be.
-3. Add `--splits [KM]` to the command line, defaulting to 1 km, printed as a table below the summary.
-4. Include the splits in `--json` as an array, with the field names of the summary.
+1. Add `ClientLimits`, which keeps a `RateLimiter` for each `ClientId` and makes one at a client's \
+first request.
+2. Drop a client's bucket once it is full again: a new one would be the same.
+3. Keep at most `max_clients` buckets, 10,000 by default; past that, new clients share one.
+4. Read `max_clients` from `RateLimitConfig`, beside `requests_per_sec` and `burst`.
 
 ## Not in this change
 
-- Splits by time (every 10 minutes): later, once someone asks.
-- Moving time versus elapsed time: tracks without timestamps would need a guess.
+- Other limits for some clients: later, once someone asks.
+- Limits shared by several servers: that needs a store they all reach.
 
 ## Verification
 
-- A test track of exactly 3.5 km gives three 1 km splits and one of 0.5 km.
+- A test where one client is refused while another is still allowed.
 - `cargo clippy --all-targets -- -D warnings` and `cargo test`.
 ";
 
 async fn plan(turn: &Turn) -> Result<&'static str, Interrupted> {
-    turn.say("I've read `stats.rs` and `main.rs`. Here's how I'd add splits.")
+    turn.say("I've read `rate_limit.rs` and `config.rs`. Here's how I'd limit each client.")
         .await?;
     let plan = input(&PlanInput {
-        plan: SPLITS_PLAN.to_owned(),
+        plan: CLIENTS_PLAN.to_owned(),
         rest: Map::new(),
     });
     let exit = turn.call(ToolName::ExitPlanMode, plan.clone());
@@ -286,16 +251,13 @@ async fn plan(turn: &Turn) -> Result<&'static str, Interrupted> {
             text("User has approved your plan. You can now start coding."),
             false,
         );
-        turn.say("Approved. I'll start with `stats::splits` and its test.")
+        turn.say("Approved. I'll start with `ClientLimits` and its test.")
             .await?;
         Ok("Approved.")
     } else {
         turn.result(&exit, declined(&answer), true);
-        turn.say(
-            "Understood. I'll fold your comments into the plan: interpolating elevation and time \
-             at each split's end, and the `splits` array keeping the summary's field order.",
-        )
-        .await?;
+        turn.say("Understood. I'll work your comments into the plan.")
+            .await?;
         Ok("Revising.")
     }
 }
@@ -319,35 +281,35 @@ async fn questions(turn: &Turn) -> Result<&'static str, Interrupted> {
     let asked = input(&Questions {
         questions: vec![
             question(
-                "How should noisy elevation be smoothed?",
-                "Smoothing",
+                "What should a refused request get?",
+                "Refusal",
                 false,
                 vec![
                     option(
-                        "Threshold (3 m)",
-                        "Count a climb once it passes 3 m. Simple, and what most trackers do.",
-                        "let rise = h - anchor;\nif rise.abs() >= 3.0 {\n    gain += rise.max(0.0);\n    anchor = h;\n}",
+                        "429 with Retry-After",
+                        "Refuse at once and say when to try again. Simple, and most clients know it.",
+                        "HTTP/1.1 429 Too Many Requests\nRetry-After: 1",
                     ),
                     option(
-                        "Moving average",
-                        "Average each point with its neighbours first. Smooths, but flattens real short climbs.",
-                        "let h: Vec<f64> = heights\n    .windows(5)\n    .map(mean)\n    .collect();",
+                        "Wait for a token",
+                        "Hold the request until it is allowed. Clients see no error, but connections stay open.",
+                        "while !limiter.allow(Instant::now()) {\n    sleep(limiter.retry_after()).await;\n}",
                     ),
                     option(
-                        "Digital elevation model",
-                        "Replace GPS elevation with map data. Most accurate; needs a download per region.",
+                        "Close the connection",
+                        "Costs the server least. Clients can't tell a limit from an outage.",
                         "",
                     ),
                 ],
             ),
             question(
-                "Which outputs should show the smoothed gain?",
-                "Outputs",
+                "Where should refusals be reported?",
+                "Reports",
                 true,
                 vec![
-                    option("Table", "The default one-line summary.", ""),
-                    option("JSON", "`--json`, for scripts.", ""),
-                    option("Splits", "Each split's gain and loss.", ""),
+                    option("Log", "One line per client and minute.", ""),
+                    option("Metrics", "A counter for each route.", ""),
+                    option("Response", "The limit and what is left, as headers.", ""),
                 ],
             ),
         ],
@@ -370,7 +332,7 @@ async fn questions(turn: &Turn) -> Result<&'static str, Interrupted> {
         !allowed(&answer),
     );
     if answers.is_empty() {
-        turn.say("No answers, so I'll keep the 3 m threshold for now.")
+        turn.say("No answers, so I'll keep the plain 429 for now.")
             .await?;
     } else {
         turn.say(&format!("Thanks. Going with what you chose:\n\n{answers}"))
@@ -408,31 +370,31 @@ async fn chart(turn: &Turn) -> Result<&'static str, Interrupted> {
     turn.run(
         ToolName::Bash,
         command(
-            "cargo run -q --example gain_chart -- tests/fixtures/ridge-loop.gpx docs/gain.png",
-            "Chart the cumulative gain of ridge-loop",
+            "cargo run -q --example burst_chart -- docs/rate_limit_chart.png",
+            "Chart the tokens through a burst",
         ),
-        "wrote docs/gain.png (960×400)",
+        "wrote docs/rate_limit_chart.png (760×300)",
         900,
     )
     .await?;
     let read = turn.call(
         ToolName::Read,
-        input(&ReadInput::whole(turn.path("docs/gain.png"))),
+        input(&ReadInput::whole(turn.path("docs/rate_limit_chart.png"))),
     );
     turn.wait(300).await?;
     turn.result(
         &read,
         UserContent::Blocks(vec![ContentBlock::Image {
             source: Some(ReceivedImage::Base64 {
-                data: BASE64.encode(demo::GAIN_CHART),
+                data: BASE64.encode(demo::BURST_CHART),
             }),
         }]),
         false,
     );
     turn.say(
-        "The grey line counts every rise and pulls away from the start: by the end it is 550 m \
-         over. The orange one, with the threshold, stays with Strava's ~860 m all the way. The \
-         chart opens in the tool's card above.",
+        "The orange line is the tokens left: the spike uses up the burst of 40, the red bars are \
+         the requests refused then, and the bucket fills again once the spike is over. The chart \
+         opens in the tool's card above.",
     )
     .await?;
     Ok("Charted.")
@@ -528,18 +490,17 @@ pub fn initialized() -> Initialized {
 /// Returns the answer to a side question (`/btw`).
 pub fn side_answer(question: &str) -> &'static str {
     let lowered = question.to_lowercase();
-    if lowered.contains("3 m") || lowered.contains("threshold") {
-        "3 m sits just above typical GPS jitter (2 to 5 m between fixes with a barometer, more \
-         without). At 5 m, short real climbs on rolling terrain start to vanish: a 4 m rise and \
-         fall repeated 50 times is 200 m you'd lose. Making it a `--threshold` option would let \
-         people tune it."
-    } else if lowered.contains("hysteresis") {
-        "Hysteresis means the output only changes once the input has moved past a margin from \
-         where it last changed, so small back-and-forth wiggles don't count. Here the margin is \
-         3 m of elevation."
+    if lowered.contains("40") || lowered.contains("burst") {
+        "40 is two seconds' worth at 20 requests a second: enough for a page that loads many \
+         things at once. A client that keeps sending still gets 20 a second. `burst` in \
+         `RateLimitConfig` changes it."
+    } else if lowered.contains("bucket") || lowered.contains("token") {
+        "A token bucket fills at a steady rate up to a limit, and each request takes a token \
+         out. Requests saved up while it was quiet can go at once; after that they go at the \
+         rate it fills."
     } else {
-        "On the side, without joining the conversation: the threshold only changes what counts \
-         as a climb. Distance and time are untouched."
+        "On the side, without joining the conversation: the limiter only decides whether a \
+         request goes through. What the request does is untouched."
     }
 }
 
@@ -548,7 +509,7 @@ pub fn shell(out: &Out, command: &str) {
     let command = command.trim();
     let (stdout, stderr) = if command.starts_with("git log") {
         (
-            "d4e1f2a Count climbs past a 3 m threshold\n9b0c7e1 Read routes as well as tracks\n\
+            "d4e1f2a Refill the bucket continuously\n9b0c7e1 Read the limits from a typed config\n\
              51aa3f0 Set up CI with cargo-deny and clippy",
             "",
         )
