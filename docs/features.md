@@ -380,8 +380,8 @@ The text box sits at the bottom of the conversation. Its top line takes the acce
 write.
 
 Up on the first line goes to the start of what you wrote; Up again brings back the session's
-earlier prompts, and Down returns through them to your text. What you wrote or changed on the way is
-kept until you send.
+earlier prompts, and Down returns through them to your text. What you change on the way is kept until
+you send. Send an earlier prompt, and what you were writing comes back.
 
 Under the text you find:
 
@@ -403,7 +403,7 @@ Typing:
   `[instructions]`, until you type more or press Esc.
 - **Up** on the first line brings back your previous prompt in this session, and again for the one
   before. **Down** on the last line steps forward, and past the newest gives back what you were
-  writing. Editing a recalled prompt makes it your draft.
+  writing.
 - **Esc** with nothing written interrupts Claude.
 
 Size:

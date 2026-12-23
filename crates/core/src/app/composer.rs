@@ -13,7 +13,7 @@ use super::folder_trust::Held;
 use super::{App, Doing, LimitWait, SentPrompt, SignIn, TrustGate};
 
 /// Where the composer is among the session's prompts, as Up and Down step through them. What you
-/// write at any step is kept until you send.
+/// change on the way is kept until you send, and the draft from before comes back then.
 #[derive(Debug, Default)]
 pub(super) struct Recall {
     step: Step,
@@ -71,6 +71,14 @@ impl Recall {
     /// Returns whether an earlier prompt is in the composer, as it was sent or changed since.
     pub(super) fn recalling(&self) -> bool {
         matches!(self.step, Step::Recalled { .. })
+    }
+
+    /// Starts over and returns the draft put aside while a prompt was recalled, else "".
+    fn finish(&mut self) -> String {
+        match std::mem::take(self).step {
+            Step::Writing => String::new(),
+            Step::Recalled { draft, .. } => draft,
+        }
     }
 
     fn text(&self, prompts: &[String], index: usize) -> Option<String> {
@@ -189,7 +197,6 @@ impl<F: Frontend> App<F> {
                 self.view.scroll_to_end();
                 return;
             }
-            self.clear_draft();
             self.run_shell(text, command.trim());
             return;
         }
@@ -405,6 +412,7 @@ impl<F: Frontend> App<F> {
     /// attached stay for the next prompt.
     pub(super) fn run_shell(&mut self, written: &str, command: &str) {
         if command.is_empty() {
+            self.clear_draft();
             return;
         }
         // Claude Code runs one at a time and would refuse this; it waits in the composer.
@@ -418,6 +426,7 @@ impl<F: Frontend> App<F> {
             self.put_draft(written);
             return;
         }
+        self.clear_draft();
         self.write(|process| process.run_shell(command));
         self.keep_open();
         self.view.scroll_to_end();
@@ -488,10 +497,11 @@ impl<F: Frontend> App<F> {
         self.draft_edited(text);
     }
 
-    /// Empties the composer once its text is sent or run, and forgets what Up and Down kept.
+    /// Empties the composer once its text is sent or run. If that was a recalled prompt, what
+    /// you were writing before comes back.
     fn clear_draft(&mut self) {
-        self.recall = Recall::default();
-        self.put_draft("");
+        let draft = self.recall.finish();
+        self.put_draft(&draft);
         self.show_recall();
     }
 

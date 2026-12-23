@@ -5058,15 +5058,31 @@ mod tests {
         assert_eq!(driven.app.view.draft(), "half a thought");
     }
 
-    #[test]
-    fn sending_forgets_the_draft_from_before() {
+    #[test_case("run the tests"; "a prompt")]
+    #[test_case("!ls"; "a shell command")]
+    #[test_case("/model"; "a command of the window")]
+    fn sending_a_recalled_prompt_brings_your_draft_back(sent: &str) {
         let (mut driven, _generation) = started();
         driven.take(Event::Action(Action::Send("run the tests".to_owned())));
         driven.write("half a thought");
         driven.take(Event::Action(Action::RecallOlder));
 
+        driven.write(sent);
+        driven.take(Event::Action(Action::Send(sent.to_owned())));
+
+        assert_eq!(driven.app.view.draft(), "half a thought");
+        assert!(!driven.app.recall.recalling());
+    }
+
+    #[test]
+    fn a_draft_sent_once_does_not_come_back() {
+        let (mut driven, _generation) = started();
         driven.take(Event::Action(Action::Send("run the tests".to_owned())));
-        driven.take(Event::Action(Action::RecallNewer));
+        driven.write("half a thought");
+        driven.take(Event::Action(Action::RecallOlder));
+        driven.take(Event::Action(Action::Send("run the tests".to_owned())));
+
+        driven.take(Event::Action(Action::Send("half a thought".to_owned())));
 
         assert_eq!(driven.app.view.draft(), "");
     }
