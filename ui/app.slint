@@ -3286,9 +3286,14 @@ export component AppWindow inherits Window {
                     root.close-settings();
                     return accept;
                 }
+                // What you were doing goes first, the review last.
                 if MarkdownPreview.open && MarkdownPreview.layout != PreviewLayout.docked {
                     if MarkdownPreview.editing-new {
                         MarkdownPreview.cancel-annotation();
+                    } else if MarkdownPreview.range-start >= 0 {
+                        MarkdownPreview.clear-range();
+                    } else if TextSelection.in-preview {
+                        TextSelection.clear();
                     } else {
                         MarkdownPreview.close();
                     }

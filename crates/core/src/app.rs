@@ -513,10 +513,9 @@ pub enum Action {
         index: usize,
         extend: bool,
     },
-    /// Selects an entire AST heading section from the outline (optionally starting an annotation).
+    /// Selects a heading's whole section from the outline.
     SelectPreviewHeadingSection {
         section_index: usize,
-        start_kind: Option<crate::plan::AnnotationKind>,
     },
     /// Annotates an exact text selection captured from a rendered block in the Markdown preview.
     AnnotatePreviewSelection {
@@ -2268,10 +2267,9 @@ impl<F: Frontend> App<F> {
             Action::SelectPreviewSection { index, extend } => {
                 self.select_preview_section(index, extend);
             }
-            Action::SelectPreviewHeadingSection {
-                section_index,
-                start_kind,
-            } => self.select_preview_heading_section(section_index, start_kind),
+            Action::SelectPreviewHeadingSection { section_index } => {
+                self.select_preview_heading_section(section_index);
+            }
             Action::AnnotatePreviewSelection {
                 owner,
                 selected,

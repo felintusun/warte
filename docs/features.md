@@ -110,6 +110,14 @@ A plan, or a Markdown file a tool wrote, opens over the window. Its buttons dock
 or let it fill the window below the top bar. Drag its corner to size it; a double click on the
 corner gives back its own size.
 
+A part you point at or move to shows a comment button beside it and "…" for the other notes:
+**Suggest** a new wording, **Don't change** it, or **Remove** it. Select text, or Shift+click a
+second part for a range, and a bar offers the same four. A part asked not to change is checked
+when the next revision comes, and the view says if it changed. The keyboard works as in Changes:
+Up and Down (or J and K) move from part to part, Shift with them selects a range, Enter or C
+comments, S suggests, X removes, and the Menu key or "." opens "…". Esc clears a selection before
+it closes the view.
+
 ## Changes
 
 ![The changes view showing what the last turn edited, with per-line diffs and review marks](screenshots/changes.webp)

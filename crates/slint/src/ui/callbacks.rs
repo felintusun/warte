@@ -734,21 +734,7 @@ pub(crate) fn wire(window: &AppWindow, events: &Sender<Event>) {
         let actions = actions.clone();
         move |section_index| {
             if let Ok(section_index) = usize::try_from(section_index) {
-                actions.send(Action::SelectPreviewHeadingSection {
-                    section_index,
-                    start_kind: None,
-                });
-            }
-        }
-    });
-    preview.on_annotate_heading_section({
-        let actions = actions.clone();
-        move |section_index, kind| {
-            if let Ok(section_index) = usize::try_from(section_index) {
-                actions.send(Action::SelectPreviewHeadingSection {
-                    section_index,
-                    start_kind: Some(annotation_kind_from_slint(kind)),
-                });
+                actions.send(Action::SelectPreviewHeadingSection { section_index });
             }
         }
     });

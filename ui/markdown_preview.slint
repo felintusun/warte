@@ -1,11 +1,10 @@
-// Markdown review workbench: Rendered / Source / Diff views, left document outline, right
-// annotation rail, typed intents (Comment / Replace / Remove / Keep), Shift-click multi-section
-// range selection, verbatim Keep/Lock verification, and modal or docked split-pane layout.
+// The Markdown review: a document in Rendered, Source or Diff view, its outline, and the notes
+// you give its sections or selections.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { DiffKind, DiffLine, PreviewAnnotation, PreviewAnnotationKind, PreviewLayout, PreviewMode, PreviewOutlineItem, PreviewSection } from "types.slint";
-import { Clipboard, Focus, MarkdownPreview, TextSelection } from "state.slint";
+import { Clipboard, Focus, MarkdownPreview, Preferences, TextSelection } from "state.slint";
 import { AreaFence, Caption, Icon, IconButton, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
 import { BlockView } from "transcript.slint";
@@ -49,7 +48,7 @@ component IntentChip inherits Pressable {
         spacing: Theme.space-xs;
         Icon {
             source: root.icon;
-            tint: root.active ? root.tint : Theme.text-tertiary;
+            tint: root.tint;
             width: Theme.icon-small;
             y: (parent.height - self.height) / 2;
         }
@@ -63,8 +62,7 @@ component IntentChip inherits Pressable {
     }
 }
 
-// Inline composer for creating a new Comment or Replace annotation (reused in both the right rail
-// and the docked bottom drawer).
+// The editor of a new Comment or Suggest note.
 component NewAnnotationCard inherits Rectangle {
     border-radius: Theme.radius-m;
     background: Theme.card;
@@ -75,17 +73,12 @@ component NewAnnotationCard inherits Rectangle {
         spacing: Theme.space-xs;
         HorizontalLayout {
             spacing: 4px;
-            IntentChip {
-                label: "Comment";
-                icon: @image-url("@lucide/message-square-plus.svg");
-                active: MarkdownPreview.draft-kind == PreviewAnnotationKind.comment;
-                clicked => { MarkdownPreview.set-draft-kind(PreviewAnnotationKind.comment); }
-            }
-            IntentChip {
-                label: "Replace";
-                icon: @image-url("@lucide/pencil.svg");
-                active: MarkdownPreview.draft-kind == PreviewAnnotationKind.replace;
-                clicked => { MarkdownPreview.set-draft-kind(PreviewAnnotationKind.replace); }
+            alignment: start;
+            for kind in [PreviewAnnotationKind.comment, PreviewAnnotationKind.replace]: IntentChip {
+                label: Intent.label(kind);
+                icon: Intent.icon(kind);
+                active: MarkdownPreview.draft-kind == kind;
+                clicked => { MarkdownPreview.set-draft-kind(kind); }
             }
         }
         if MarkdownPreview.draft-excerpt != "": Caption {
@@ -102,67 +95,203 @@ component NewAnnotationCard inherits Rectangle {
     }
 }
 
-component PreviewSectionRow inherits Rectangle {
+// One of the four things a note asks for, as menus and bars name and show it.
+global Intent {
+    public pure function label(kind: PreviewAnnotationKind) -> string {
+        return kind == PreviewAnnotationKind.replace ? "Suggest"
+            : kind == PreviewAnnotationKind.keep ? "Don't change"
+            : kind == PreviewAnnotationKind.remove ? "Remove"
+            : "Comment";
+    }
+    public pure function icon(kind: PreviewAnnotationKind) -> image {
+        return kind == PreviewAnnotationKind.replace ? @image-url("@lucide/pencil-line.svg")
+            : kind == PreviewAnnotationKind.keep ? @image-url("@lucide/quote.svg")
+            : kind == PreviewAnnotationKind.remove ? @image-url("@lucide/strikethrough.svg")
+            : @image-url("@lucide/message-square-plus.svg");
+    }
+    public pure function tint(kind: PreviewAnnotationKind) -> color {
+        return kind == PreviewAnnotationKind.remove ? Theme.danger
+            : kind == PreviewAnnotationKind.keep ? Theme.success
+            : Theme.accent;
+    }
+}
+
+component IntentMenuItem inherits Pressable {
+    in property <PreviewAnnotationKind> kind;
+    in property <string> keys;
+    height: Theme.row;
+    tab-stop: false;
+    accessible-label: Intent.label(root.kind);
+    accessible-description: root.keys;
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-m;
+        spacing: Theme.space-s;
+        Icon {
+            source: Intent.icon(root.kind);
+            tint: Intent.tint(root.kind);
+            width: Theme.icon-small;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: Intent.label(root.kind);
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Small {
+            text: root.keys;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// A section of the document as one item of a list. At rest it shows only its note's marker;
+// pointed at, or the one the keyboard is on (`current`), it shows Comment in the gutter and "…"
+// for the rest. Its keys: Enter or C comments, S suggests, X marks it for removal, and the Menu
+// key, Shift+F10 or "." opens "…". A press in its text takes the focus into the text, whose keys
+// come here: with text selected, the notes go to the selection.
+component PreviewSectionRow inherits FocusScope {
     in property <PreviewSection> section;
     in property <int> index;
-    in property <bool> compact-actions: false;
-    border-radius: Theme.radius-m;
-    background: root.section.selected || root.section.focused
-        ? Theme.selected
-        : root.section.badge > 0 && root.section.kind == PreviewAnnotationKind.remove
-            ? Theme.removed
-        : root.section.badge > 0 && root.section.kind == PreviewAnnotationKind.keep
-            ? Theme.added
-        : transparent;
+    in property <int> count;
+    in property <bool> current;
+    // The document has the keyboard: the current section takes the focus, also as it is made.
+    in property <bool> keyboard;
+    callback picked;
+    callback left;
+    // Shift+click: the range runs from the current section to this one.
+    callback extend;
+    callback noted-selection(PreviewAnnotationKind);
+    property <bool> marked: root.section.badge > 0;
+    property <bool> active: hover.has-hover || root.current || root.section.selected;
+    function note(kind: PreviewAnnotationKind) {
+        if !root.has-focus && TextSelection.in-preview {
+            root.noted-selection(kind);
+        } else {
+            MarkdownPreview.start-annotation(root.index, kind);
+        }
+    }
+    changed current => {
+        if root.current && root.keyboard {
+            root.focus();
+        }
+    }
+    changed keyboard => {
+        if root.current && root.keyboard {
+            root.focus();
+        }
+    }
+    init => {
+        if root.current && root.keyboard {
+            root.focus();
+        }
+    }
+    focus-on-click: false;
+    focus-on-tab-navigation: root.current;
+    accessible-role: list-item;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-item-selected: root.section.selected;
+    accessible-label: root.section.excerpt;
+    accessible-description: root.marked
+        ? "Note \{root.section.badge}: " + Intent.label(root.section.kind) : "";
+    accessible-action-default => { root.note(PreviewAnnotationKind.comment); }
+    changed has-focus => {
+        if self.has-focus {
+            root.picked();
+        } else {
+            root.left();
+        }
+    }
+    key-pressed(event) => {
+        let letters = Preferences.single-keys && !event.modifiers.control && !event.modifiers.alt;
+        if event.text == Key.Return || (letters && event.text == "c") {
+            root.note(PreviewAnnotationKind.comment);
+            return accept;
+        }
+        if letters && event.text == "s" {
+            root.note(PreviewAnnotationKind.replace);
+            return accept;
+        }
+        if letters && event.text == "x" {
+            root.note(PreviewAnnotationKind.remove);
+            return accept;
+        }
+        if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) || (letters && event.text == ".") {
+            root.focus();
+            menu.show();
+            return accept;
+        }
+        // The document moves from here, so the section the text is in becomes the current one.
+        if !self.has-focus {
+            root.picked();
+        }
+        return reject;
+    }
 
-    HorizontalLayout {
-        padding-top: Theme.space-xs;
-        padding-bottom: Theme.space-xs;
-        padding-left: Theme.space-xs;
-        padding-right: Theme.space-xs;
-        spacing: Theme.space-s;
+    Rectangle {
+        border-radius: Theme.radius-m;
+        background: root.section.selected ? Theme.selected : transparent;
+    }
+    if root.current && root.has-focus: Rectangle {
+        border-radius: Theme.radius-m;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
 
-        // Left gutter: click (or Enter/Space) to select section, Shift+click (or Shift+Enter) to
-        // extend a multi-section range.
-        gutter-scope := FocusScope {
-            width: 28px;
-            accessible-role: button;
-            accessible-label: "Select section \{root.index + 1}: " + root.section.excerpt;
-            accessible-action-default => {
-                MarkdownPreview.select-section(root.index, false);
+    hover := TouchArea {
+        clicked => { root.focus(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                root.focus();
+                menu.show();
             }
-            key-pressed(event) => {
-                if event.text == Key.Return || event.text == " " {
-                    MarkdownPreview.select-section(root.index, event.modifiers.shift);
-                    return accept;
-                }
-                reject
-            }
-            gutter := TouchArea {
-                width: parent.width;
-                height: parent.height;
-                mouse-cursor: pointer;
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                        MarkdownPreview.select-section(root.index, event.modifiers.shift);
-                    }
-                }
-                Rectangle {
-                    width: 22px;
-                    height: 22px;
-                    x: (parent.width - self.width) / 2;
+        }
+        HorizontalLayout {
+            padding-top: Theme.space-xs;
+            padding-bottom: Theme.space-xs;
+            padding-left: Theme.space-xs;
+            padding-right: Theme.space-xs;
+            spacing: Theme.space-s;
+
+            // The gutter: the note's marker, or Comment while the section is pointed at or
+            // current. Shift+click extends the range to here.
+            Rectangle {
+                width: 28px;
+                if root.marked || root.active: Rectangle {
                     y: 2px;
+                    width: 24px;
+                    height: 24px;
+                    x: (parent.width - self.width) / 2;
                     border-radius: Theme.radius-s;
-                    border-width: gutter-scope.has-focus ? 1px : 0px;
-                    border-color: Theme.accent;
-                    background: root.section.badge > 0
-                        ? (root.section.kind == PreviewAnnotationKind.remove ? Theme.danger
-                            : root.section.kind == PreviewAnnotationKind.keep ? Theme.success
-                            : Theme.accent)
-                        : root.section.selected ? Theme.accent
-                        : gutter.has-hover || gutter-scope.has-focus ? Theme.hover
-                        : transparent;
-                    if root.section.badge > 0: Small {
+                    background: root.marked ? Intent.tint(root.section.kind)
+                        : add.pressed ? Theme.pressed : add.has-hover ? Theme.hover : transparent;
+                    accessible-role: none;
+                    add := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.focus();
+                            if add.pressed-shift {
+                                root.extend();
+                            } else {
+                                root.note(PreviewAnnotationKind.comment);
+                            }
+                        }
+                        property <bool> pressed-shift;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down {
+                                self.pressed-shift = event.modifiers.shift;
+                            }
+                        }
+                        if self.has-hover: Tooltip {
+                            text: root.marked ? @markdown("Note \{root.section.badge}: \{Intent.label(root.section.kind)}")
+                                : @markdown("Comment (Enter) · Shift+click to select up to here");
+                        }
+                    }
+                    if root.marked: Small {
                         text: "\{root.section.badge}";
                         color: Theme.on-accent;
                         font-weight: 700;
@@ -170,95 +299,123 @@ component PreviewSectionRow inherits Rectangle {
                         vertical-alignment: center;
                         accessible-role: none;
                     }
-                    if root.section.badge == 0 && (root.section.selected || gutter.has-hover || gutter-scope.has-focus): Small {
-                        text: root.section.selected ? "✓" : "+";
-                        color: root.section.selected ? Theme.on-accent : Theme.text-tertiary;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        accessible-role: none;
+                    if !root.marked: Icon {
+                        source: @image-url("@lucide/message-square-plus.svg");
+                        tint: Theme.text-secondary;
+                        width: Theme.icon-small;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+
+            // Marked for removal, it reads as struck rather than as already gone.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                opacity: root.marked && root.section.kind == PreviewAnnotationKind.remove ? 0.55 : 1;
+                BlockView {
+                    block: root.section.block;
+                    key: "mdpreview:\{root.index}";
+                    first: root.index == 0;
+                    in-preview: true;
+                }
+            }
+
+            // "…": the other notes, on the content's right edge.
+            Rectangle {
+                width: 24px;
+                if root.active: Rectangle {
+                    y: 2px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.radius-s;
+                    background: more.pressed ? Theme.pressed : more.has-hover ? Theme.hover : transparent;
+                    accessible-role: none;
+                    more := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.focus();
+                            menu.show();
+                        }
+                        if self.has-hover: Tooltip {
+                            text: @markdown("More (Menu)");
+                        }
+                    }
+                    Icon {
+                        source: @image-url("@lucide/ellipsis.svg");
+                        tint: Theme.text-secondary;
+                        width: Theme.icon-small;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
                     }
                 }
             }
         }
+    }
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            BlockView {
-                block: root.section.block;
-                key: "mdpreview:\{root.index}";
-                first: root.index == 0;
-                in-preview: true;
+    menu := PopupWindow {
+        x: root.width - self.width - Theme.space-xs;
+        y: 28px;
+        width: 220px;
+        height: items.preferred-height;
+        close-policy: close-on-click-outside;
+        forward-focus: comment-item;
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    menu.close();
+                    root.focus();
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    if comment-item.focused { suggest-item.focus(); }
+                    else if suggest-item.focused { keep-item.focus(); }
+                    else if keep-item.focused { remove-item.focus(); }
+                    else { comment-item.focus(); }
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    if remove-item.focused { keep-item.focus(); }
+                    else if keep-item.focused { suggest-item.focus(); }
+                    else if suggest-item.focused { comment-item.focus(); }
+                    else { remove-item.focus(); }
+                    return accept;
+                }
+                return reject;
             }
-        }
-
-        // Compact per-section intent triggers on the right margin. When docked narrowly, keep
-        // only a 24px Comment+Lock column so the prose keeps full reading width (clicking the
-        // gutter opens the top range bar with all 4 intents).
-        if !root.compact-actions: HorizontalLayout {
-            alignment: start;
-            spacing: 2px;
-            IconButton {
-                icon: @image-url("@lucide/message-square-plus.svg");
-                label: "Comment on: " + root.section.excerpt;
-                width: 24px;
-                height: 24px;
-                icon-size: Theme.icon-small;
-                tint: Theme.text-faint;
-                clicked => { MarkdownPreview.start-annotation(root.index, PreviewAnnotationKind.comment); }
-            }
-            IconButton {
-                icon: @image-url("@lucide/pencil.svg");
-                label: "Suggest replacement for: " + root.section.excerpt;
-                width: 24px;
-                height: 24px;
-                icon-size: Theme.icon-small;
-                tint: Theme.text-faint;
-                clicked => { MarkdownPreview.start-annotation(root.index, PreviewAnnotationKind.replace); }
-            }
-            IconButton {
-                icon: @image-url("@lucide/lock.svg");
-                label: "Keep verbatim (lock): " + root.section.excerpt;
-                width: 24px;
-                height: 24px;
-                icon-size: Theme.icon-small;
-                tint: root.section.badge > 0 && root.section.kind == PreviewAnnotationKind.keep
-                    ? Theme.success : Theme.text-faint;
-                clicked => { MarkdownPreview.start-annotation(root.index, PreviewAnnotationKind.keep); }
-            }
-            IconButton {
-                icon: @image-url("@lucide/trash.svg");
-                label: "Mark for removal: " + root.section.excerpt;
-                width: 24px;
-                height: 24px;
-                icon-size: Theme.icon-small;
-                tint: root.section.badge > 0 && root.section.kind == PreviewAnnotationKind.remove
-                    ? Theme.danger : Theme.text-faint;
-                clicked => { MarkdownPreview.start-annotation(root.index, PreviewAnnotationKind.remove); }
-            }
-        }
-        if root.compact-actions: VerticalLayout {
-            alignment: start;
-            spacing: 2px;
-            IconButton {
-                icon: @image-url("@lucide/message-square-plus.svg");
-                label: "Comment on: " + root.section.excerpt;
-                width: 24px;
-                height: 24px;
-                icon-size: Theme.icon-small;
-                tint: Theme.text-faint;
-                clicked => { MarkdownPreview.start-annotation(root.index, PreviewAnnotationKind.comment); }
-            }
-            IconButton {
-                icon: @image-url("@lucide/lock.svg");
-                label: "Keep verbatim (lock): " + root.section.excerpt;
-                width: 24px;
-                height: 24px;
-                icon-size: Theme.icon-small;
-                tint: root.section.badge > 0 && root.section.kind == PreviewAnnotationKind.keep
-                    ? Theme.success : Theme.text-faint;
-                clicked => { MarkdownPreview.start-annotation(root.index, PreviewAnnotationKind.keep); }
+            Rectangle {
+                background: Theme.surface-raised;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.control-border;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: Theme.shadow;
+                items := VerticalLayout {
+                    padding: Theme.space-xs;
+                    spacing: 2px;
+                    comment-item := IntentMenuItem {
+                        kind: PreviewAnnotationKind.comment;
+                        keys: Preferences.single-keys ? "C" : "Enter";
+                        clicked => { menu.close(); root.note(self.kind); }
+                    }
+                    suggest-item := IntentMenuItem {
+                        kind: PreviewAnnotationKind.replace;
+                        keys: Preferences.single-keys ? "S" : "";
+                        clicked => { menu.close(); root.note(self.kind); }
+                    }
+                    keep-item := IntentMenuItem {
+                        kind: PreviewAnnotationKind.keep;
+                        clicked => { menu.close(); root.note(self.kind); }
+                    }
+                    remove-item := IntentMenuItem {
+                        kind: PreviewAnnotationKind.remove;
+                        keys: Preferences.single-keys ? "X" : "";
+                        clicked => { menu.close(); root.note(self.kind); }
+                    }
+                }
             }
         }
     }
@@ -267,13 +424,8 @@ component PreviewSectionRow inherits Rectangle {
 component AnnotationCard inherits Rectangle {
     in property <PreviewAnnotation> ann;
     in property <int> index;
-    property <string> kind-label: root.ann.kind == PreviewAnnotationKind.replace ? "Replace"
-        : root.ann.kind == PreviewAnnotationKind.remove ? "Remove"
-        : root.ann.kind == PreviewAnnotationKind.keep ? "Keep verbatim"
-        : "Comment";
-    property <color> kind-color: root.ann.kind == PreviewAnnotationKind.remove ? Theme.danger
-        : root.ann.kind == PreviewAnnotationKind.keep ? Theme.success
-        : Theme.accent;
+    property <string> kind-label: Intent.label(root.ann.kind);
+    property <color> kind-color: Intent.tint(root.ann.kind);
 
     border-radius: Theme.radius-m;
     background: Theme.card;
@@ -308,15 +460,15 @@ component AnnotationCard inherits Rectangle {
             }
             if !root.ann.editing: IconButton {
                 icon: @image-url("@lucide/pencil.svg");
-                label: "Edit annotation";
+                label: "Edit note";
                 width: 22px;
                 height: 22px;
                 icon-size: Theme.icon-small;
                 clicked => { MarkdownPreview.edit-annotation(root.index); }
             }
             IconButton {
-                icon: @image-url("@lucide/trash.svg");
-                label: "Remove annotation";
+                icon: @image-url("@lucide/x.svg");
+                label: "Delete note";
                 width: 22px;
                 height: 22px;
                 icon-size: Theme.icon-small;
@@ -345,8 +497,62 @@ component AnnotationCard inherits Rectangle {
     }
 }
 
+// What a selection can be given: the four notes, and Esc's way out.
+component IntentBar inherits Rectangle {
+    // What is selected, or empty where the selection shows itself.
+    in property <string> words;
+    callback chose(PreviewAnnotationKind);
+    callback dismissed;
+    border-radius: Theme.radius-m;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: Theme.divider;
+    accessible-role: groupbox;
+    accessible-label: root.words != "" ? root.words : "Selected text";
+    HorizontalLayout {
+        padding: Theme.space-xs;
+        padding-left: Theme.space-s;
+        spacing: Theme.space-xs;
+        alignment: start;
+        if root.words != "": Small {
+            text: root.words;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        for kind in [PreviewAnnotationKind.comment, PreviewAnnotationKind.replace, PreviewAnnotationKind.keep, PreviewAnnotationKind.remove]: IntentChip {
+            label: Intent.label(kind);
+            icon: Intent.icon(kind);
+            tint: Intent.tint(kind);
+            clicked => { root.chose(kind); }
+        }
+        IconButton {
+            icon: @image-url("@lucide/x.svg");
+            label: "Clear the selection (Esc)";
+            width: 26px;
+            height: 26px;
+            icon-size: Theme.icon-small;
+            clicked => { root.dismissed(); }
+        }
+    }
+}
+
 export component MarkdownPreviewPanel inherits Rectangle {
     in property <bool> wide-rail: true;
+    // The section the keyboard is on, -1 before one, and whether the document has the
+    // keyboard: it has as the review opens, so the focus goes into it.
+    property <int> cursor: -1;
+    property <bool> keyboard: true;
+    property <string> shown: MarkdownPreview.title;
+    changed shown => {
+        root.cursor = -1;
+    }
+    // The new note's editor had the focus; as it closes, the section you were on takes it back.
+    property <bool> writing: MarkdownPreview.editing-new;
+    changed writing => {
+        if !root.writing {
+            root.keyboard = true;
+        }
+    }
     background: Theme.surface;
     border-radius: MarkdownPreview.layout == PreviewLayout.popout ? Theme.radius-l : 0px;
     border-width: MarkdownPreview.layout == PreviewLayout.popout ? 1px : 0px;
@@ -521,7 +727,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 spacing: Theme.space-s;
                 Icon {
                     source: MarkdownPreview.lock-violations.length == 0
-                        ? @image-url("@lucide/lock.svg")
+                        ? Intent.icon(PreviewAnnotationKind.keep)
                         : @image-url("@lucide/circle-exclamation-point.svg");
                     tint: MarkdownPreview.lock-violations.length == 0
                         ? Theme.added-text
@@ -531,8 +737,8 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 }
                 Small {
                     text: MarkdownPreview.lock-violations.length == 0
-                        ? "All \{MarkdownPreview.lock-total} locked section(s) preserved verbatim."
-                        : "\{MarkdownPreview.lock-violations.length} of \{MarkdownPreview.lock-total} locked section(s) were altered.";
+                        ? "Kept as you asked: \{MarkdownPreview.lock-total} of \{MarkdownPreview.lock-total}"
+                        : "Changed though you asked not to: \{MarkdownPreview.lock-violations.length} of \{MarkdownPreview.lock-total}";
                     color: MarkdownPreview.lock-violations.length == 0
                         ? Theme.added-text
                         : Theme.removed-text;
@@ -541,109 +747,21 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 if MarkdownPreview.lock-violations.length > 0: TextButton {
-                    text: "Restore locked verbatim";
+                    text: "Ask to restore";
                     primary: true;
                     clicked => { MarkdownPreview.flag-lock-violations(); }
                 }
             }
         }
 
-        // Contextual bar for annotating an exact text selection in Rendered view
-        if MarkdownPreview.mode == PreviewMode.rendered && TextSelection.in-preview: Rectangle {
-            background: Theme.surface-raised;
-            HorizontalLayout {
-                padding-left: Theme.space-m;
-                padding-right: Theme.space-m;
-                padding-top: Theme.space-xs;
-                padding-bottom: Theme.space-xs;
-                spacing: Theme.space-s;
-                Small {
-                    text: "Text selected — annotate exact excerpt:";
-                    color: Theme.accent;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                IntentChip {
-                    label: "Comment";
-                    icon: @image-url("@lucide/message-square-plus.svg");
-                    clicked => { root.capture-rendered-selection(PreviewAnnotationKind.comment); }
-                }
-                IntentChip {
-                    label: "Replace";
-                    icon: @image-url("@lucide/pencil.svg");
-                    clicked => { root.capture-rendered-selection(PreviewAnnotationKind.replace); }
-                }
-                IntentChip {
-                    label: "Keep";
-                    icon: @image-url("@lucide/lock.svg");
-                    tint: Theme.success;
-                    clicked => { root.capture-rendered-selection(PreviewAnnotationKind.keep); }
-                }
-                IntentChip {
-                    label: "Remove";
-                    icon: @image-url("@lucide/trash.svg");
-                    tint: Theme.danger;
-                    clicked => { root.capture-rendered-selection(PreviewAnnotationKind.remove); }
-                }
-                IconButton {
-                    icon: @image-url("@lucide/x.svg");
-                    label: "Clear text selection";
-                    width: 24px;
-                    height: 24px;
-                    icon-size: Theme.icon-small;
-                    clicked => { TextSelection.clear(); }
-                }
-            }
-        }
-
-        // Active multi-section range toolbar
-        if MarkdownPreview.mode == PreviewMode.rendered && MarkdownPreview.range-start >= 0: Rectangle {
-            background: Theme.surface-raised;
-            HorizontalLayout {
-                padding-left: Theme.space-m;
-                padding-right: Theme.space-m;
-                padding-top: Theme.space-xs;
-                padding-bottom: Theme.space-xs;
-                spacing: Theme.space-s;
-                Small {
-                    text: MarkdownPreview.range-start == MarkdownPreview.range-end
-                        ? "Section \{MarkdownPreview.range-start + 1} selected (Shift+click another gutter for a range)"
-                        : "Sections \{MarkdownPreview.range-start + 1}–\{MarkdownPreview.range-end + 1} selected";
-                    color: Theme.text-secondary;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                IntentChip {
-                    label: "Comment";
-                    icon: @image-url("@lucide/message-square-plus.svg");
-                    clicked => { MarkdownPreview.start-annotation(-1, PreviewAnnotationKind.comment); }
-                }
-                IntentChip {
-                    label: "Replace";
-                    icon: @image-url("@lucide/pencil.svg");
-                    clicked => { MarkdownPreview.start-annotation(-1, PreviewAnnotationKind.replace); }
-                }
-                IntentChip {
-                    label: "Keep";
-                    icon: @image-url("@lucide/lock.svg");
-                    tint: Theme.success;
-                    clicked => { MarkdownPreview.start-annotation(-1, PreviewAnnotationKind.keep); }
-                }
-                IntentChip {
-                    label: "Remove";
-                    icon: @image-url("@lucide/trash.svg");
-                    tint: Theme.danger;
-                    clicked => { MarkdownPreview.start-annotation(-1, PreviewAnnotationKind.remove); }
-                }
-                IconButton {
-                    icon: @image-url("@lucide/x.svg");
-                    label: "Clear section selection";
-                    width: 24px;
-                    height: 24px;
-                    icon-size: Theme.icon-small;
-                    clicked => { MarkdownPreview.clear-range(); }
-                }
+        if MarkdownPreview.mode == PreviewMode.rendered && TextSelection.in-preview: HorizontalLayout {
+            alignment: start;
+            padding-left: Theme.space-m;
+            padding-right: Theme.space-m;
+            padding-top: Theme.space-xs;
+            IntentBar {
+                chose(kind) => { root.capture-rendered-selection(kind); }
+                dismissed => { TextSelection.clear(); }
             }
         }
 
@@ -696,21 +814,6 @@ export component MarkdownPreviewPanel inherits Rectangle {
                                     }
                                 }
                             }
-                            IconButton {
-                                icon: @image-url("@lucide/message-square-plus.svg");
-                                label: "Annotate entire section: " + item.title;
-                                width: 24px;
-                                height: 24px;
-                                y: (parent.height - self.height) / 2;
-                                icon-size: Theme.icon-small;
-                                tint: Theme.text-faint;
-                                clicked => {
-                                    MarkdownPreview.annotate-heading-section(
-                                        item.section-index,
-                                        PreviewAnnotationKind.comment,
-                                    );
-                                }
-                            }
                         }
                     }
                 }
@@ -722,20 +825,107 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
 
-                if MarkdownPreview.mode == PreviewMode.rendered: sections := ListView {
+                if MarkdownPreview.mode == PreviewMode.rendered: document := FocusScope {
                     width: parent.width;
                     height: parent.height;
-                    for section[index] in MarkdownPreview.sections: HorizontalLayout {
-                        alignment: center;
-                        padding-top: index == 0 ? Theme.space-m : 2px;
-                        padding-bottom: index == MarkdownPreview.sections.length - 1 ? Theme.space-m : 2px;
-                        PreviewSectionRow {
-                            width: max(
-                                Theme.column(sections.visible-width),
-                                min(sections.visible-width - 2 * Theme.space-m, Theme.wide-measure));
-                            section: section;
-                            index: index;
-                            compact-actions: !root.wide-rail;
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    property <length> measure: max(
+                        Theme.column(sections.visible-width),
+                        min(sections.visible-width - 2 * Theme.space-m, Theme.wide-measure));
+                    function go(row: int) {
+                        if MarkdownPreview.sections.length == 0 {
+                            return;
+                        }
+                        root.cursor = clamp(row, 0, MarkdownPreview.sections.length - 1);
+                        root.keyboard = true;
+                        sections.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+                    }
+                    // The sections' keys that they leave to the document: moving, and Shift to
+                    // select a range as it moves.
+                    key-pressed(event) => {
+                        let letters = Preferences.single-keys && !event.modifiers.control && !event.modifiers.alt;
+                        let down = event.text == Key.DownArrow || (letters && (event.text == "j" || event.text == "J"));
+                        let up = event.text == Key.UpArrow || (letters && (event.text == "k" || event.text == "K"));
+                        if (down || up) && event.modifiers.shift {
+                            if MarkdownPreview.range-start < 0 {
+                                MarkdownPreview.select-section(max(root.cursor, 0), false);
+                            }
+                            document.go(max(root.cursor, 0) + (down ? 1 : -1));
+                            MarkdownPreview.select-section(root.cursor, true);
+                            return accept;
+                        }
+                        if down {
+                            document.go(root.cursor + 1);
+                            return accept;
+                        }
+                        if up {
+                            document.go(root.cursor - 1);
+                            return accept;
+                        }
+                        if event.text == Key.PageDown {
+                            document.go(root.cursor + 8);
+                            return accept;
+                        }
+                        if event.text == Key.PageUp {
+                            document.go(root.cursor - 8);
+                            return accept;
+                        }
+                        if event.text == Key.Home {
+                            document.go(0);
+                            return accept;
+                        }
+                        if event.text == Key.End {
+                            document.go(MarkdownPreview.sections.length - 1);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    sections := ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-label: MarkdownPreview.title;
+                        for section[index] in MarkdownPreview.sections: VerticalLayout {
+                            alignment: start;
+                            padding-top: index == 0 ? Theme.space-m : 2px;
+                            padding-bottom: index == MarkdownPreview.sections.length - 1 ? Theme.space-m : 2px;
+                            HorizontalLayout {
+                                alignment: center;
+                                PreviewSectionRow {
+                                    width: document.measure;
+                                    section: section;
+                                    index: index;
+                                    count: MarkdownPreview.sections.length;
+                                    current: root.cursor == index || (root.cursor < 0 && index == 0);
+                                    keyboard: root.keyboard;
+                                    picked => {
+                                        root.cursor = index;
+                                        root.keyboard = true;
+                                    }
+                                    noted-selection(kind) => { root.capture-rendered-selection(kind); }
+                                    left => {
+                                        root.keyboard = false;
+                                    }
+                                    extend => {
+                                        if MarkdownPreview.range-start < 0 {
+                                            MarkdownPreview.select-section(max(root.cursor, 0), false);
+                                        }
+                                        MarkdownPreview.select-section(index, true);
+                                    }
+                                }
+                            }
+                            // What a range of sections can be given, under its last section.
+                            if index == MarkdownPreview.range-end && MarkdownPreview.range-start >= 0: HorizontalLayout {
+                                alignment: center;
+                                IntentBar {
+                                    width: document.measure;
+                                    words: MarkdownPreview.range-start == MarkdownPreview.range-end
+                                        ? "Section \{MarkdownPreview.range-start + 1}"
+                                        : "Sections \{MarkdownPreview.range-start + 1}–\{MarkdownPreview.range-end + 1}";
+                                    chose(kind) => { MarkdownPreview.start-annotation(-1, kind); }
+                                    dismissed => { MarkdownPreview.clear-range(); }
+                                }
+                            }
                         }
                     }
                 }
@@ -743,67 +933,20 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 if MarkdownPreview.mode == PreviewMode.source: VerticalLayout {
                     width: parent.width;
                     height: parent.height;
-                    if source-input.has-selection: Rectangle {
-                        background: Theme.surface-raised;
-                        HorizontalLayout {
-                            padding-left: Theme.space-m;
-                            padding-right: Theme.space-m;
-                            padding-top: Theme.space-xs;
-                            padding-bottom: Theme.space-xs;
-                            spacing: Theme.space-s;
-                            Small {
-                                text: "Source text selected — annotate exact excerpt:";
-                                color: Theme.accent;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
+                    if source-input.has-selection: HorizontalLayout {
+                        alignment: start;
+                        padding-left: Theme.space-m;
+                        padding-right: Theme.space-m;
+                        padding-top: Theme.space-xs;
+                        IntentBar {
+                            chose(kind) => {
+                                MarkdownPreview.annotate-source-selection(
+                                    source-input.anchor-position-byte-offset,
+                                    source-input.cursor-position-byte-offset,
+                                    kind,
+                                );
                             }
-                            IntentChip {
-                                label: "Comment";
-                                icon: @image-url("@lucide/message-square-plus.svg");
-                                clicked => {
-                                    MarkdownPreview.annotate-source-selection(
-                                        source-input.anchor-position-byte-offset,
-                                        source-input.cursor-position-byte-offset,
-                                        PreviewAnnotationKind.comment,
-                                    );
-                                }
-                            }
-                            IntentChip {
-                                label: "Replace";
-                                icon: @image-url("@lucide/pencil.svg");
-                                clicked => {
-                                    MarkdownPreview.annotate-source-selection(
-                                        source-input.anchor-position-byte-offset,
-                                        source-input.cursor-position-byte-offset,
-                                        PreviewAnnotationKind.replace,
-                                    );
-                                }
-                            }
-                            IntentChip {
-                                label: "Keep";
-                                icon: @image-url("@lucide/lock.svg");
-                                tint: Theme.success;
-                                clicked => {
-                                    MarkdownPreview.annotate-source-selection(
-                                        source-input.anchor-position-byte-offset,
-                                        source-input.cursor-position-byte-offset,
-                                        PreviewAnnotationKind.keep,
-                                    );
-                                }
-                            }
-                            IntentChip {
-                                label: "Remove";
-                                icon: @image-url("@lucide/trash.svg");
-                                tint: Theme.danger;
-                                clicked => {
-                                    MarkdownPreview.annotate-source-selection(
-                                        source-input.anchor-position-byte-offset,
-                                        source-input.cursor-position-byte-offset,
-                                        PreviewAnnotationKind.remove,
-                                    );
-                                }
-                            }
+                            dismissed => { source-input.clear-selection(); }
                         }
                     }
                     Flickable {
@@ -878,7 +1021,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                     HorizontalLayout {
                         spacing: Theme.space-xs;
                         Caption {
-                            text: "ANNOTATIONS (\{MarkdownPreview.comment-count})";
+                            text: "NOTES (\{MarkdownPreview.comment-count})";
                             color: Theme.text-faint;
                             font-weight: 600;
                             horizontal-stretch: 1;
@@ -911,7 +1054,7 @@ export component MarkdownPreviewPanel inherits Rectangle {
                 padding: Theme.space-s;
                 spacing: Theme.space-xs;
                 Caption {
-                    text: "ANNOTATIONS (\{MarkdownPreview.comment-count})";
+                    text: "NOTES (\{MarkdownPreview.comment-count})";
                     color: Theme.text-faint;
                     font-weight: 600;
                 }
@@ -939,21 +1082,21 @@ export component MarkdownPreviewPanel inherits Rectangle {
             padding-bottom: Theme.space-s;
             spacing: Theme.space-s;
             Caption {
-                text: MarkdownPreview.comment-count > 0
-                    ? "\{MarkdownPreview.comment-count} annotation(s) ready · Lock enforces verbatim preservation"
-                    : "Click a gutter to select · Shift+click for a range · Lock keeps text verbatim";
+                text: MarkdownPreview.comment-count == 1 ? "1 note"
+                    : MarkdownPreview.comment-count > 1 ? "\{MarkdownPreview.comment-count} notes"
+                    : "";
                 color: Theme.text-tertiary;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;
             }
             TextButton {
-                text: "Insert into draft";
+                text: "Add to message";
                 enabled: MarkdownPreview.comment-count > 0;
                 clicked => { MarkdownPreview.insert-comments(); }
             }
             TextButton {
-                text: "Send annotations";
+                text: "Send";
                 primary: true;
                 enabled: MarkdownPreview.comment-count > 0;
                 clicked => { MarkdownPreview.send-comments(); }

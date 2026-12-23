@@ -315,13 +315,8 @@ impl<F: Frontend> App<F> {
     }
 
     /// Selects an entire AST heading section (from the heading at `section_index` through all
-    /// blocks before the next heading of equal or higher level), optionally starting an annotation
-    /// on that full section immediately.
-    pub(super) fn select_preview_heading_section(
-        &mut self,
-        section_index: usize,
-        start_kind: Option<AnnotationKind>,
-    ) {
+    /// blocks before the next heading of equal or higher level).
+    pub(super) fn select_preview_heading_section(&mut self, section_index: usize) {
         let Some(preview) = self.markdown_preview.as_mut() else {
             return;
         };
@@ -344,11 +339,7 @@ impl<F: Frontend> App<F> {
             .map_or(section_index, |(idx, _)| idx);
         preview.range_anchor = Some(section_index);
         preview.range = Some((section_index, end));
-        if let Some(kind) = start_kind {
-            self.start_preview_annotation(None, kind);
-        } else {
-            self.sync_markdown_preview();
-        }
+        self.sync_markdown_preview();
     }
 
     /// Annotates an exact text selection captured from a rendered block in the Markdown preview.
