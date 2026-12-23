@@ -283,6 +283,7 @@ impl ToSlint for present::PermissionKind {
             Self::AcceptEdits => slint_ui::PermissionKind::AcceptEdits,
             Self::Plan => slint_ui::PermissionKind::Plan,
             Self::Auto => slint_ui::PermissionKind::Auto,
+            Self::DontAsk => slint_ui::PermissionKind::DontAsk,
             Self::Bypass => slint_ui::PermissionKind::Bypass,
             Self::Unknown => slint_ui::PermissionKind::Unknown,
         }

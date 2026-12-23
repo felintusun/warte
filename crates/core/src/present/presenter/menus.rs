@@ -154,6 +154,7 @@ impl<F: Frontend> Presenter<F> {
             }
             Modes::Claude(Some(Mode::Known(PermissionMode::Plan))) => PermissionKind::Plan,
             Modes::Claude(Some(Mode::Known(PermissionMode::Auto))) => PermissionKind::Auto,
+            Modes::Claude(Some(Mode::Known(PermissionMode::DontAsk))) => PermissionKind::DontAsk,
             Modes::Claude(Some(Mode::Known(PermissionMode::BypassPermissions))) => {
                 PermissionKind::Bypass
             }
@@ -173,9 +174,10 @@ impl<F: Frontend> Presenter<F> {
 /// closest composer icon and tint; unrecognized ids stay `Unknown`.
 fn program_permission_kind(mode: &str) -> PermissionKind {
     match mode.to_ascii_lowercase().as_str() {
-        "default" => PermissionKind::Default,
+        "default" | "manual" => PermissionKind::Default,
         "accept-edits" | "accept_edits" | "acceptedits" => PermissionKind::AcceptEdits,
         "auto" => PermissionKind::Auto,
+        "dont-ask" | "dont_ask" | "dontask" => PermissionKind::DontAsk,
         "plan" => PermissionKind::Plan,
         "bypass" | "bypass-permissions" | "bypass_permissions" | "bypasspermissions" => {
             PermissionKind::Bypass

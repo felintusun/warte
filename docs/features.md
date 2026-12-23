@@ -537,9 +537,10 @@ program: a new session with another program starts with that program's default.
   as each turn ends.
 - **Context:** how full the model's context is, as agy and opencode tell it, shows as it does for
   Claude Code.
-- **Not available with agy:** shell commands (`!`), side questions (`/btw`), plan review
-  comments, and the effort menu: agy names each model with its effort, so you pick it in the
-  model menu.
+- **Effort:** the effort menu shows the reasoning levels the active model offers, and updates when
+  you switch models.
+- **Not available with agy:** shell commands (`!`), side questions (`/btw`), and plan review
+  comments.
 
 ### opencode
 

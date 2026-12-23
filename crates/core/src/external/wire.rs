@@ -614,6 +614,9 @@ pub enum System {
     },
     Status {
         status: Option<Activity>,
+        /// Claude Code 2.1.354 reports live permission mode changes on status updates.
+        #[serde(default, rename = "permissionMode")]
+        permission_mode: Option<Mode>,
     },
     ThinkingTokens {
         estimated_tokens: u64,
@@ -1067,6 +1070,9 @@ pub struct Initialized {
     pub account: Account,
     #[serde(default)]
     pub claude_code_version: String,
+    /// The permission mode Claude Code started in (Claude Code 2.1.354).
+    #[serde(default)]
+    pub current_permission_mode: Option<Mode>,
     /// An agent program's own modes; Claude Code's answer has none, its modes are
     /// [`PermissionMode`]'s.
     #[serde(default, rename = "programModes")]
@@ -1094,6 +1100,7 @@ pub struct ModelInfo {
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum Effort {
+    None,
     Low,
     Medium,
     High,
@@ -1104,6 +1111,7 @@ pub enum Effort {
 impl Effort {
     pub fn label(self) -> &'static str {
         match self {
+            Self::None => "None",
             Self::Low => "Low",
             Self::Medium => "Medium",
             Self::High => "High",
@@ -1112,9 +1120,11 @@ impl Effort {
         }
     }
 
-    /// Returns what the level does, in Claude Code 2.1.329's words for `/effort`.
+    /// Returns what the level does, in Claude Code's words for `/effort` (plus `None` for
+    /// programs whose models allow turning reasoning off).
     pub fn description(self) -> &'static str {
         match self {
+            Self::None => "No extended reasoning",
             Self::Low => "Quick, straightforward implementation",
             Self::Medium => "Balanced approach with standard testing",
             Self::High => "Comprehensive implementation with extensive testing",

@@ -4889,6 +4889,91 @@ mod tests {
             changed,
             wire::Message::System(wire::System::ProgramMode { mode }) if mode.to_string() == "plan"
         ));
+
+        // Claude Code 2.1.354: "manual" aliases Default, dontAsk is a known mode, and both
+        // initialize and system:status carry live permission modes.
+        let manual: Mode = serde_json::from_value(serde_json::json!("manual")).expect("manual");
+        assert_eq!(manual, Mode::Known(PermissionMode::Default));
+        let dont_ask: Mode = serde_json::from_value(serde_json::json!("dontAsk")).expect("dontAsk");
+        assert_eq!(dont_ask, Mode::Known(PermissionMode::DontAsk));
+        assert_eq!(
+            "manual".parse::<PermissionMode>().ok(),
+            Some(PermissionMode::Default)
+        );
+        assert_eq!(
+            "dontAsk".parse::<PermissionMode>().ok(),
+            Some(PermissionMode::DontAsk)
+        );
+
+        let status: wire::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "status",
+            "status": null,
+            "permissionMode": "auto"
+        }))
+        .expect("status with permissionMode");
+        assert!(matches!(
+            status,
+            wire::Message::System(wire::System::Status {
+                status: None,
+                permission_mode: Some(Mode::Known(PermissionMode::Auto)),
+            })
+        ));
+
+        // Initialized.current_permission_mode and System::Status.permission_mode drive the live
+        // mode menu without waiting for System::Init.
+        let (mut driven, generation, sent) = started_saying();
+        let asked = requests_in(sent);
+        answer(
+            &mut driven,
+            generation,
+            &asked,
+            "initialize",
+            serde_json::json!({
+                "models": [
+                    {
+                        "value": "default",
+                        "displayName": "Default (recommended)",
+                        "resolvedModel": "claude-opus-5-6",
+                        "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]
+                    },
+                    {
+                        "value": "sonnet",
+                        "displayName": "Sonnet 5.5",
+                        "resolvedModel": "claude-sonnet-5-5",
+                        "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]
+                    }
+                ],
+                "current_permission_mode": "auto",
+                "claude_code_version": "2.1.354"
+            }),
+        );
+        assert_eq!(
+            driven.session().mode,
+            crate::present::model::PermissionKind::Auto
+        );
+        answer(
+            &mut driven,
+            generation,
+            &asked,
+            "get_settings",
+            serde_json::json!({"applied": {"model": "claude-opus-5-6", "effort": "medium"}}),
+        );
+        let commands = driven.commands();
+        assert!(commands.contains(&present::Command::ModelIndex(0)));
+        assert!(commands.contains(&present::Command::EffortIndex(1)));
+        // Switching via get_settings to a resolvedModel also updates the active model.
+        driven.take(Event::Agent {
+            generation,
+            output: Output::Event(agent::Event::System(wire::System::Status {
+                status: None,
+                permission_mode: Some(Mode::Known(PermissionMode::DontAsk)),
+            })),
+        });
+        assert_eq!(
+            driven.session().mode,
+            crate::present::model::PermissionKind::DontAsk
+        );
     }
 
     #[test]

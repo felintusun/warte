@@ -150,9 +150,17 @@ impl ProgramSettings for Claude {
     }
 
     fn saved(saved: ClaudeUserSettings) -> (Option<String>, Option<String>) {
+        // Claude Code 2.1.354 aliases `"default"` as `"manual"` on the CLI.
         let mode = saved
             .permissions
-            .and_then(|permissions| permissions.default_mode);
+            .and_then(|permissions| permissions.default_mode)
+            .map(|mode| {
+                if mode.trim().eq_ignore_ascii_case("manual") {
+                    "default".to_owned()
+                } else {
+                    mode
+                }
+            });
         (saved.model, mode)
     }
 
@@ -979,6 +987,13 @@ mod tests {
         let raw = std::fs::read_to_string(&path).expect("raw");
         assert!(raw.contains("\"Bash(ls)\""), "{raw}");
         assert!(!raw.contains("defaultMode"), "{raw}");
+
+        // Claude Code 2.1.354 aliases "default" as "manual".
+        std::fs::write(&path, r#"{"permissions":{"defaultMode":"manual"}}"#).expect("write manual");
+        assert_eq!(
+            read_saved_at::<Claude>(&path).expect("read manual"),
+            (None, Some("default".to_owned()))
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

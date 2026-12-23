@@ -311,11 +311,20 @@ impl<F: Frontend> App<F> {
                 self.status.modes.claude_in(permission_mode);
                 self.redraw.menus = true;
             }
-            System::Status { status } => match status {
-                Some(Activity::Requesting) => self.status.doing = Doing::Thinking,
-                Some(Activity::Compacting) => self.status.doing = Doing::Compacting,
-                Some(Activity::Other) | None => {}
-            },
+            System::Status {
+                status,
+                permission_mode,
+            } => {
+                match status {
+                    Some(Activity::Requesting) => self.status.doing = Doing::Thinking,
+                    Some(Activity::Compacting) => self.status.doing = Doing::Compacting,
+                    Some(Activity::Other) | None => {}
+                }
+                if let Some(mode) = permission_mode {
+                    self.status.modes.claude_in(mode);
+                    self.redraw.menus = true;
+                }
+            }
             System::ThinkingTokens { estimated_tokens } => {
                 self.status.doing = Doing::ThinkingTokens(estimated_tokens);
             }
@@ -566,26 +575,30 @@ impl<F: Frontend> App<F> {
                 self.status.effort_choice = Some(level.clone());
                 self.effort_told(Some(level));
             }
-            (Request::Settings, Ok(answer)) => match SettingsAnswer::deserialize(&answer) {
-                Ok(settings) => {
-                    // Behind a pipe the model is named only as the first turn starts; ACP agents
-                    // also normalize the model id to their `configOptions` value.
-                    if let Some(model) = settings.applied.model
-                        && (self.status.model.is_empty()
-                            || self.status.models.iter().any(|item| item.value == model))
-                    {
-                        self.status.model = model;
+            (Request::Settings, Ok(answer)) => {
+                match SettingsAnswer::deserialize(&answer) {
+                    Ok(settings) => {
+                        // Behind a pipe the model is named only as the first turn starts; ACP agents
+                        // also normalize the model id to their `configOptions` value.
+                        if let Some(model) = settings.applied.model
+                            && (self.status.model.is_empty()
+                                || self.status.models.iter().any(|item| {
+                                    item.value == model || item.resolved_model == model
+                                }))
+                        {
+                            self.status.model = model;
+                        }
+                        if let Some(levels) = settings.applied.effort_levels {
+                            self.status.dynamic_effort_levels = Some(levels);
+                        }
+                        self.effort_told(settings.applied.effort);
                     }
-                    if let Some(levels) = settings.applied.effort_levels {
-                        self.status.dynamic_effort_levels = Some(levels);
+                    Err(error) => {
+                        self.status.effort_menu_asked = false;
+                        tracing::warn!(%error, "a settings answer that doesn't parse");
                     }
-                    self.effort_told(settings.applied.effort);
                 }
-                Err(error) => {
-                    self.status.effort_menu_asked = false;
-                    tracing::warn!(%error, "a settings answer that doesn't parse");
-                }
-            },
+            }
             (Request::Effort(level), Err(error)) => {
                 self.redraw.menus = true;
                 self.fail(format!(
@@ -672,6 +685,8 @@ impl<F: Frontend> App<F> {
                 offered: program.offered,
                 current: program.current,
             };
+        } else if let Some(mode) = initialized.current_permission_mode {
+            self.status.modes.claude_in(mode);
         }
         self.set_commands(initialized.commands);
         if !initialized.account.email.is_empty() && self.status.sign_in == SignIn::Unknown {

@@ -240,7 +240,7 @@ async fn adapt(args: Args) -> Result<(), Error> {
             allow_spawn,
         },
     );
-    if agent == Agent::Agy && matches!(start, Start::New) {
+    if agent == Agent::Agy {
         translator.set_initial_mode(crate::files::agy_startup_mode());
     }
     if let Some(parent) = spawned_by {

@@ -22,10 +22,13 @@ use super::{App, ModelChoice, Request};
 #[strum(serialize_all = "camelCase")]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
+    #[serde(alias = "manual")]
+    #[strum(to_string = "default", serialize = "manual")]
     Default,
     AcceptEdits,
     Plan,
     Auto,
+    DontAsk,
     BypassPermissions,
 }
 
@@ -36,11 +39,12 @@ impl PermissionMode {
             Self::AcceptEdits => "Accept edits",
             Self::Plan => "Plan mode",
             Self::Auto => "Auto",
+            Self::DontAsk => "Don't ask",
             Self::BypassPermissions => "Bypass permissions",
         }
     }
 
-    /// Returns the mode's name as Claude Code 2.1.329's permission dialog gives it in "Yes, and
+    /// Returns the mode's name as Claude Code's permission dialog gives it in "Yes, and
     /// switch to …".
     pub fn claude_code_words(self) -> &'static str {
         match self {
@@ -48,6 +52,7 @@ impl PermissionMode {
             Self::AcceptEdits => "accept edits (auto-approve file edits and common file commands)",
             Self::Plan => "plan mode (research and propose changes without making them)",
             Self::Auto => "auto (no routine prompts; a reviewer model screens actions)",
+            Self::DontAsk => "don't ask (auto-deny anything not already allowed)",
             Self::BypassPermissions => "BYPASS PERMISSIONS (no further prompts)",
         }
     }
@@ -59,6 +64,7 @@ impl PermissionMode {
             Self::AcceptEdits => "Edits without asking",
             Self::Plan => "Reads and plans, edits nothing",
             Self::Auto => "A classifier approves safe actions",
+            Self::DontAsk => "Denies anything not already allowed",
             Self::BypassPermissions => "Never asks. For throwaway sandboxes",
         }
     }

@@ -1933,12 +1933,14 @@ component EditArea inherits Rectangle {
                 icon: root.mode == PermissionKind.accept-edits ? @image-url("@lucide/file-pen-line.svg")
                     : root.mode == PermissionKind.plan ? @image-url("@lucide/map.svg")
                     : root.mode == PermissionKind.auto ? @image-url("@lucide/zap.svg")
+                    : root.mode == PermissionKind.dont-ask ? @image-url("@lucide/shield-ban.svg")
                     : root.mode == PermissionKind.bypass ? @image-url("@lucide/shield-exclamation-point.svg")
                     : root.mode == PermissionKind.unknown ? @image-url("@lucide/shield-question-mark.svg")
                     : @image-url("@lucide/shield-check.svg");
                 tint: root.mode == PermissionKind.accept-edits ? Theme.warning-text
                     : root.mode == PermissionKind.plan ? Theme.link
                     : root.mode == PermissionKind.auto ? Theme.info
+                    : root.mode == PermissionKind.dont-ask ? Theme.warning-text
                     : root.mode == PermissionKind.bypass ? Theme.danger-text
                     : Theme.text-secondary;
                 selected(index) => { Session.choose-mode(index); }

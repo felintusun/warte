@@ -985,12 +985,13 @@ pub fn Composer() -> Element {
 }
 
 /// Returns the permission mode's icon and colour, by how much it lets through: ask, edits,
-/// plan, auto, bypass.
+/// plan, auto, don't ask, bypass.
 fn mode_look(mode: PermissionKind) -> (Lucide, &'static str) {
     match mode {
         PermissionKind::AcceptEdits => (Lucide::FilePenLine, "tint-warning"),
         PermissionKind::Plan => (Lucide::Map, "tint-link"),
         PermissionKind::Auto => (Lucide::Zap, "tint-info"),
+        PermissionKind::DontAsk => (Lucide::ShieldBan, "tint-warning"),
         PermissionKind::Bypass => (Lucide::ShieldExclamationPoint, "tint-danger"),
         PermissionKind::Unknown => (Lucide::ShieldQuestionMark, ""),
         PermissionKind::Default => (Lucide::ShieldCheck, ""),

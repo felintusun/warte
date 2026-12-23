@@ -91,12 +91,24 @@ enum Schema {
     },
 }
 
+/// Standard MCP behavioral hints for a tool (`tools/list`), used by clients such as agy
+/// 1.6.0+ Auto mode to auto-approve read-only non-destructive tools.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolAnnotations {
+    read_only_hint: bool,
+    destructive_hint: bool,
+    idempotent_hint: bool,
+    open_world_hint: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ToolListing {
     name: ToolName,
     description: String,
     input_schema: Schema,
+    annotations: ToolAnnotations,
 }
 
 /// `tools/list`'s answer.
@@ -196,6 +208,12 @@ fn listing(allow_spawn: bool, installed: &[Backend]) -> Listing {
                 ]),
                 required: vec![Argument::To, Argument::Message],
             },
+            annotations: ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
         },
         ToolListing {
             name: ToolName::ListSessions,
@@ -205,6 +223,12 @@ fn listing(allow_spawn: bool, installed: &[Backend]) -> Listing {
             input_schema: Schema::Object {
                 properties: BTreeMap::new(),
                 required: Vec::new(),
+            },
+            annotations: ToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
             },
         },
     ];
@@ -250,6 +274,12 @@ fn listing(allow_spawn: bool, installed: &[Backend]) -> Listing {
                     ),
                 ]),
                 required: vec![Argument::Backend],
+            },
+            annotations: ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
             },
         });
     }
@@ -527,6 +557,24 @@ mod tests {
             Some(&serde_json::json!(
                 "The program to run, one of those installed: claude, opencode."
             ))
+        );
+        // list_sessions advertises readOnlyHint without destructiveHint so agy 1.6.0+ Auto mode
+        // can approve it natively; write/spawn tools stay non-read-only.
+        assert_eq!(
+            listed.pointer("/tools/1/annotations/readOnlyHint"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            listed.pointer("/tools/1/annotations/destructiveHint"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            listed.pointer("/tools/0/annotations/readOnlyHint"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            listed.pointer("/tools/2/annotations/readOnlyHint"),
+            Some(&serde_json::json!(false))
         );
     }
 

@@ -73,8 +73,14 @@ struct Args {
 fn permission_modes() -> impl clap::builder::TypedValueParser<Value = app::PermissionMode> {
     use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser as _};
     PossibleValuesParser::new(
-        <app::PermissionMode as strum::IntoEnumIterator>::iter()
-            .map(|mode| PossibleValue::new(<&'static str>::from(mode)).help(mode.description())),
+        <app::PermissionMode as strum::IntoEnumIterator>::iter().map(|mode| {
+            let value = PossibleValue::new(<&'static str>::from(mode)).help(mode.description());
+            if mode == app::PermissionMode::Default {
+                value.alias("manual")
+            } else {
+                value
+            }
+        }),
     )
     .try_map(|name| name.parse::<app::PermissionMode>())
 }
@@ -517,6 +523,16 @@ mod tests {
         let joined = args("--model=opus --permission-mode=acceptEdits").expect("valid arguments");
         assert_eq!(joined.model.as_deref(), Some("opus"));
         assert_eq!(joined.mode, Some(app::PermissionMode::AcceptEdits));
+        assert_eq!(
+            args("--permission-mode=manual").expect("manual alias").mode,
+            Some(app::PermissionMode::Default)
+        );
+        assert_eq!(
+            args("--permission-mode=dontAsk")
+                .expect("dontAsk mode")
+                .mode,
+            Some(app::PermissionMode::DontAsk)
+        );
         assert!(!joined.standalone, "wartend unless asked otherwise");
         assert!(args("--standalone").expect("valid arguments").standalone);
     }

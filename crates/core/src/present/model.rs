@@ -212,6 +212,7 @@ pub enum PermissionKind {
     AcceptEdits,
     Plan,
     Auto,
+    DontAsk,
     Bypass,
     Unknown,
 }

@@ -200,8 +200,9 @@ pub struct Translator {
     thought_level_config_id: Option<String>,
     thought_levels: Vec<EffortLevel>,
     thought_level: Option<EffortLevel>,
-    /// Initial mode to apply on a fresh session when the agent's `session/new` ignores its own
-    /// settings file (agy acp starts every new session in `"default"`).
+    /// Initial mode to apply once the session opens when the agent's ACP server ignores its own
+    /// settings file (agy acp opens `session/new`, `session/resume`, `session/load`, and
+    /// `session/fork` in `"default"`).
     initial_mode: Option<String>,
     /// The agent's modes, as it opened the session with them.
     modes: Vec<acp::SessionMode>,
@@ -306,8 +307,8 @@ impl Translator {
         self.reply_language = language;
     }
 
-    /// Sets the mode to apply right after `session/new` when the agent's ACP server starts every
-    /// new session in `"default"` regardless of its settings file.
+    /// Sets the mode to apply right after opening the session when the agent's ACP server
+    /// starts sessions in `"default"` regardless of its settings file.
     pub(super) fn set_initial_mode(&mut self, mode: Option<String>) {
         self.initial_mode = mode;
     }
@@ -685,16 +686,50 @@ impl Translator {
                 effects
             }
             Asked::Mode { request, mode } => {
+                let mut reported_mode = None;
                 if let Ok(updated) = serde_json::from_value::<acp::ConfigOptionUpdateResult>(result)
                     && !updated.config_options.is_empty()
                 {
+                    reported_mode = updated
+                        .config_options
+                        .iter()
+                        .find(|option| {
+                            option.category.as_deref() == Some("mode")
+                                || (option.category.is_none() && option.id == "mode")
+                        })
+                        .and_then(|option| option.current_value.clone());
                     self.apply_config_options(&updated.config_options);
                 }
-                self.mode = Some(mode.clone());
+                let actual = reported_mode.unwrap_or_else(|| mode.clone());
+                self.mode = Some(actual.clone());
+                if actual != mode {
+                    tracing::warn!(
+                        requested = mode,
+                        actual,
+                        agent = %self.agent,
+                        "the agent stayed in another mode instead of switching"
+                    );
+                    let sync = Effect::ToWindow(Event::System(System::ProgramMode {
+                        mode: ModeId::from(actual.clone()),
+                    }));
+                    return match request {
+                        Some(request) => vec![
+                            sync,
+                            failure(
+                                request,
+                                &format!(
+                                    "{} stayed in {actual} instead of switching to {mode}",
+                                    self.agent
+                                ),
+                            ),
+                        ],
+                        None => vec![sync],
+                    };
+                }
                 match request {
                     Some(request) => vec![success(request, Value::Object(Map::new()))],
                     None => vec![Effect::ToWindow(Event::System(System::ProgramMode {
-                        mode: ModeId::from(mode),
+                        mode: ModeId::from(actual),
                     }))],
                 }
             }
@@ -825,6 +860,7 @@ impl Translator {
                 ..Account::default()
             },
             claude_code_version: format!("{agent}, through Warte {}", env!("CARGO_PKG_VERSION")),
+            current_permission_mode: None,
             program_modes: Some(ProgramModes {
                 offered: self
                     .modes
@@ -4086,8 +4122,9 @@ mod tests {
                 .any(|line| line.get("method") == Some(&json!("session/close")))
         );
 
-        // Resume uses session/resume when advertised by initialize.
+        // Resume uses session/resume when advertised by initialize and applies initial_mode.
         let mut resumed = translator(Start::Resume("agy-s1".to_owned()));
+        resumed.set_initial_mode(Some("auto".to_owned()));
         resumed.start();
         let after_resume_init = resumed.agent_said(
             &json!({
@@ -4107,5 +4144,111 @@ mod tests {
                 .iter()
                 .any(|line| line.get("method") == Some(&json!("session/resume")))
         );
+        let after_resume_open = resumed.agent_said(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "modes": {
+                        "currentModeId": "default",
+                        "availableModes": [
+                            {"id": "default", "name": "Default"},
+                            {"id": "auto", "name": "Auto"}
+                        ]
+                    },
+                    "configOptions": [
+                        {
+                            "id": "mode",
+                            "category": "mode",
+                            "currentValue": "default",
+                            "options": [
+                                {"value": "default", "name": "Default"},
+                                {"value": "auto", "name": "Auto"}
+                            ]
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        );
+        let resume_mode = agent_lines(&after_resume_open)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/set_config_option")))
+            .expect("initial mode switch after resume");
+        assert_eq!(resume_mode.pointer("/params/value"), Some(&json!("auto")));
+        let resume_mode_rpc = resume_mode
+            .get("id")
+            .and_then(Value::as_u64)
+            .expect("rpc id");
+        // If agy stays in default (e.g. sandbox unavailable), keep default instead of reporting auto.
+        let fell_back = resumed.agent_said(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume_mode_rpc,
+                "result": {
+                    "configOptions": [
+                        {
+                            "id": "mode",
+                            "category": "mode",
+                            "currentValue": "default",
+                            "options": [
+                                {"value": "default", "name": "Default"},
+                                {"value": "auto", "name": "Auto"}
+                            ]
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        );
+        assert!(fell_back.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::System(System::ProgramMode { mode }))
+                if mode.to_string() == "default"
+        )));
+
+        // A user-requested mode switch that the agent leaves unchanged fails and syncs the real mode.
+        let ask_auto = resumed.window_said(&asks(
+            "m-auto",
+            ControlRequest::SetProgramMode {
+                mode: ModeId::from("auto".to_owned()),
+            },
+        ));
+        let user_mode_rpc = agent_lines(&ask_auto)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/set_config_option")))
+            .and_then(|line| line.get("id").and_then(Value::as_u64))
+            .expect("user mode switch rpc id");
+        let stayed_default = resumed.agent_said(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": user_mode_rpc,
+                "result": {
+                    "configOptions": [
+                        {
+                            "id": "mode",
+                            "category": "mode",
+                            "currentValue": "default",
+                            "options": [
+                                {"value": "default", "name": "Default"},
+                                {"value": "auto", "name": "Auto"}
+                            ]
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        );
+        assert!(stayed_default.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::ControlAnswered(ControlResponse::Error { error, .. }))
+                if error.contains("default") && error.contains("auto")
+        )));
+        assert!(stayed_default.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::System(System::ProgramMode { mode }))
+                if mode.to_string() == "default"
+        )));
+        assert_eq!(parse_effort("none"), EffortLevel::Known(Effort::None));
     }
 }

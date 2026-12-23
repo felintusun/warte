@@ -520,6 +520,7 @@ pub fn initialized() -> Initialized {
             api_provider: "firstParty".to_owned(),
         },
         claude_code_version: "2.1.316".to_owned(),
+        current_permission_mode: None,
         program_modes: None,
     }
 }
