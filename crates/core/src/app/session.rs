@@ -210,6 +210,10 @@ impl<F: Frontend> App<F> {
         self.status.session_id = id;
         self.status.title = title;
         self.status.backend = backend;
+        // The model in use and those offered are the next process's to say: Claude Code names
+        // its model only as the first turn starts.
+        self.status.model.clear();
+        self.status.models.clear();
         // The menu offers the program's own modes at once, not only once its process says.
         self.status.modes = Modes::of(backend);
         self.status.mode_choice = None;

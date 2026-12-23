@@ -3896,6 +3896,50 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_new_session_shows_no_model_of_the_session_before() {
+        let (mut driven, _generation) = started();
+        driven.take(Event::Action(Action::NewSession(
+            provider::Backend::Agy,
+            provider::SignInWith::Account,
+        )));
+        let agy = driven
+            .sent()
+            .iter()
+            .find_map(|message| {
+                if let ToDaemon::Start { key, .. } = message {
+                    Some(*key)
+                } else {
+                    None
+                }
+            })
+            .expect("the agy session starts");
+        driven.take(Event::Agent {
+            generation: agy,
+            output: Output::Event(agent::Event::System(wire::System::Init {
+                session_id: SessionId::new_random(),
+                model: "gemini-4-neon".to_owned(),
+                permission_mode: Mode::Unknown("auto".to_owned()),
+                cwd: driven.cwd.clone(),
+            })),
+        });
+        let model_titles = |driven: &Driven| -> Vec<String> {
+            driven
+                .session()
+                .models
+                .iter()
+                .map(|item| item.title.to_string())
+                .collect()
+        };
+        assert_eq!(model_titles(&driven), ["gemini-4-neon"]);
+
+        driven.take(Event::Action(Action::NewSession(
+            provider::Backend::Claude,
+            provider::SignInWith::Account,
+        )));
+        assert_eq!(model_titles(&driven), ["Default model"]);
+    }
+
     // Claude Code 2.1.329 took this request behind a pipe, and wrote the name to the transcript
     // as `custom-title` and `agent-name`.
     #[test]
