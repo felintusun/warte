@@ -81,10 +81,12 @@ jobs:
             if [ "$image" != arch ]; then
               set -- "$@" "$repository:$image-arm64-$GITHUB_SHA"
             fi
-            docker buildx imagetools create --tag "$repository:$image" \
-              --tag "$repository:$image-$GITHUB_SHA" "$@"
-            digest=$(docker buildx imagetools inspect "$repository:$image" --format '{{json .Manifest}}' |
-              jq -r .digest)
+            # The digest is read from what create pushed: ghcr.io may not yet serve a tag it has
+            # just written.
+            docker buildx imagetools create --metadata-file "$RUNNER_TEMP/$image.json" \
+              --tag "$repository:$image" --tag "$repository:$image-$GITHUB_SHA" "$@"
+            digest=$(jq -er '.["containerimage.descriptor"].digest | select(startswith("sha256:"))' \
+              "$RUNNER_TEMP/$image.json")
             echo "- \`$repository@$digest\` ($image)" >> "$GITHUB_STEP_SUMMARY"
             echo "$image=$digest" >> "$GITHUB_OUTPUT"
           done
