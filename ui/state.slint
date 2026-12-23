@@ -665,9 +665,9 @@ export global Focus {
     // clears `going-round` then.
     callback step(bool);
     // F6, Shift+F6 and Ctrl+K: the area to go to, and a count bumped each time. The area's
-    // home takes the focus (the sidebar's filter, the transcript, what Claude asks or else the
-    // composer, the side panel's question), and clears `pending`; a home made just then (the
-    // sidebar shown by Ctrl+K) takes it as it is made.
+    // home takes the focus (the sidebar's filter, the transcript or the diff of Changes over it,
+    // what Claude asks or else the composer, the side panel's question), and clears `pending`; a
+    // home made just then (the sidebar shown by Ctrl+K) takes it as it is made.
     in-out property <FocusArea> wanted;
     in-out property <int> wanted-serial;
     in-out property <bool> pending;

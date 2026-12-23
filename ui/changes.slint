@@ -4,7 +4,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, DiffRow, DiffRowKind } from "types.slint";
+import { ChangedFile, ChangeKind, ChangeLayout, ChangeReview, ChangeScope, ChangeWho, DiffRow, DiffRowKind, FocusArea } from "types.slint";
 import { Changes, Composer, Focus, Preferences, Session } from "state.slint";
 import { Caption, Icon, IconButton, KeySheet, Pressable, Small, TextButton, Title } from "widgets.slint";
 import { CommentEditor } from "plan.slint";
@@ -159,16 +159,14 @@ component DiffRowView inherits VerticalLayout {
             line.focus();
         }
     }
-    changed current => {
+    changed current => { root.take-focus(); }
+    changed keyboard => { root.take-focus(); }
+    function take-focus() {
         if root.current && root.keyboard {
             line.focus();
         }
     }
-    init => {
-        if root.current && root.keyboard {
-            line.focus();
-        }
-    }
+    init => { root.take-focus(); }
     band := Rectangle {
         background: root.diff-line.kind == DiffRowKind.added ? Theme.added
             : root.diff-line.kind == DiffRowKind.removed ? Theme.removed
@@ -426,6 +424,17 @@ component DiffPane inherits VerticalLayout {
             root.landing = false;
             root.go(root.first-change());
         }
+        root.offer();
+    }
+    // Changes opened, or F6 came to it: the diff takes the focus, once it is read.
+    property <int> wanted: Focus.wanted-serial;
+    changed wanted => { root.offer(); }
+    init => { root.offer(); }
+    function offer() {
+        if Focus.pending && Focus.wanted == FocusArea.conversation && root.rows > 0 {
+            Focus.pending = false;
+            root.go(root.cursor < 0 ? root.first-change() : root.cursor);
+        }
     }
     function first-change() -> int {
         return Changes.diff[0].kind == DiffRowKind.added || Changes.diff[0].kind == DiffRowKind.removed
@@ -522,11 +531,15 @@ component DiffPane inherits VerticalLayout {
                 current: root.cursor == index || (root.cursor < 0 && index == 0);
                 keyboard: root.keyboard;
                 picked => {
+                    Focus.area = FocusArea.conversation;
                     root.cursor = index;
                     root.keyboard = true;
                 }
+                // Not as the focus moves on to another line.
                 left => {
-                    root.keyboard = false;
+                    if root.cursor == index {
+                        root.keyboard = false;
+                    }
                 }
             }
         }

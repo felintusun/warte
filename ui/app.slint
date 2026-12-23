@@ -3156,7 +3156,9 @@ export component AppWindow inherits Window {
     }
     property <bool> changes-open: Changes.open;
     changed changes-open => {
-        if !self.changes-open {
+        if self.changes-open {
+            root.go-to(FocusArea.conversation);
+        } else {
             root.focus-home();
         }
     }
@@ -3246,11 +3248,12 @@ export component AppWindow inherits Window {
     function go-to(area: FocusArea) {
         Focus.area = area;
         Focus.wanted = area;
-        Focus.pending = area != FocusArea.conversation;
-        Focus.wanted-serial += 1;
+        Focus.pending = area != FocusArea.conversation || Changes.open;
+        // Over the conversation, Changes takes the focus from here once its diff is read.
         if area == FocusArea.conversation {
             reading.focus();
         }
+        Focus.wanted-serial += 1;
     }
 
     // Closes the settings, returning focus to the page or the writing box.
@@ -3787,8 +3790,8 @@ export component AppWindow inherits Window {
                         focus-on-click: false;
                         // Where F6 brings the focus: a screen reader names it.
                         accessible-role: groupbox;
-                        accessible-label: "Conversation";
-                        accessible-description: "The arrow keys, Page Up and Page Down scroll it";
+                        accessible-label: Changes.open ? "Changes" : "Conversation";
+                        accessible-description: Changes.open ? "" : "The arrow keys, Page Up and Page Down scroll it";
                         function scroll-by(delta: length) {
                             transcript.content-y = clamp(transcript.content-y - delta, min(0px, transcript.visible-height - transcript.content-height), 0px);
                             transcript.follow = transcript.at-end();
@@ -3796,6 +3799,9 @@ export component AppWindow inherits Window {
                         changed has-focus => {
                             if self.has-focus {
                                 Focus.area = FocusArea.conversation;
+                            } else if Focus.wanted == FocusArea.conversation {
+                                // You went elsewhere: a diff read later leaves the focus there.
+                                Focus.pending = false;
                             }
                         }
                         key-pressed(event) => {
