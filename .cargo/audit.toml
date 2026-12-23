@@ -53,4 +53,8 @@ ignore = [
   # rand 0.7: phf 0.8's generator, which runs only while building (phf_codegen for selectors,
   # phf_macros for kana2phone in any-tts), never in a Warte program.
   "RUSTSEC-2026-0097",
+  # tao 0.34: dioxus-desktop 0.7's window, which Warte builds only for the Android app; the
+  # advisory's null X11 display is on Linux and the BSDs. The fixed tao 0.37.2 is newer than
+  # dioxus-desktop 0.7 takes.
+  "RUSTSEC-2026-0717",
 ]
