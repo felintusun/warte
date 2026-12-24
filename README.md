@@ -4,8 +4,8 @@
 
 A desktop app for coding agents.
 
-Warte uses the programs you already have installed, so your login, settings and sessions stay
-with them. Sessions keep running after you close the window.
+Warte runs the Claude Code, agy, opencode or Cursor CLI you already have installed, so your login,
+settings and sessions stay with them. Sessions keep running after you close the window.
 
 ![A conversation: Claude explains why GPS noise inflates the elevation gain, its edits folded into one line](docs/screenshots/fixed.webp)
 

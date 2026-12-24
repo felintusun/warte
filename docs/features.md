@@ -1,82 +1,51 @@
-# Every feature in detail
+# Features
 
-This page describes everything the window does.
+What Warte does that the window doesn't tell you itself: what it promises, where it keeps things,
+its keys and its limits.
 
 ## The programs it runs
 
 A session runs Claude Code, agy (Google's Antigravity CLI), opencode or Cursor's CLI
-(`cursor-agent`); **New session** asks which. Warte offers only those on your PATH (Claude Code also where `CLAUDE_BIN` names it), as
-its daemon finds them when the window connects: the others don't show in **New session**, **Clean
-up sessions**, the usage panel or settings. Settings → Doctor shows where each was found.
-Each is the same program you run in a terminal, with your rights, your sign-in and your
-settings (`~/.claude`, `~/.gemini`, opencode's own). Warte adds no sandbox of its own, and
-Claude Code's sandbox for its commands (bubblewrap) and Remote Control work as they do in a
-terminal. Some features need what only one program offers; [agy, opencode and Cursor's
-CLI](#agy-opencode-and-cursors-cli) lists what differs.
+(`cursor-agent`), with your rights, sign-in and settings, as in a terminal. Warte adds no sandbox of
+its own. It offers the programs its daemon finds on your PATH, and Claude Code also where
+`CLAUDE_BIN` names it. [agy, opencode and Cursor's CLI](#agy-opencode-and-cursors-cli) says how the
+others differ from Claude Code.
 
-Claude in Chrome is on in a Claude Code session here when you turned it on by default
-(`claudeInChromeDefaultEnabled` in `.claude.json`), as in the terminal: Warte passes `--chrome`,
-since Claude Code doesn't follow that default in the mode Warte runs it in.
+Claude Code doesn't follow `claudeInChromeDefaultEnabled` in the mode Warte runs it in, so Warte
+passes `--chrome` when you have it on.
 
-Warte keeps its own parts private. Only you can read its daemon's socket and its state files,
-and it listens on the network only if you ask it to ([remote.md](remote.md)). Images are decoded
-in a separate process, locked down on Linux (see [Images](#images)).
-
-Earlier versions ran Claude Code in a sandbox, and those sessions kept their memory, plans, todos
-and file history in `~/.local/state/warte/claude/<project>/`. Warte doesn't touch that folder,
-so you can copy what you still need from it. Their transcripts are in `~/.claude` already.
+Only you can read the daemon's socket and Warte's state files. It listens on the network only if you
+ask it to ([remote.md](remote.md)).
 
 ## Trust before anything runs
 
 ![A cloned folder's hook, environment and MCP server, listed before anything runs](screenshots/trust.webp)
 
-A folder's hooks, MCP servers and project instructions take effect the moment a session starts
-there. In a terminal, Claude Code asks first whether you trust the folder, while `claude -p`,
-agy and opencode don't. So the window asks instead, for any folder that neither you in a terminal
-nor this window has trusted. For Claude Code, trusting a folder here records it in
-`~/.claude.json` too, as the card says, since Claude Code applies a folder's own permission rules
-only in a folder it counts as trusted. For a folder you trusted here before, a bar asks once
-whether to trust it for Claude Code too; "Not for this folder" is kept.
+A folder's hooks, MCP servers and instructions take effect the moment a session starts there. The
+window asks first, for any folder that neither you in a terminal nor this window has trusted. It
+reads `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `opencode.json`,
+`opencode.jsonc`, `.opencode/`, `.gemini/` and `AGENTS.md`, without following links, and lists:
 
-It lists what the folder's `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`,
-`opencode.json`, `opencode.jsonc`, `.opencode/`, `.gemini/` and `AGENTS.md` would run or set:
-
-- hooks, with what they do: the command they run, the URL they send to, the MCP tool they call,
-  or that they ask a model;
+- hooks, and the command, URL, MCP tool or model each one uses;
 - MCP servers, with their command lines;
-- helpers and plugins, and plugin marketplaces;
+- helpers, plugins and plugin marketplaces;
 - environment variables, by name;
-- permission rules that let tools run without asking, other folders the session may work in,
-  and the permission mode it starts in;
-- every other setting, by name, since Claude Code has more settings than Warte reads.
+- permission rules that skip asking, other folders the session may work in, and the permission mode
+  it starts in;
+- every other setting, by name.
 
-A long list says how many entries it leaves out. The files are read without following links.
-If a file can't be read, the window says so rather than leaving it out.
+It says when a file can't be read and how many entries a long list leaves out. It doesn't list what
+Cursor's CLI reads from `.cursor/` yet, so look there yourself before you trust a folder for it.
 
-Claude Code and opencode can start without the folder's settings, this once. agy and Cursor's
-CLI have no option to skip them, so a folder they work in is trusted first, also when another
-session starts them with `start_session`.
+Trusting a folder for Claude Code also records it in `~/.claude.json`, since Claude Code applies a
+folder's permission rules only there. Claude Code and opencode can start once without the folder's
+settings. agy and Cursor's CLI can't, so their folder must be trusted first, also when another
+session starts them.
 
 ## The conversation
 
-- **Markdown is rendered:** headings, lists, tables, quotes, and code blocks with a copy button.
-  Links open in your browser, bare `http://` and `https://` addresses among them.
-  Text appears as Claude writes it.
-- **Code is coloured** by its language, using bat's grammars in the window's own colours, a line at
-  a time as it streams in, on a thread of its own: a long session opens, and the colours change,
-  without the window waiting.
-- **You can select and copy everything** with Ctrl+C, tool output included.
-- **Your last message stays pinned** at the top while it is out of view, and the conversation
-  scrolls under it. Click it to go back to it.
-
-## Tool calls
-
-- **Each call is a card** showing its command, file or query. An edit shows a diff. Output is
-  folded, and you can copy it in full.
-- **Two or more calls in a row fold into one line**, such as "Ran 1 command, read 2 files, edited
-  main.rs". Click it to open the cards. While the calls run, the line shows the current step, and a
-  failed call shows in red.
-- **A call waiting for your permission is never folded away.**
+Your last message stays at the top while it is out of view; click it to go back to it. Two or more
+tool calls in a row fold into one line, but never one that waits for your permission.
 
 ## Permissions and questions
 
@@ -84,178 +53,89 @@ session starts them with `start_session`.
 
 ![Claude's questions as choices, with a code preview beside the selected one](screenshots/questions.webp)
 
-- **Answering a request:** in Claude Code's own dialog words: Yes, No, "No, and tell Claude what
-  to do differently" in the field below them, or a rule Claude Code suggests, such as "Yes, and
-  don't ask again for npm test commands in ~/code/app". Where Claude Code offers no rule, neither
-  does the window.
-- **Guarding against misclicks:** the buttons respond only 0.7 seconds after a request appears.
-  Every answer names the request it was given for, so a click can't answer a different request.
-  The tool card shows exactly the input you approve.
-- **Claude's questions (AskUserQuestion)** appear as choices. An option's preview, such as code or
-  a mockup, shows beside them, and you can add notes to your answer.
+The answers are Claude Code's own, with the rules it suggests, such as "Yes, and don't ask again for
+npm test commands in ~/code/app". The card shows exactly the input you approve. The buttons respond
+0.7 seconds after a request appears, and an answer counts only for the request it was given for, so
+a stray click can't approve something else.
 
-## Plans
+## Plans and Markdown files
 
 ![A plan under review, with comments on two of its steps](screenshots/plan-review.webp)
 
-When Claude presents a plan, it opens section by section. You can comment on any heading,
-paragraph or single list item. Then choose:
+You can comment on any part of a plan, or of a Markdown file a tool wrote: suggest a new wording, ask
+not to change it, or ask to remove it. Select text, or Shift+click a second part, for a range. When
+the next revision comes, the view says if a part you asked not to change did.
 
-- **Keep planning:** Claude gets each comment, quoted with the part it's about, and revises the
-  plan.
-- **Approve:** your comments go into the approved plan as notes under their parts. Claude receives
-  it as an "Approved Plan (edited by user)".
+**Keep planning** sends Claude your comments, each with the part it is about. **Approve** puts them
+into the plan as notes, and Claude receives an "Approved Plan (edited by user)".
 
-A plan, or a Markdown file a tool wrote, opens over the window. Its buttons dock it beside the chat
-or let it fill the window below the top bar. Drag its corner to size it; a double click on the
-corner gives back its own size.
-
-A part you point at or move to shows a comment button beside it and "…" for the other notes:
-**Suggest** a new wording, **Don't change** it, or **Remove** it. Select text, or Shift+click a
-second part for a range, and a bar offers the same four. A part asked not to change is checked
-when the next revision comes, and the view says if it changed. The keyboard works as in Changes:
-Up and Down (or J and K) move from part to part, Shift with them selects a range, Enter or C
-comments, S suggests, X removes, the Menu key or "." opens "…", and ? lists the keys. Esc clears a
-selection before it closes the view.
-
-Your comments on changes and your notes on a Markdown file wait above the composer ("3 notes go
-with your message") and go after the words of your next message. Send with nothing written, or
-**Send** in either view, and they go alone. A command to the program, such as `/compact`, goes
-without them. Closing a view keeps them; the × above the composer discards them. Switching to
-another session drops them.
+Notes on Markdown files and comments on [changes](#changes) wait above the composer and go with your
+next message, or alone when you send nothing else. A command such as `/compact` goes without them.
+Closing a view keeps them. Switching to another session drops them.
 
 ## Changes
 
 ![The changes view showing what the last turn edited, with per-line diffs and review marks](screenshots/changes.webp)
 
-Before and after each turn, Warte's daemon looks at the session's folder, or at the worktree the
-session works in. So it can show what the turn changed, whoever changed it. A line under each
-turn says its number, how long it took and the tokens it sent and got, then what it changed
-("2 files · +5 −0"). That, or **Changes** in the top bar, opens the view over the conversation:
+The daemon looks at the session's folder, or its worktree, before and after each turn, so it shows
+what a turn changed, whoever changed it:
 
-- **Last turn, Since you looked, Whole session:** which changes it shows. "Since you looked"
-  starts when you last closed the view.
-- **Folders, Recent:** group files by folder, or list them by when they were last touched, newest
-  first, so you can follow what an agent is editing. The view refreshes after each turn and keeps
-  the file, diff and comment you were looking at unless that file changed again.
-- **Who changed each file:** "Claude's edit" when Claude's Edit, Write or NotebookEdit tool named
-  it in that turn; "by a command" when it changed in a turn without them, as a formatter or a
-  script would change it; "between turns" when it changed outside any turn.
-- **Mark reviewed:** the mark stays until the file changes again, then the file says "changed
-  since". Press **Reviewed** again to take the mark off.
-- **Comments:** comment on any line of a diff with the button that shows beside its numbers as you
-  point at it or move to it. Each goes with its file, its line's number and the line.
-- **The keyboard:** the view opens on the first change, and F6 comes back to the line you were on.
-  The diff is one stop for Tab. Up and Down (or J and K) move from line to line, N and P to the
-  next and previous change, ] and [ to the next and previous file. Enter or C comments on the line,
-  Delete takes its comment off, R marks the file reviewed, ? lists the keys. Letters can be turned
-  off in Settings, under Sessions.
+- "Claude's edit": one of Claude's edit tools named the file in that turn.
+- "by a command": it changed in a turn without them, as a formatter would change it.
+- "between turns": it changed outside any turn.
 
-Files `.gitignore` names, `.git`, repositories and worktrees inside the folder, binary files and
-files over 1 MiB are left out, and the view says how many. Only sessions Warte runs are looked
-at, not those in a terminal. A turn the session starts by itself, for another session's message,
-counts as a turn from Claude's first words. The snapshots are kept in
-`~/.local/state/warte/changes/`, and those of a session nobody looked at for 30 days are deleted.
+"Since you looked" starts when you last closed the view. A reviewed mark stays until the file changes
+again.
+
+Left out are files `.gitignore` names, `.git`, repositories and worktrees inside the folder, binary
+files and files over 1 MiB; the view says how many. Only sessions Warte runs are looked at. The
+snapshots are in `~/.local/state/warte/changes/`, and go when nobody looked at the session for 30
+days.
 
 ## Start page
 
 ![The start page with a pinned project, recent projects and a session waiting for you](screenshots/start.webp)
 
-Opening `warten` without a folder opens the start page:
+`warten` without a folder opens the start page. A session is **Open** from the first prompt or `!`
+command you send in it until you close it with its **×**, also while its process rests. Closing it
+ends the process if Warte runs it and no window shows it.
 
-- **Needs you:** any running session across your projects waiting for permission, an answer, or
-  a plan review sits at the top, so you can jump straight to it.
-- **Open:** the sessions you have open, across projects, in the order you opened them. A session
-  is open from the first prompt or `!` command you send in it until you close it with its **×**,
-  which also ends its process if Warte runs it and no window shows it. It stays open when its
-  process ends, after an hour idle or a restart: it then rests, running nothing, and opening it
-  continues it.
-- **Projects:** each project folder shows its name, path, active state, recent sessions, and the
-  last sentence Claude wrote. Click a project to see all of its sessions, or click a recent
-  session on the card to open it directly.
-- **Pin, hide, remove:** a card's buttons pin it to the top, hide it until you show hidden
-  projects, or remove it from Warte. Removing keeps the folder and its transcripts; it comes
-  back when you open the folder again.
-- **Filter:** type in the filter box, or press **Ctrl+K**, to narrow projects by name, path, or
-  recent output.
-- **New project…** (**Ctrl+N** on the start page) makes a new folder in your projects folder (you
-  set it in Settings) and opens a new session in it.
-  **Open a folder…** (**Ctrl+O** on the start page) lets you pick any recent folder, or type a
-  path.
+Removing a project from Warte keeps its folder and transcripts. It comes back when you open the
+folder again.
 
 ## Sessions
 
-### The list and top bar
+A hand marks a session that needs you, a dot one that is working, a ring an idle one.
 
-When you open a project, its **Project page** lists its sessions running now first, followed by
-its earlier saved sessions, with a filter box and **New session here**. Inside a session, the
-**top bar** shows where you are (**Projects** / project / session), any sessions waiting for you
-across projects (**N need you**), your active worktree and git branch, the mode and model menus,
-side-question and usage controls, the theme popover (**Auto / Dark / Light** plus Gruvbox, Plain,
-Catppuccin, Tokyo Night, Rosé Pine, Everforest, Nord, Modus AAA, and Modus Colorblind), and
-Settings. Something that fails inside a session shows in its conversation; on the start page or
-a project page it shows a few seconds in the top bar.
+**Delete session…** (agy and opencode) uses the program's own way to delete it. **Clean up** starts a
+session that looks through the project's older sessions, proposes what to archive, compact or remove,
+and does it with the program's own commands after you approve.
 
-A running session's row shows its title, then its state (needs you, working or idle), the name to
-message it by, and its folder if that's a different one. The number of its running subagents
-appears beside it.
+**Rename**, or `/rename NAME`, is kept in the session's transcript by Claude Code, so its `/resume`
+and other sessions know the name too.
 
-- **States aren't told by colour alone:** a hand means it needs you, a dot that it's working, a ring
-  that it's idle.
-- **A session that needs you moves to the top.** The others keep their place.
-- **Opening an earlier session** shows its transcript and continues it.
-- **A cut-off title** shows in full when you hover over it.
-- **A row's menu** (its **⋯** button, or a right click) copies the session's name, opens its folder
-  or worktree in your file manager, and ends a session Warte runs. A session running in a
-  terminal is ended there. For saved agy and opencode sessions, the menu also offers **Delete
-  session…**, which asks for confirmation and removes the conversation through that program's own
-  deletion path (`agy conversations clean` or opencode's ACP `session/delete`).
-- **Older sessions fold after the ten most recent** while no filter is active; click the row at
-  the bottom to unfold or fold them again, or type in the filter to search across all of them.
-- **Clean up** on a project page starts a session for whichever program you pick, asks it to review
-  the project's older sessions without touching running ones, proposes what to archive, compact or
-  remove, and waits for your approval before running that program's own cleanup commands.
-- **The session's title in the top bar** lists the project's running sessions; pick one to
-  switch to it.
-- **Ctrl+K inside a session** opens a quick switcher across every session in every project.
-  **Alt+Left** (or **Alt+Up**) steps back to the project page, and from there to the start page.
-- **N need you** in the top bar (or **Alt+N** from anywhere) opens an inline approval popover for
-  other sessions waiting on permission, showing the command or file diff without leaving the
-  session you're in. Clicking the command or diff preview switches to that session (or watches it
-  if another window holds it). Plans, multi-option questions and terminal sessions open in their
-  session instead.
-- **New session** on a project page, inside a session, or with **Ctrl+N** asks whether to start
-  Claude Code, Claude Code with the API key (when one is stored), agy, or opencode, whichever
-  are installed.
+### How long a session runs
+
+A session you sent a prompt or a `!` command keeps running when you switch away or close the window,
+and so does one that is working or waiting for you. Opened again, it shows what it asked meanwhile. A
+session you only read ends when you leave it. One that no window shows ends after an hour without
+activity, or when you shut down the daemon, and continues when you open it.
 
 ### Sessions running elsewhere
 
-You get a desktop notification when any session on the machine starts waiting for you. On Windows
-it is a toast; for Windows to show it as Warte's, Warte registers its name for you under
-`HKCU\Software\Classes\AppUserModelId\io.github.felintusun.warte`, which you can delete. A window
-whose own session asks you something or finishes a turn while you are in another program asks for
-your attention: Windows flashes its taskbar button, X11 and Wayland mark it urgent. Opening a
-session that runs elsewhere, such as in a terminal, follows it live without touching it. From
-there you can choose:
+A desktop notification comes when any session on the machine starts waiting for you. On Windows,
+Warte registers its name for this under
+`HKCU\Software\Classes\AppUserModelId\io.github.felintusun.warte`, which you can delete.
 
-- **Go to its window:** focuses the terminal it runs in (niri only).
-- **Continue here as a copy:** starts a copy in this window (`--resume --fork-session`), since two
-  programs shouldn't drive one session.
+Opening a session that runs elsewhere, such as in a terminal, follows it without touching it. **Go to
+its window** focuses its terminal (niri only). **Continue here as a copy** forks it, since two
+programs shouldn't drive one session.
 
-### Sessions side by side
+### Side by side
 
-Turn on **Sessions side by side in this window** in Settings → Sessions to open several sessions
-as columns in a horizontal strip inside one window, modelled on niri's scrolling strip. It is on
-by default on Windows, macOS, and Linux desktops without a tiling window manager, and off by
-default under niri, Sway, Hyprland, and i3 (where **Pop out** lets your window manager arrange
-each session).
-
-Opening a session from the start page, a project page, **Ctrl+K**, **N need you**, or **New
-session** adds a pane to the right of the focused one without shrinking the others; opening a
-session already in a pane focuses it instead. Panes off screen that wait for your answer
-show as clickable markers at the left and right edges. Dragging the gap between two panes sets
-the left pane's width, and two-finger horizontal scrolling or Shift with the mouse wheel
-scrolls the strip.
+Sessions open as panes in a strip that scrolls sideways. This is on by default, except under niri,
+Sway, Hyprland and i3, where **Pop out** gives each session a window for the window manager to
+arrange. Settings → Sessions changes it, and how many panes may be open (2 to 16, 10 by default).
 
 | Keys | What they do |
 | --- | --- |
@@ -266,391 +146,195 @@ scrolls the strip.
 | Ctrl+Alt+F | Give the focused pane the whole window width, and back |
 | Ctrl+Alt+W | Close the focused pane (the session keeps running) |
 
-Only panes in view and one on either side stay loaded in memory; panes farther away park
-automatically (dropping their conversation while keeping their waiting status) and reload when
-you scroll back to them. A setting caps how many panes can stay open at once (10 by default,
-2 to 16); opening another asks before closing the pane you looked at longest ago. Open panes
-and their widths are kept in `state.json` and restored when you open Warte again.
-
-### Sessions outlive their window
-
-A session you've sent a prompt or a `!` command in keeps running when you switch to another
-session or close the window, and so does one that is working or waiting for you. When you open it
-again, from the list or with `--resume`, you see where it is: its transcript, then anything it
-asked meanwhile, asked again. A session you only opened to read ends when you leave it, since its
-transcript can continue it anyway. A session that isn't open in any window ends after an hour
-without activity, or when you shut down Warte's daemon; it stays under **Open** on the start page
-until you close it.
+Shift with the mouse wheel scrolls the strip, and dragging the gap between two panes sets the left
+one's width. Panes far out of view leave memory until you scroll back; one that waits for you shows
+as a marker at the edge. Open panes come back when you start Warte again.
 
 ### Open in your editor
 
-**Open in** in a session's top bar, or in a session's menu, opens the folder it works in, its
-worktree if it has one, in your editor or IDE. Warte looks for VS Code (`code`), Cursor, Zed,
-Sublime Text (`subl`), IntelliJ IDEA and RustRover on PATH as the window opens, and Settings →
-Sessions lists those it found; it uses the first until you choose one. Another program can be named
-in `config.toml`, by its path or its name on PATH:
+**Open in** opens the session's folder, or its worktree, in VS Code, Cursor, Zed, Sublime Text,
+IntelliJ IDEA or RustRover, whichever is on your PATH. You choose one in Settings → Sessions, or name
+another program, which gets the folder as its one argument, in `config.toml`:
 
 ```toml
 editor = { other = "C:/Program Files/Notepad++/notepad++.exe" }
 ```
 
-It gets the folder as its one argument. A window in a browser offers none.
+A window in a browser doesn't offer it.
 
-### Rename
+### Messages between sessions
 
-**Rename** in a Claude Code session's top bar, or `/rename`, names the session. Claude Code keeps
-the name in the session's transcript, so the lists here, Claude Code's `/resume` and other
-sessions messaging it all know it by that name. `/rename SP-2727 pinning` names it at once.
+Other sessions message a session by its name. Claude Code makes that name from the process ID, so it
+changes with each restart. Warte makes it from the session's ID and folder instead, such as
+`proud-moth-warte-27`, so it stays.
 
-### Pop out
+In a session of another program than Claude Code, a new sender's first message waits until you let it
+in, once or for the rest of the session. A message you turn down never reaches the agent. A sender
+that matches no session record is marked unverified and can only be let in once. Settings → Sessions
+can let all messages in.
 
-**Pop out** in a session's top bar moves the session to a window of its own, and the window you
-were in goes to the session's project page (or focuses the neighbouring pane when several
-panes are open). A session Warte runs is handed over as it is: the
-new window takes it over where it was, with what it is doing. One running elsewhere is followed
-there. The windows share one process, as they do with `--standalone`, where the sessions end with
-the last window. Closing a popped-out window lets its session run on, listed under **Open**; Warte ends when its
-last window closes.
+A Claude Code session follows Claude Code's `crossSessionInbound` setting. By default that holds a
+message between a session that bypasses permissions and one that asks. Warte can't let a held message
+in, so the conversation says that it is held and when it expires.
 
-### A name that stays the same
-
-Other Claude Code sessions message a session by its name. Claude Code makes that name from the
-process ID, so it changes every time the session restarts. Warte gives each session it starts a
-name made from the session's ID and its folder instead, for example
-`proud-moth-claude-but-sane-27`: an adjective and a noun from the `petname` word lists, the
-folder's name, and two digits. Since the ID picks the words and digits, the name stays the same
-however often the session restarts. Warte picks a new session's ID itself (`--session-id`), so
-the name holds from the first start.
-
-### Messages that wait to be let in
-
-By default, each new sender's first message to an agy or opencode session waits until you let it
-in. The session shows it on a card: let it in, turn it down, or let in that sender's messages
-for the rest of the session. A message you turn down never reaches the agent, and its turn goes
-on. A sender whose process matches no session record is marked as unverified and can't be allowed
-for the rest of the session. In the settings you can let all messages come in without asking
-instead.
-
-An agy or opencode session can also ask your permission (via its `start_session` tool) to start
-a new session of any installed program in the same repository. The new session and its parent
-can message each other straight away, and a session started by another session can't start
-further sessions. These limits are the tool's: a session that may run commands can start a
-session in other ways, as far as its program lets it. Any child session started this way appears in the parent's running-tasks chip
-with its program, live state and current step; clicking it follows its conversation live in the
-read-only peek panel without leaving the parent session.
-
-Messages to a Claude Code session follow Claude Code's own `crossSessionInbound` setting. By
-default Claude Code holds a message from a session that bypasses permissions when yours asks, or
-the other way round. A session Warte runs can't let a held message in, so the conversation says
-that one is held, and why, and then that it expired.
+A session of another program than Claude Code can ask you to let it start a session of any installed
+program in the same repository. The two can message each other at once, and the new one can't start further sessions.
+These limits are the tool's: a session that may run commands can start sessions in other ways.
 
 ## What runs beside the turn
 
-A chip shows what Claude runs besides the current step, such as "2 agents, 1 command". Click it
-for the list. You can stop each item, or all of them at once. If you stop the turn, these keep
-running until you stop them here.
-
-Click an item to follow it in the side panel. For a subagent, the panel shows what it was asked,
-what it says, and each tool it calls. For a background command, it shows the end of the output.
+A chip counts the subagents and background commands. Click it to follow or stop them. They keep
+running when you stop the turn.
 
 ## Side questions (`/btw`)
 
 ![A side question answered in a panel beside the conversation](screenshots/side-question.webp)
 
-Type `/btw …`, or use the top bar's button, to ask a side question. Claude answers with the
-conversation's context, without adding to the conversation or running tools.
-
-Answers wait in a side panel, so the composer stays free. You can ask follow-ups, copy an answer,
-put questions and answers into your draft, or branch them into a new session (titled
-`btw: <question>`). You can fold the panel away; the top bar's button brings it back and shows when
-an answer arrived meanwhile.
+`/btw …` asks Claude with the conversation's context, without adding to the conversation or running
+tools. You can put the answer into your draft or branch it into a session of its own.
 
 ## Shell commands (`!`)
 
-Start a message with `!` to run a shell command, as in the terminal. Claude Code runs it itself,
-just like its own commands. The command shows as a card with its output, beside the conversation,
-and you can keep sending prompts meanwhile. The command and its output go to Claude with your next
-prompt, as in the terminal.
-
-- One command runs at a time. Stop (Esc) stops it, and it stops Claude's turn too if one is
-  running.
-- While your draft starts with `!`, or the full-width `！` that Japanese and Chinese input methods
-  type, the composer shows it in monospace and says what Enter will do.
-- The `>_` button adds or removes the `!`.
-- A draft that starts with a Markdown image (`![…](…)`) stays a normal message.
+In a Claude Code session, a message that starts with `!` runs as a shell command. Claude Code runs it,
+and the command and its output go to Claude with your next prompt. One runs at a time. Stopping it
+stops Claude's turn too. In other programs' sessions `!` is ordinary text.
 
 ## Images
 
-- **Pasting:** Ctrl+V in the composer attaches the clipboard's PNG, JPEG, GIF or WebP to your next
-  message, shown as a thumbnail until you send it. A GIF or WebP is sent as a PNG; an animation
-  as its first frame.
-- **Scaling:** images are scaled to what the current models take: 2,576 px on the long edge, at most
-  4,784 visual tokens. Their metadata is removed.
-- **In the conversation:** images you sent show in your messages. Images a tool returned to Claude,
-  such as a file it read or a screenshot, show in that tool's card, so you see what Claude saw. An
-  image that can't be shown says why. The window keeps only the most recently shown images decoded
-  in memory and decodes older ones again when you scroll back to them; clicking an image opens it
-  in the lightbox at higher resolution until you close it.
-- **Decoding:** on Linux the window never decodes an image itself. A separate process does
-  (`warten --decode-image` for pasting, `warten --show-image` and `warten --show-image-large` for
-  showing). Before it reads a byte,
-  that process locks itself down: it can reach no file, socket or other process, it can't run new
-  code, and its memory and time are limited. A crafted image can take over only that process.
-  On Windows that process isn't locked down yet, and the window reads a pasted image's pixels
-  itself, since Windows hands them over in a format of its own, and passes them on as a PNG.
+Ctrl+V attaches the clipboard's PNG, JPEG, GIF or WebP. Warte removes its metadata and scales it to
+what the models take: 2,576 px on the long edge, at most 4,784 visual tokens. An animation is sent as
+its first frame.
 
-## Worktrees
-
-When a session works in a git worktree (`claude --worktree`, or the EnterWorktree tool), the top bar
-shows the worktree's name and branch, and the session lists mark it. Click it to open the worktree
-in this window.
+On Linux the window never decodes an image itself. A separate process does, which first gives up
+files, sockets, other processes and running new code, and has limited memory and time, so a crafted
+image can take over only that process. On Windows that process isn't locked down yet, and the window
+reads a pasted image's pixels itself.
 
 ## The composer
 
-The text box sits at the bottom of the conversation. Its top line takes the accent colour while you
-write.
+Up on the first line goes to the start of what you wrote, and Up again to the session's earlier
+prompts. Down comes back. Your draft is kept, also after you send an earlier prompt.
 
-Up on the first line goes to the start of what you wrote; Up again brings back the session's
-earlier prompts, and Down returns through them to your text. What you change on the way is kept until
-you send. Send an earlier prompt, and what you were writing comes back.
+→ or Tab puts a listed slash command into your draft, and Enter runs it. `/model` and `/effort` open
+their menus; `/effort high` sets the level at once.
 
-Under the text you find:
+Drag the top edge to set the height; a double click fits it to the text again.
 
-- **The permission mode,** coloured by how much it lets through, **the model,** and with Claude
-  Code **the effort** the model works at, from the levels it takes. Each has a menu that explains
-  its choices. `/model` and `/effort` open the model and effort menus, as the terminal opens its
-  pickers; `/effort high` sets the level at once. The effort you pick stays with the session when
-  its process starts again.
-- **What Claude is doing** while it works, such as "Retrying 3/10 · the API is overloaded". If an
-  answer is due and Claude has said nothing for 30 seconds, it shows how long, such as "No answer
-  for 41s".
-- **How full the context is.**
-- **One button** that sends, or stops while Claude works.
+## Usage limits
 
-Typing:
-
-- **Slash commands** that match what you type are listed. Up and Down choose one, Enter runs it,
-  and → or Tab put it in your draft. A hint after the command shows what it takes, such as
-  `[instructions]`, until you type more or press Esc.
-- **Up** on the first line brings back your previous prompt in this session, and again for the one
-  before. **Down** on the last line steps forward, and past the newest gives back what you were
-  writing.
-- **Esc** with nothing written interrupts Claude.
-
-Size:
-
-- The box grows with its text. Drag its top edge to set your own height; it's kept, and a double
-  click fits the box to the text again.
-- One button makes it taller over the conversation, and another gives it the whole column, for
-  long pastes.
-
-## Usage
-
-The top bar's usage chip shows your plan limits. Click it to see the usage details
-(Claude Code's `/usage` and `/context`) over the workspace; account details live in Settings. The
-limits are asked for again when one resets, so they don't wait for your next prompt.
-
-When a turn stops because you've hit a usage limit, Warte continues it once the limit resets,
-as Claude Code does in a terminal: it sends Claude Code's own "the limit has reset, continue"
-prompt, 30 seconds after the reset. Until then the status bar says when. Esc or Stop cancels the
-wait, and a prompt you send yourself replaces it. The wait is the daemon's, so the turn goes on
-whether the session is open then or not: in another session, on the start page, or with the window
-closed. A session waiting this way isn't ended for being idle. If the computer sleeps through the
-reset, the turn goes on within a minute of it waking.
+When a turn stops at a usage limit, the daemon continues it 30 seconds after the limit resets, with
+Claude Code's own prompt, also with the window closed or, within a minute of waking, after the
+computer slept. A session that waits for this doesn't end for being idle. Esc, Stop or a prompt of
+your own cancels the wait.
 
 ## Signing in
 
-Claude Code's `/login` doesn't work in the mode Warte runs it in, although Claude Code suggests
-it. When a turn fails because you aren't signed in, or when you type `/login`, the window shows
-`claude auth login` to run in a terminal. "Try again" restarts Claude Code and sends the failed
-message again.
+Claude Code's `/login` doesn't work in the mode Warte runs it in. Run `claude auth login` in a
+terminal, then press "Try again", which restarts Claude Code and sends the failed message again. agy
+renews its sign-in by itself, so try again first; if that keeps failing, run `agy` in a terminal.
 
-When Google's API refuses an agy session's sign-in, the window offers the same. agy renews its
-sign-in by itself, so "Try again" often works straight away. If it keeps failing, run `agy` in a
-terminal and sign in when it asks.
-
-**An Anthropic API key.** Paste a key from the Anthropic Console in Settings, and Warte keeps it
-in your desktop's keyring (the Secret Service, or Windows' Credential Manager), not in a file. The New session menu then offers
-"Claude Code with the API key…", which opens a dialog that says what it costs and lets you pick
-the model before it starts. That session signs in with the key, billed by the token, and your
-other sessions keep your own sign-in. Its top bar shows no plan limits, as it isn't on your
-plan. Only Warte's daemon reads the key back, as it starts
-such a session, and hands it to that one Claude Code process (`ANTHROPIC_API_KEY`). When you
-continue a Claude Code session while a key is kept, Warte asks which of the two to use.
+**An Anthropic API key** you store in Settings → Account is kept in your desktop's keyring. "Claude
+Code with the API key…" in the New session menu starts a session billed to it by the token; your
+other sessions keep your own sign-in. Only the daemon reads the key back, and it gives it to that one
+Claude Code process. While a key is stored, Warte asks which of the two to use when you continue a
+Claude Code session.
 
 ## The keyboard
 
-- **Every control** can be reached with Tab and pressed with Enter or Space. A ring shows where the
-  focus is.
-- **Tab and Shift+Tab** stay within the area you're in: the top bar, the page (on Start or
-  Project), the conversation, Claude's question together with the composer, or the side panel.
-- **F6 and Shift+F6** move from one area to the next. **Ctrl+K** focuses the filter on Start or
-  Project, and opens the session switcher inside a session. **Alt+N** opens or closes the inline
-  approval popover when another session waits for you. **Alt+Left** or **Alt+Up** navigates
-  back to the project or start page.
-- **In a list of choices** (a menu, the themes, the settings pages, the programs in New session,
-  the recent folders) Up and Down move through it. The **Menu** key or **Shift+F10** on a
-  session's row opens its menu.
-- **In the conversation,** the arrow keys, Page Up, Page Down, Home and End scroll.
-- **When a session asks for permission,** focus enters the prompt card safely (never directly on
-  Allow, so a stray Enter won't approve anything), unless you're writing a draft. Press **Tab** (or
-  **Right**) to move onto Allow, **Tab** or **Left**/**Right** across the action buttons, and
-  **Enter** or **Space** once the 0.7-second guard arms. For Claude's questions, Up and Down move
-  through the options, Space picks one, Enter advances or submits, and Left/Right move between
-  questions.
+Tab stays within an area (the top bar, the page, the conversation, the composer with Claude's
+question, the side panel), and F6 moves to the next.
+
+| Keys | What they do |
+| --- | --- |
+| F6 / Shift+F6 | Go to the next or previous area |
+| Ctrl+K | Switch to any session; on the start and project pages, filter |
+| Alt+N | Answer other sessions that need you, without leaving this one |
+| Alt+Left or Alt+Up | Go back to the project page, then the start page |
+| Ctrl+N | New session; on the start page, new project |
+| Ctrl+O | Open a folder, on the start page |
+| Ctrl+, | Settings |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in, out, and back |
+| Menu or Shift+F10 | Open a session row's menu |
+| Esc | Interrupt the turn, with nothing written |
+
+When a session asks for permission, focus goes to the card but never onto Allow, so a stray Enter
+approves nothing. It stays in the composer if you are writing.
+
+In Changes and in a Markdown file, ? lists the keys. You can turn the single-letter ones off in
+Settings → Sessions.
 
 ## Settings
 
-The gear in the top bar, or Ctrl+,, opens the settings over the workspace. Drag their corner to
-make them larger, or let them fill the window with the button beside Close; the size stays while
-the window runs. Each change takes
-effect at once and is kept in `~/.config/warte/config.toml`, which you can also edit by hand:
-Warte changes only the key you changed and keeps your comments. The file holds only what differs
-from the defaults: a key set back to its default leaves it. What Warte keeps for itself
-(folders opened, pinned, hidden or trusted, the composer's height) is in
-`~/.local/state/warte/state.json`.
+Settings are in `~/.config/warte/config.toml`, which you can edit; a change reaches every open window
+at once. Warte changes only the key you changed, keeps your comments, and removes a key set back to
+its default. What it keeps for itself is in `~/.local/state/warte/state.json`.
 
-How the window looks and behaves is kept on the machine the window runs on, also when it reaches
-another machine's wartend: text size, colours, dark or light, the send key, Han text,
-notifications, speech, the editor and how projects are sorted. The rest is kept by the wartend
-it reaches. The page in a browser keeps them in that browser. A change, also one you make by hand in `config.toml`, reaches every open window at
-once.
-
-A window on another machine names it in the top bar and the title. The colours you choose there
-are that machine's, so you see at a glance where you are; **Use your usual** in the colour picker
-takes them back. They are kept under the machine's name:
+How the window looks and behaves is kept on the machine the window runs on, or in the browser for the
+page, also when it reaches another machine's daemon. The daemon keeps the rest. The colours you
+choose in a window on another machine are for that machine, so you see where you are:
 
 ```toml
 [servers.desktop]
 look = "nord"
 ```
 
-The settings are in six tabs:
+**Programs** changes each program's own default model and mode in the program's own settings file, so
+terminal sessions use them too.
 
-- **Input:** Enter sends, or Ctrl+Enter does, if you'd rather Enter started a new line; text size
-  (zoom, 70% to 200%, also with Ctrl+=, Ctrl+- and Ctrl+0); and the
-  language of text in Han characters alone: Chinese, Japanese and Korean draw many Han characters
-  differently, so a message with kana is set as Japanese and one with Hangul as Korean, and here
-  you choose how a message in Han characters alone is set.
-- **Programs:** each program's own default model and mode, read from and written to its own
-  settings file (`~/.claude/settings.json`, `~/.gemini/antigravity-cli/settings.json`, or
-  `~/.config/opencode/opencode.json`), with the available models and modes asked from each program
-  at runtime. Warte changes only the key you changed and keeps the rest of the file as you wrote
-  it, comments too. Terminal sessions use the same defaults.
-- **Sessions:** whether sessions open side by side in columns inside this window and how many
-  columns stay open at once (2 to 16), whether desktop notifications fire when another session
-  starts waiting for you,
-  whether messages from other sessions come in at once or wait until you let each
-  new sender in (see [Messages that wait to be let in](#messages-that-wait-to-be-let-in)), the
-  editor folders open in (see [Open in your editor](#open-in-your-editor)), and the folder
-  **New project…** makes new projects in.
-- **Account:** your Claude Code sign-in details, and an Anthropic API key to store in your
-  keyring or remove.
-- **Daemon:** shut down Warte's daemon. It runs the sessions of every window, and a newly
-  installed Warte takes over only after it shuts down. Shutting it down ends every session in
-  every window; you can continue them from their project in the next window you open.
-- **Doctor:** what Warte finds, looked for again each time you open the tab: the wartend that
-  runs, where its daemon finds Claude Code, agy and opencode, where this window found each
-  editor, and where `config.toml` and `state.json` are. **Open config.toml** opens it in your
-  editor, from a window on the daemon's machine.
+**Input** has the language of text in Han characters alone, which Chinese, Japanese and Korean draw
+differently. Text with kana is set as Japanese and text with Hangul as Korean.
+
+**Daemon** shuts the daemon down, which ends every session in every window. A newly installed Warte
+takes over only after that.
+
+**Doctor** shows where Warte finds each program, editor and its own files.
 
 ## agy, opencode and Cursor's CLI
 
-`warten --backend agy DIR`, `--backend opencode` or `--backend cursor` runs that program instead
-of Claude Code. In the window, **New session here**,
-**New session**, or **Ctrl+N** inside a project or session asks whether to start Claude Code, agy,
-opencode or Cursor's CLI (on the start page, **Ctrl+N** opens New project). The window shows their sessions
-like Claude Code's: streamed text and thinking, tool cards, permission requests, and the model
-menu from the program. A tool card shows a call as the program describes it: its own title for
-the call, the files it works on, the change an edit makes, and what the call printed once the
-program ends it. When the program asks before a call, the buttons are its own choices, in its
-words: "Allow once", "Always allow" and "Reject" for opencode. The program goes on from your
-choice as it would on its own, and the bar has no field for what to do instead, which the
-program's protocol has no room for. Questions, to-do lists, subagents
-and messages to other sessions show as Claude Code's do. A model you pick stays with its
-program: a new session with another program starts with that program's default.
+`warten --backend agy DIR`, `--backend opencode` or `--backend cursor` starts that program. A tool
+card shows a call as the program describes it, and a request has the program's own choices, without
+the field to say what to do instead, as its protocol has no room for one. Warte shows a session's
+history from the program's own records, or as the program replays it, and keeps no copy.
 
-### agy
+| | Claude Code | agy | opencode | Cursor's CLI |
+| --- | --- | --- | --- | --- |
+| Shell commands (`!`) | yes | no | no | no |
+| Side questions (`/btw`) | yes | no | no | no |
+| Comments on plans | yes | no | no | no |
+| Copying a session | yes | yes | yes | no |
+| Usage limits | yes | yes | no | no |
 
-- **Messaging:** Claude Code sessions can message an agy session by its name. An agy session can
-  message other sessions too; agy itself asks your permission before it sends.
-- **Continuing:** agy sessions are listed on their project page, as agy lists them, and continue
-  like Claude Code's. Warte reads their history from agy's own records and keeps no copy.
-- **Modes:** the mode menu lists agy's own modes, by agy's names, with the one agy is in ticked.
-  agy takes a mode as a turn starts. Switch during a turn, and the window says that agy uses the
-  new mode from your next prompt. `--permission-mode` takes Claude Code's modes, so agy refuses it.
-- **Questions:** agy's questions appear as Claude's do, as choices with room for an answer in
-  your own words. Your answers go back as the form agy asked them in.
-- **Subagents and swarms:** the subagents an agy session starts, and its swarm's workers, show
-  among the session's background tasks, with the swarm's board as one more. Click one to follow
-  it in the side panel, as you follow a Claude Code subagent. Warte reads them from agy's own
-  records in `~/.gemini/antigravity-cli/brain/`. The list is brought up to date as agy's tool
-  calls and turns end. A post to the board shows as a message to the board, and a member joining
-  as an agent with its brief.
-- **Usage:** the top bar's usage chip shows agy's own quotas, apart from Claude Code's limits.
-  agy shares them among groups of models, and the chip shows those of the group your model is
-  in. The usage details list every group's. Warte asks `agy -p /usage` when a session opens and
-  as each turn ends.
-- **Context:** how full the model's context is, as agy and opencode tell it, shows as it does for
-  Claude Code.
-- **Effort:** the effort menu shows the reasoning levels the active model offers, and updates when
-  you switch models.
-- **Not available with agy:** shell commands (`!`), side questions (`/btw`), and plan review
-  comments.
+agy takes a mode you switch to with your next prompt. `--permission-mode` takes Claude Code's modes,
+so agy refuses it. Its subagents and swarm show among the background tasks, from
+`~/.gemini/antigravity-cli/brain/`, and are updated as its tool calls and turns end. agy shares its
+quotas among groups of models; the chip shows your model's group.
 
-### opencode
+Cursor's CLI uses the sign-in of `cursor-agent login`. Warte doesn't show its questions and plans yet
+(`cursor/ask_question`, `cursor/create_plan`). Settings shows its default model without changing it.
+It can't delete a chat, so **Clean up** lists them and removes them after you approve.
 
-Warte runs `opencode acp` in the project. Its sessions list, continue and fork like Claude
-Code's, with the models and modes opencode offers. A session's history is shown as opencode
-replays it when the session opens; Warte keeps no copy. opencode doesn't report usage limits, and
-it has no shell commands (`!`) or side questions (`/btw`).
-
-On Windows a killed session ends every process its program started, Node behind opencode's and
-Cursor's launchers included; one that ends by itself, also when Warte ends an idle session,
-leaves what the program started on purpose, such as a dev server, running.
-
-### Cursor's CLI
-
-Warte runs `cursor-agent acp` in the project, as you signed in with `cursor-agent login`. Its
-sessions list and continue like opencode's, with the models and modes it offers; a session's
-history is shown as Cursor replays it, and Warte keeps no copy. Cursor keeps its default model in
-its own `cli-config.json`, so Settings shows it without changing it. Its CLI deletes no chat:
-**Clean up sessions** has it list and remove them, after you approve. It doesn't report usage
-limits, can't fork a session, and has no shell commands (`!`) or side questions (`/btw`). Its own
-questions and plans (`cursor/ask_question`, `cursor/create_plan`) aren't shown yet: Warte
-answers that it doesn't serve them.
+On Windows, killing a session ends every process its program started. One that ends by itself, or
+after an idle hour, leaves what it started on purpose, such as a dev server.
 
 ## Look
 
 ![The same conversation in light Gruvbox](screenshots/light.webp)
 
-The window uses Gruvbox, dark or light as your desktop asks. A few colours are lifted to WCAG AA
-contrast where Gruvbox's fall short; `ui/theme.slint` says which and why. The top bar's palette
-button switches to a plain look instead: greys with a blue accent, also dark or light, at AA
-contrast on every surface. Your choice is kept.
+The window uses Gruvbox, dark or light as your desktop asks; the palette button has other looks. Text
+is Fira Sans and Fira Code where they are installed, in the size your desktop sets.
 
-Text is set in Fira Sans and code in Fira Code. Where Fira isn't installed, your desktop's sans and
-monospace fonts are used. Text has the size your desktop sets (GNOME's interface font and text
-scaling, or KDE's), scaled for the screen.
+## Speech
 
-- **Ctrl+=** and **Ctrl+-** zoom in 10% steps, and **Ctrl+0** resets. The zoom is kept.
-- Controls and rows grow with the text. In a narrow window, the top bar trims extra labels and the
-  side panel gives way first.
+Speech input and output are off until you turn them on in Settings → Speech. What you dictate goes
+into your draft and is never sent on its own.
 
-## Speech (opt-in)
+On Linux, `warte-speech` runs Kokoro-82M (text to speech) and Whisper (speech to text) on your
+machine, in a sandbox without network that can only read the models. You download the models
+yourself, in Settings or with `warte-speech download`; they come from `huggingface.co` and are checked
+by SHA-256. `allow_model_downloads = false` in `config.toml` forbids downloads.
 
-Speech input and speech output are off by default. Turn either on in Settings → Speech.
+You can use a tool of your own instead: `spd-say`, `espeak-ng`, `say`, Windows Speech, whisper.cpp or
+any command.
 
-- **Built-in sandboxed models (`warte-speech`):** On Linux, the local helper runs Kokoro-82M (Apache-2.0, text-to-speech in English, Japanese, Chinese, Spanish, French, Hindi, Italian, and Portuguese) and Whisper (MIT, speech-to-text across 99 languages, with 48 kHz stereo center-focus filtering, RNNoise denoising, and 30 s window chunking) inside a Landlock + seccomp sandbox with read-only access to the model folder and no network or socket access. Models are never downloaded implicitly when you speak or dictate: download or remove them explicitly from Settings → Speech (or via `warte-speech download` / `warte-speech remove`), where each file is fetched from `huggingface.co` and SHA-256 verified. To forbid model downloads altogether, set `allow_model_downloads = false` in `config.toml`.
-- **Your own local setup:** Settings detects installed tools (`spd-say`, `espeak-ng`, `espeak`, macOS `say`, Windows Speech, `whisper-cli`, `whisper-cpp`, `whisper`) and always offers **Custom command** so you can plug in an existing local speech pipeline.
-- **Dictation and topic priming:** Click the microphone button in the composer to record with a live waveform meter; transcribed text is appended to your draft and never sent on its own. You can pick a domain preset (such as Programming, Law, Medicine, or Finance) and set per-project lingo hints to improve recognition of specialized terms.
-- **Agent replies in speech language:** Inside Speech output, turning on **Agent replies in this language** asks the model to answer in your chosen speech output language regardless of input language while keeping code, identifiers, file paths, and command output in their original form.
-
-## The heron
-
-Warte's mascot is a heron (`assets/heron.svg`). It stands beside a new session and greets it. It
-flies off when the conversation begins, and flies in when you open a new session (`ui/heron.slint`,
-with the wing beats in `assets/heron-wings-*.svg`). About once a minute it looks over its shoulder,
-preens or flaps its wings, for a second or so (`assets/heron-looking-back.svg`,
-`heron-preening-*.svg`, `heron-flapping-*.svg`). It's also the app's icon
-(`assets/io.github.felintusun.warte.svg`, on Gruvbox's light background).
+**Agent replies in this language** asks the model to answer in your speech output language, and to
+keep code, paths and command output as they are.
