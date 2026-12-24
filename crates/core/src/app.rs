@@ -5579,6 +5579,25 @@ mod tests {
     }
 
     #[test]
+    fn leading_bang_does_not_enter_shell_mode_without_inline_shell() {
+        let (mut driven, _generation) = started();
+        driven.write("!ls");
+        assert!(driven.app.view.composer().shell);
+
+        driven.app.pane.status.backend = provider::Backend::Agy;
+        driven.sent();
+
+        driven.write("!ls");
+        assert!(!driven.app.view.composer().shell);
+
+        driven.take(Event::FocusedPane(PaneAction::ToggleShell));
+        assert_eq!(driven.app.pane.draft, "!ls");
+
+        driven.take(Event::FocusedPane(PaneAction::Send("!ls".to_owned())));
+        assert_eq!(prompts_in(&driven.sent()), ["!ls"]);
+    }
+
+    #[test]
     fn a_full_width_mark_is_read_only_at_the_start() {
         assert_eq!(normalized("／clear"), "/clear");
         assert_eq!(normalized("今日は！"), "今日は！");

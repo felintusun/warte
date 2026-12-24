@@ -81,7 +81,6 @@ impl ColumnParts {
                 agent: "Claude".to_owned(),
                 agent_name: "Claude".to_owned(),
                 program: "Claude Code".to_owned(),
-                shell_commands: true,
                 can_shell: true,
                 can_btw: true,
                 can_fork: true,
@@ -1200,6 +1199,11 @@ impl<F: Frontend> Presenter<F> {
         self.column.parts.composer.shell = shell;
     }
 
+    #[cfg(test)]
+    pub(crate) fn composer(&self) -> &model::Composer {
+        &self.column.parts.composer
+    }
+
     /// Sets the hint after the command in the draft for what it takes; empty for none.
     pub fn set_argument_hint(&mut self, hint: &str) {
         hint.clone_into(&mut self.column.parts.composer.argument_hint);
@@ -1412,7 +1416,6 @@ impl<F: Frontend> Presenter<F> {
         status.backend.agent().clone_into(&mut session.agent_name);
         status.backend.program().clone_into(&mut session.program);
         let caps = status.capabilities();
-        session.shell_commands = caps.inline_shell;
         session.can_shell = caps.inline_shell;
         session.can_btw = caps.side_questions;
         session.can_fork = caps.fork;

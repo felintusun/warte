@@ -189,16 +189,9 @@ impl<F: Frontend> App<F> {
             self.view.scroll_to_end();
             return;
         }
-        if let Some(command) = shell_command(text) {
-            if !self.pane.status.capabilities().inline_shell {
-                self.put_draft(text);
-                self.pane.chat.info(format!(
-                    "{} doesn't run shell commands.",
-                    self.pane.status.backend.agent()
-                ));
-                self.view.scroll_to_end();
-                return;
-            }
+        if self.pane.status.capabilities().inline_shell
+            && let Some(command) = shell_command(text)
+        {
             self.run_shell(text, command.trim());
             return;
         }
@@ -438,7 +431,8 @@ impl<F: Frontend> App<F> {
     pub(super) fn draft_edited(&mut self, draft: &str) {
         draft.clone_into(&mut self.pane.draft);
         let draft = normalized(draft);
-        self.view.set_shell_mode(shell_command(&draft).is_some());
+        let shell = self.pane.status.capabilities().inline_shell && shell_command(&draft).is_some();
+        self.view.set_shell_mode(shell);
         self.view
             .set_argument_hint(argument_hint(&draft, &self.pane.status.commands));
         let matches: Vec<usize> = match draft.strip_prefix('/') {
@@ -576,6 +570,9 @@ impl<F: Frontend> App<F> {
 
     /// Puts `!` in front of the draft or takes it away, for the `>_` button.
     pub(super) fn toggle_shell(&mut self) {
+        if !self.pane.status.capabilities().inline_shell {
+            return;
+        }
         let draft = self.pane.draft.clone();
         let toggled = match shell_command(&normalized(&draft)) {
             Some(command) => command.trim_start().to_owned(),

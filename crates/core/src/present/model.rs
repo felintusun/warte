@@ -767,7 +767,6 @@ pub struct Session {
     pub agent: String,
     pub agent_name: String,
     pub program: String,
-    pub shell_commands: bool,
     pub can_shell: bool,
     pub can_btw: bool,
     pub can_fork: bool,

@@ -782,16 +782,10 @@ pub fn Composer() -> Element {
                     }
                 }
                 // What a shell command does, said while the draft is one, before Enter runs it.
-                if composer.shell {
+                if session.can_shell && composer.shell {
                     div { class: "composer-shell",
                         Icon { icon: Lucide::SquareTerminal, class: "small" }
-                        span {
-                            if session.shell_commands {
-                                "Shell command"
-                            } else {
-                                "{session.agent} doesn't run shell commands."
-                            }
-                        }
+                        span { "Shell command" }
                     }
                 }
                 div {

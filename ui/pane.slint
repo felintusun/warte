@@ -1193,7 +1193,7 @@ component EditArea inherits Rectangle {
                 clicked => { ComposerActions.discard-notes(root.pane-id); }
             }
         }
-        if root.composer.shell: HorizontalLayout {
+        if root.session.can-shell && root.composer.shell: HorizontalLayout {
             spacing: Theme.space-xs;
             Icon {
                 source: @image-url("@lucide/square-terminal.svg");
@@ -1202,7 +1202,7 @@ component EditArea inherits Rectangle {
                 y: (parent.height - self.height) / 2;
             }
             Small {
-                text: root.session.can-shell ? "Shell command" : root.session.agent-name + " doesn't run shell commands.";
+                text: "Shell command";
                 color: Theme.text-secondary;
                 wrap: word-wrap;
                 horizontal-stretch: 1;

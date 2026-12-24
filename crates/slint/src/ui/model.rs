@@ -2028,7 +2028,6 @@ impl ToSlint for present::Session {
             agent: self.agent.to_slint(images),
             agent_name: self.agent_name.to_slint(images),
             program: self.program.to_slint(images),
-            shell_commands: self.shell_commands.to_slint(images),
             can_shell: self.can_shell.to_slint(images),
             can_btw: self.can_btw.to_slint(images),
             can_fork: self.can_fork.to_slint(images),
@@ -2086,11 +2085,6 @@ impl ToSlint for present::Session {
         }
         if old.program != self.program {
             row.program = self.program.sync(&old.program, row.program, images);
-        }
-        if old.shell_commands != self.shell_commands {
-            row.shell_commands =
-                self.shell_commands
-                    .sync(&old.shell_commands, row.shell_commands, images);
         }
         if old.can_shell != self.can_shell {
             row.can_shell = self.can_shell.sync(&old.can_shell, row.can_shell, images);
