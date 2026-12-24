@@ -81,8 +81,8 @@ pub(super) enum Step {
     },
     /// To a session.
     Tell { id: HostedId, command: Order },
-    /// Something the window is told.
-    Answer(FromDaemon),
+    /// A direct reply the hub sends back to the asking window.
+    Answer(Reply),
     /// A saved session the hub doesn't host is deleted, and the window told.
     Delete {
         request: ActId,
@@ -93,6 +93,34 @@ pub(super) enum Step {
     Changed,
     /// Every window is told, and the hub ends, its sessions with it.
     ShutDown,
+}
+
+/// Direct replies the hub sends back to the asking window without spawning a task.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reply {
+    NotHosted { key: Generation },
+    EmptyPeek { request: ActId, hosted: HostedId },
+    DeleteRunning { request: ActId },
+}
+
+impl Reply {
+    fn into_message(self) -> FromDaemon {
+        match self {
+            Self::NotHosted { key } => FromDaemon::Failed {
+                key,
+                failure: StartFailure::NotHosted,
+            },
+            Self::EmptyPeek { request, hosted } => FromDaemon::HostedPeek {
+                request,
+                hosted,
+                steps: Vec::new(),
+            },
+            Self::DeleteRunning { request } => FromDaemon::Done {
+                request,
+                result: Err(ActFailure::DeleteSession("it is still running".to_owned())),
+            },
+        }
+    }
 }
 
 /// What the hub tells a session (`Attach` carries the outbox, added by the loop).
@@ -224,7 +252,7 @@ impl Hub {
                                 Step::Tell { id, command: Order::Peek { request } } => {
                                     send(&orders, id, Command::Peek { request, outbox: outbox.clone() }).await;
                                 }
-                                Step::Answer(answer) => tell(&outbox, answer).await,
+                                Step::Answer(answer) => tell(&outbox, answer.into_message()).await,
                                 Step::Delete { request, backend, session } => {
                                     tokio::spawn(super::acts::delete_session(
                                         catalog.clone(),
@@ -455,10 +483,7 @@ impl Hub {
                 None => Vec::new(),
             },
             Ask::Attach { key, hosted } if !self.reaches(window, hosted) => {
-                vec![Step::Answer(FromDaemon::Failed {
-                    key,
-                    failure: StartFailure::NotHosted,
-                })]
+                vec![Step::Answer(Reply::NotHosted { key })]
             }
             Ask::Attach { key, hosted } => match self.sessions.get_mut(&hosted) {
                 Some(kept) if kept.shown.is_none() => {
@@ -471,10 +496,7 @@ impl Hub {
                         Step::Changed,
                     ]
                 }
-                Some(_) | None => vec![Step::Answer(FromDaemon::Failed {
-                    key,
-                    failure: StartFailure::NotHosted,
-                })],
+                Some(_) | None => vec![Step::Answer(Reply::NotHosted { key })],
             },
             Ask::EndHosted { hosted } if self.reaches(window, hosted) => vec![Step::Tell {
                 id: hosted,
@@ -499,18 +521,13 @@ impl Hub {
                     command: Order::Peek { request },
                 }]
             }
-            Ask::PeekHosted { request, hosted } => vec![Step::Answer(FromDaemon::HostedPeek {
-                request,
-                hosted,
-                steps: Vec::new(),
-            })],
+            Ask::PeekHosted { request, hosted } => {
+                vec![Step::Answer(Reply::EmptyPeek { request, hosted })]
+            }
             Ask::DeleteSession {
                 request, session, ..
             } if self.sessions.values().any(|kept| kept.session == session) => {
-                vec![Step::Answer(FromDaemon::Done {
-                    request,
-                    result: Err(ActFailure::DeleteSession("it is still running".to_owned())),
-                })]
+                vec![Step::Answer(Reply::DeleteRunning { request })]
             }
             Ask::DeleteSession {
                 request,

@@ -475,8 +475,8 @@ mod tests {
     use crate::files::Reach;
     use crate::ids::{PromptId, SessionId};
     use crate::ipc::{
-        ActFailure, ActId, CreateProjectError, Generation, HostedId, HostedState, Local, LocalAct,
-        LocalRead, ProjectName, StartFailure, Stream,
+        ActId, CreateProjectError, Generation, HostedId, HostedState, Local, LocalAct, LocalRead,
+        ProjectName, StartFailure, Stream,
     };
     use crate::provider::{Conversation, FolderConfiguration, Launch, SignInWith};
     use crate::spawn;
@@ -764,22 +764,16 @@ mod tests {
         ));
         let request = ActId::default().next();
         let hosted = launch().conversation.id().clone();
-        assert!(
-            matches!(
-                hub.handle(
-                    other_window,
-                    Ask::DeleteSession {
-                        request,
-                        backend: crate::provider::Backend::Agy,
-                        session: hosted,
-                    },
-                )
-                .as_slice(),
-                [Step::Answer(FromDaemon::Done {
-                    result: Err(ActFailure::DeleteSession(_)),
-                    ..
-                })]
+        assert_eq!(
+            hub.handle(
+                other_window,
+                Ask::DeleteSession {
+                    request,
+                    backend: crate::provider::Backend::Agy,
+                    session: hosted,
+                },
             ),
+            vec![Step::Answer(hub::Reply::DeleteRunning { request })],
             "a hosted session is refused, whichever window asks"
         );
         let saved = SessionId::new_random();
@@ -861,10 +855,7 @@ mod tests {
                     hosted
                 }
             ),
-            vec![Step::Answer(FromDaemon::Failed {
-                key: second_key,
-                failure: StartFailure::NotHosted
-            })],
+            vec![Step::Answer(hub::Reply::NotHosted { key: second_key })],
             "shown in the first window"
         );
         assert_eq!(
@@ -1041,10 +1032,9 @@ mod tests {
                     hosted: unoffered
                 }
             ),
-            vec![Step::Answer(FromDaemon::HostedPeek {
+            vec![Step::Answer(hub::Reply::EmptyPeek {
                 request: ActId::default(),
                 hosted: unoffered,
-                steps: Vec::new(),
             })]
         );
         assert_eq!(
@@ -1055,10 +1045,7 @@ mod tests {
                     hosted: unoffered
                 }
             ),
-            vec![Step::Answer(FromDaemon::Failed {
-                key,
-                failure: StartFailure::NotHosted
-            })]
+            vec![Step::Answer(hub::Reply::NotHosted { key })]
         );
 
         assert_eq!(hub.handle(device, answer(offered)).len(), 1);
