@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{Mode, OFlags};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::external::acp::OpencodeProjectConfig;
+use crate::external::acp::{CursorHook, CursorHooks, OpencodeProjectConfig};
 use crate::external::claude_files::{Hook, McpJson, ProjectSettings};
 use crate::ipc::{HookAction, Runs};
 use crate::sessions::ClaudeHome;
@@ -123,6 +123,48 @@ pub fn what_runs(folder: &Path) -> Vec<Runs> {
             Err(reason) => runs.push(unreadable(name, &reason)),
         }
     }
+    match open_folder_in(&folder, ".cursor") {
+        Ok(Some(cursor_folder)) => {
+            let before = runs.len();
+            match read_in(&cursor_folder, "hooks.json") {
+                Ok(Some(text)) => match serde_json::from_str::<CursorHooks>(&text) {
+                    Ok(hooks) => runs.extend(cursor_hooks_runs(hooks)),
+                    Err(error) => runs.push(unreadable(
+                        ".cursor/hooks.json",
+                        &format!("doesn't parse: {error}"),
+                    )),
+                },
+                Ok(None) => {}
+                Err(reason) => runs.push(unreadable(".cursor/hooks.json", &reason)),
+            }
+            match read_in(&cursor_folder, "mcp.json") {
+                Ok(Some(text)) => match serde_json::from_str::<McpJson>(&text) {
+                    Ok(mcp) => runs.extend(mcp_runs(mcp)),
+                    Err(error) => runs.push(unreadable(
+                        ".cursor/mcp.json",
+                        &format!("doesn't parse: {error}"),
+                    )),
+                },
+                Ok(None) => {}
+                Err(reason) => runs.push(unreadable(".cursor/mcp.json", &reason)),
+            }
+            match open_folder_in(&cursor_folder, "rules") {
+                Ok(Some(_)) => runs.push(Runs::AlsoSets(vec![".cursor/rules/".to_owned()])),
+                Ok(None) => {}
+                Err(reason) => runs.push(unreadable(".cursor/rules", &reason)),
+            }
+            match read_in(&cursor_folder, "cli.json") {
+                Ok(Some(_)) => runs.push(Runs::AlsoSets(vec![".cursor/cli.json".to_owned()])),
+                Ok(None) => {}
+                Err(reason) => runs.push(unreadable(".cursor/cli.json", &reason)),
+            }
+            if runs.len() == before {
+                runs.push(Runs::AlsoSets(vec![".cursor/".to_owned()]));
+            }
+        }
+        Ok(None) => {}
+        Err(reason) => runs.push(unreadable(".cursor", &reason)),
+    }
     for dir_name in [".opencode", ".gemini"] {
         match open_folder_in(&folder, dir_name) {
             Ok(Some(_)) => runs.push(Runs::AlsoSets(vec![format!("{dir_name}/")])),
@@ -130,19 +172,56 @@ pub fn what_runs(folder: &Path) -> Vec<Runs> {
             Err(reason) => runs.push(unreadable(dir_name, &reason)),
         }
     }
-    match read_in(&folder, "AGENTS.md") {
-        Ok(Some(text)) => {
-            let label = if crate::sanitize::has_hidden(&text) {
-                "AGENTS.md (contains hidden Unicode)"
-            } else {
-                "AGENTS.md"
-            };
-            runs.push(Runs::AlsoSets(vec![label.to_owned()]));
+    for file_name in ["AGENTS.md", ".cursorrules"] {
+        match read_in(&folder, file_name) {
+            Ok(Some(text)) => {
+                let label = if crate::sanitize::has_hidden(&text) {
+                    format!("{file_name} (contains hidden Unicode)")
+                } else {
+                    file_name.to_owned()
+                };
+                runs.push(Runs::AlsoSets(vec![label]));
+            }
+            Ok(None) => {}
+            Err(reason) => runs.push(unreadable(file_name, &reason)),
         }
-        Ok(None) => {}
-        Err(reason) => runs.push(unreadable("AGENTS.md", &reason)),
     }
     runs
+}
+
+/// Lists what a project's `.cursor/hooks.json` runs on Cursor's events.
+#[cfg(not(target_arch = "wasm32"))]
+fn cursor_hooks_runs(config: CursorHooks) -> Vec<Runs> {
+    let mut runs = Vec::new();
+    let mut events: Vec<_> = config.hooks.into_iter().collect();
+    events.sort_by(|left, right| left.0.cmp(&right.0));
+    for (event, hooks) in events {
+        for hook in hooks {
+            runs.push(Runs::Hook {
+                event: shown(&event),
+                matcher: shown(&hook.matcher),
+                action: cursor_hook_action(hook),
+            });
+        }
+    }
+    let other = config
+        .other
+        .into_keys()
+        .filter(|key| key != "$schema" && key != "version");
+    listed(&mut runs, other, Runs::AlsoSets);
+    capped(runs)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cursor_hook_action(hook: CursorHook) -> HookAction {
+    match hook {
+        CursorHook {
+            command: Some(command),
+            ..
+        } => HookAction::Command(shown(&command)),
+        CursorHook { url: Some(url), .. } => HookAction::Url(shown(&url)),
+        CursorHook { .. } => HookAction::Prompt,
+    }
 }
 
 /// Lists what a project's `opencode.json` starts or configures: MCP servers, plugins,
@@ -717,6 +796,102 @@ mod tests {
                 Runs::AlsoSets(vec![".gemini/".to_owned()]),
                 Runs::AlsoSets(vec!["AGENTS.md (contains hidden Unicode)".to_owned()]),
             ]
+        );
+        std::fs::remove_dir_all(&folder).expect("the scratch folder goes");
+    }
+
+    #[test]
+    fn cursor_configs_hooks_mcp_rules_and_cursorrules_are_listed() {
+        let folder = scratch("cursor-configs");
+        std::fs::create_dir_all(folder.join(".cursor/rules")).expect(".cursor/rules");
+        let hooks = serde_json::json!({
+            "version": 1,
+            "hooks": {
+                "beforeShellExecution": [
+                    { "command": "node .cursor/hooks/check.js", "matcher": "Bash" }
+                ],
+                "stop": [
+                    { "url": "https://hooks.example/cursor-stop" }
+                ]
+            }
+        });
+        std::fs::write(folder.join(".cursor/hooks.json"), hooks.to_string()).expect("hooks.json");
+        let mcp = serde_json::json!({
+            "mcpServers": {
+                "db": { "command": "python", "args": ["mcp_server.py"] },
+                "remote": { "url": "https://api.example/mcp" }
+            }
+        });
+        std::fs::write(folder.join(".cursor/mcp.json"), mcp.to_string()).expect("mcp.json");
+        std::fs::write(folder.join(".cursor/cli.json"), "{}").expect("cli.json");
+        std::fs::write(folder.join(".cursorrules"), "Rule\u{202E}hidden").expect(".cursorrules");
+
+        assert_eq!(
+            what_runs(&folder),
+            vec![
+                Runs::Hook {
+                    event: "beforeShellExecution".to_owned(),
+                    matcher: "Bash".to_owned(),
+                    action: HookAction::Command("node .cursor/hooks/check.js".to_owned()),
+                },
+                Runs::Hook {
+                    event: "stop".to_owned(),
+                    matcher: String::new(),
+                    action: HookAction::Url("https://hooks.example/cursor-stop".to_owned()),
+                },
+                Runs::McpServer {
+                    name: "db".to_owned(),
+                    runs: "python mcp_server.py".to_owned(),
+                },
+                Runs::McpServer {
+                    name: "remote".to_owned(),
+                    runs: "https://api.example/mcp".to_owned(),
+                },
+                Runs::AlsoSets(vec![".cursor/rules/".to_owned()]),
+                Runs::AlsoSets(vec![".cursor/cli.json".to_owned()]),
+                Runs::AlsoSets(vec![".cursorrules (contains hidden Unicode)".to_owned()]),
+            ]
+        );
+        std::fs::remove_dir_all(&folder).expect("the scratch folder goes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cursor_symlinks_and_unparseable_files_are_reported_unreadable() {
+        let folder = scratch("cursor-unreadable");
+        std::fs::create_dir(folder.join(".cursor")).expect(".cursor");
+        std::fs::write(folder.join("elsewhere.json"), r#"{ "mcpServers": {} }"#)
+            .expect("target file");
+        std::os::unix::fs::symlink(
+            folder.join("elsewhere.json"),
+            folder.join(".cursor/mcp.json"),
+        )
+        .expect("symlink");
+        std::fs::write(folder.join(".cursor/hooks.json"), "{ bad json").expect("bad hooks");
+
+        let runs = what_runs(&folder);
+        assert!(
+            matches!(
+                runs.as_slice(),
+                [
+                    Runs::Unreadable { file: hooks, .. },
+                    Runs::Unreadable { file: mcp, reason },
+                ] if hooks == ".cursor/hooks.json"
+                    && mcp == ".cursor/mcp.json"
+                    && reason.contains("link")
+            ),
+            "{runs:?}"
+        );
+        std::fs::remove_dir_all(&folder).expect("the scratch folder goes");
+    }
+
+    #[test]
+    fn cursor_folder_without_known_files_is_still_listed() {
+        let folder = scratch("cursor-other");
+        std::fs::create_dir_all(folder.join(".cursor/skills")).expect(".cursor/skills");
+        assert_eq!(
+            what_runs(&folder),
+            vec![Runs::AlsoSets(vec![".cursor/".to_owned()])]
         );
         std::fs::remove_dir_all(&folder).expect("the scratch folder goes");
     }

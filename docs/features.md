@@ -24,7 +24,8 @@ ask it to ([remote.md](remote.md)).
 A folder's hooks, MCP servers and instructions take effect the moment a session starts there. The
 window asks first, for any folder that neither you in a terminal nor this window has trusted. It
 reads `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `opencode.json`,
-`opencode.jsonc`, `.opencode/`, `.gemini/` and `AGENTS.md`, without following links, and lists:
+`opencode.jsonc`, `.opencode/`, `.gemini/`, `.cursor/` (`hooks.json`, `mcp.json`, `rules/`,
+`cli.json`), `AGENTS.md` and `.cursorrules`, without following links, and lists:
 
 - hooks, and the command, URL, MCP tool or model each one uses;
 - MCP servers, with their command lines;
@@ -34,8 +35,7 @@ reads `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `open
   it starts in;
 - every other setting, by name.
 
-It says when a file can't be read and how many entries a long list leaves out. It doesn't list what
-Cursor's CLI reads from `.cursor/` yet, so look there yourself before you trust a folder for it.
+It says when a file can't be read and how many entries a long list leaves out.
 
 Trusting a folder for Claude Code also records it in `~/.claude.json`, since Claude Code applies a
 folder's permission rules only there. Claude Code and opencode can start once without the folder's

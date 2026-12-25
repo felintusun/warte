@@ -462,6 +462,26 @@ pub struct OpencodeMcpServer {
     pub url: Option<String>,
 }
 
+/// A folder's `.cursor/hooks.json`: lifecycle hooks Cursor's CLI runs on agent events.
+#[derive(Debug, Default, Deserialize)]
+pub struct CursorHooks {
+    #[serde(default)]
+    pub hooks: std::collections::HashMap<String, Vec<CursorHook>>,
+    #[serde(flatten)]
+    pub other: std::collections::HashMap<String, serde::de::IgnoredAny>,
+}
+
+/// One hook entry in `.cursor/hooks.json`.
+#[derive(Debug, Deserialize)]
+pub struct CursorHook {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub matcher: String,
+}
+
 /// A tool call's arguments (`rawInput`) as opencode names them, each as far as opencode has
 /// given it.
 #[derive(Debug, Default, Deserialize)]
