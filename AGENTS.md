@@ -7,8 +7,9 @@ no longer true.
 
 ## Checks
 
-- While you work: `just feedback <package> [test filter]` for `warte-core`, `warte-host` or
-  `warten`. After a change to `warte-core`, run it for the other two as well.
+- While you work: `just feedback <package> [test filter]` for the crate you changed (`warte-core`,
+  `warte-host`, `warten`, `warte-server` or `warte-speech`), and its dependents after touching
+  `warte-core`.
 - Before you hand in: `just lint` and `just test`, and `just lint-wasm` after a change to
   `warte-core`, `warten` or `warte-server`. A bare `cargo test` skips the server and speech, and can
   fail the image decoder's tests for what your shell left open.

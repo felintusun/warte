@@ -48,12 +48,12 @@ install:
 
 [doc('Fast single-crate loop: fmt, ast-grep, clippy, tests.')]
 [group('check')]
-[arg('package', pattern='warte-core|warte-host|warten', help='the package')]
+[arg('package', pattern='warte-core|warte-host|warten|warte-server|warte-speech', help='the package')]
 feedback package filter="":
     cargo fmt
     ast-grep scan --report-style short
-    cargo clippy --locked --quiet -p {{package}} --all-targets --message-format short -- -D warnings
-    {{with_standard_streams_only}} cargo test --locked --quiet -p {{package}} {{filter}}
+    cargo clippy --locked --quiet -p {{package}} {{ if package == "warte-server" { "--features server" } else { "" } }} --all-targets --message-format short -- -D warnings
+    {{with_standard_streams_only}} cargo test --locked --quiet -p {{package}} {{ if package == "warte-server" { "--features server" } else { "" } }} {{filter}}
 
 [doc('Run ast-grep rules alone (no build).')]
 [group('check')]
