@@ -26,7 +26,7 @@ pub(super) const NO_SPAWN_FLAG: &str = "--no-spawn";
 /// What the tool asks the adapter, a line on the socket.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request {
+pub(super) enum Request {
     Send {
         to: String,
         message: String,
@@ -46,9 +46,9 @@ pub enum Request {
 /// The adapter's answer, a line on the socket.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Answer {
-    pub text: String,
-    pub error: bool,
+pub(super) struct Answer {
+    pub(super) text: String,
+    pub(super) error: bool,
 }
 
 /// The tools this server offers.
@@ -287,7 +287,7 @@ fn listing(allow_spawn: bool, installed: &[Backend]) -> Listing {
 }
 
 /// Runs the tool until the agent closes its input.
-pub fn run() -> std::process::ExitCode {
+pub(super) fn run() -> std::process::ExitCode {
     let Some(socket) = std::env::args_os().nth(2).map(PathBuf::from) else {
         eprintln!("Warte: the messaging tool needs the adapter's socket");
         return std::process::ExitCode::from(2);

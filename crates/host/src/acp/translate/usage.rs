@@ -26,7 +26,7 @@ impl Translator {
 
     /// Takes the plan's quotas, to answer the window's `get_usage` or to update the session's
     /// bars from the quotas the model draws on.
-    pub fn quotas_told(
+    pub(in crate::acp) fn quotas_told(
         &mut self,
         request: Option<RequestId>,
         told: Result<agy::Quotas, crate::acp::QuotaError>,

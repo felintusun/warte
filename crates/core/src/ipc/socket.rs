@@ -286,7 +286,7 @@ pub struct AsyncChannel {
 }
 
 /// The halves of a connection in the daemon: one reads requests, another writes answers.
-pub type Reading = tokio::net::unix::OwnedReadHalf;
+pub(super) type Reading = tokio::net::unix::OwnedReadHalf;
 pub type Writing = tokio::net::unix::OwnedWriteHalf;
 
 impl AsyncChannel {

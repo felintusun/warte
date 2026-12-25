@@ -8,7 +8,7 @@ const LABEL: &str = "Warte: Anthropic API key";
 const ATTRIBUTES: [(&str, &str); 2] = [("application", "warte"), ("secret", "anthropic-api-key")];
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("couldn't reach the keyring: {0}")]
     Keyring(#[from] oo7::Error),
     #[error("the API key in the keyring isn't text: {0}")]

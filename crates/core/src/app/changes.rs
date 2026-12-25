@@ -79,7 +79,7 @@ pub fn rows(diff: &Diff) -> Vec<Option<&DiffLine>> {
 
 /// Writes the comments as a message to the agent: each with its file (relative to `cwd`, the
 /// session's folder, if it is in it), its line's number and text, then what you said.
-pub fn message(comments: &[LineComment], cwd: Option<&std::path::Path>) -> String {
+pub(super) fn message(comments: &[LineComment], cwd: Option<&std::path::Path>) -> String {
     let each: String = comments
         .iter()
         .map(|comment| {

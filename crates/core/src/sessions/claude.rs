@@ -142,7 +142,7 @@ const TRANSCRIPT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Returns a project's folder name as Claude Code writes it: its path with each character but
 /// a letter or a digit made a dash.
-pub fn project_name(cwd: &Path) -> String {
+pub(super) fn project_name(cwd: &Path) -> String {
     cwd.to_string_lossy()
         .chars()
         .map(|character| {

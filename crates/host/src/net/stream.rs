@@ -40,7 +40,7 @@ struct OpenedStream<S> {
 /// Serves incoming raw byte streams (such as Bluetooth RFCOMM) over TLS, bounding how many
 /// unauthenticated handshakes and openings run at once to [`MOST_HANDSHAKES`]. Once admitted,
 /// each line runs on a task of its own.
-pub async fn serve_streams<I, S>(
+pub(super) async fn serve_streams<I, S>(
     mut incoming: mpsc::Receiver<I>,
     tls: rustls::ServerConfig,
     access: Access,
@@ -76,7 +76,7 @@ pub async fn serve_streams<I, S>(
 /// Runs the TLS handshake and takes the opening; then carries a line let in until it closes,
 /// goes silent or its device is forgotten, or tells a device that joined.
 #[cfg(test)]
-pub async fn carry_stream<S>(stream: S, tls: rustls::ServerConfig, access: Access)
+pub(super) async fn carry_stream<S>(stream: S, tls: rustls::ServerConfig, access: Access)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {

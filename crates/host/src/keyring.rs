@@ -7,11 +7,11 @@ mod linux;
 mod native;
 
 #[cfg(target_os = "linux")]
-pub use linux::Error;
+pub(crate) use linux::Error;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{load, remove, store, stored};
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use native::Error;
+pub(crate) use native::Error;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use native::{load, remove, store, stored};

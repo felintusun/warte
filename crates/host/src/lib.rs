@@ -1,5 +1,7 @@
 //! Warte's daemon (`wartend`): runs the agents' sessions for the windows and reads their files.
 
+#![deny(unreachable_pub)]
+
 // The window's modules, under the names this crate's modules know them by.
 use warte_core::*;
 

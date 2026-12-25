@@ -64,6 +64,15 @@ pub async fn serve(
     app: axum::Router,
 ) -> std::io::Result<()> {
     let tcp = TcpListener::bind(listen).await?;
+    serve_bound(tcp, tls, app).await
+}
+
+/// Serves `app` over TLS on an already-bound `tcp` listener, until it ends.
+pub(super) async fn serve_bound(
+    tcp: TcpListener,
+    tls: rustls::ServerConfig,
+    app: axum::Router,
+) -> std::io::Result<()> {
     let local = tcp.local_addr()?;
     let (accepted, taken) = mpsc::channel(WAITING);
     tokio::spawn(handshakes(tcp, tls, accepted));
@@ -138,7 +147,7 @@ async fn handshakes(
 /// A connection that says when it last read anything: a message that takes long to arrive (a
 /// phone's prompt with images) shows the line alive as it arrives, not only once it is whole (a
 /// pong sent after it waits behind it, and a page's browser sends none of its own).
-pub struct Heard<Io = Secured> {
+pub(super) struct Heard<Io = Secured> {
     secured: Io,
     read: watch::Sender<Instant>,
 }
@@ -206,7 +215,7 @@ impl<Io: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Heard<Io> {
 /// When a line's connection last read anything, for its route (axum's connect info). Served in
 /// plain (the demo), there is none.
 #[derive(Debug, Clone)]
-pub struct Hearing(pub watch::Receiver<Instant>);
+pub(super) struct Hearing(pub(super) watch::Receiver<Instant>);
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsListener>>
     for Hearing
@@ -217,7 +226,7 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsL
 }
 
 /// What `axum::serve` takes connections from: those whose handshakes are done.
-pub struct TlsListener {
+pub(super) struct TlsListener {
     taken: mpsc::Receiver<(Secured, SocketAddr)>,
     local: SocketAddr,
 }
@@ -249,15 +258,19 @@ mod tests {
         let (mut window, server) = tokio::io::duplex(64);
         let mut server = Heard::new(server);
         let opened = *server.read.borrow();
-        let hearing = server.read.subscribe();
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut hearing = server.read.subscribe();
         window.write_all(b"part").await.expect("written");
         let mut bytes = [0; 4];
         server.read_exact(&mut bytes).await.expect("read");
-        let read = *hearing.borrow();
-        assert!(read > opened);
+        assert!(hearing.has_changed().expect("open"));
+        let read = *hearing.borrow_and_update();
+        assert!(read >= opened);
         drop(window);
         assert_eq!(server.read(&mut bytes).await.expect("its end"), 0);
+        assert!(
+            !hearing.has_changed().expect("open"),
+            "an end read is nothing heard"
+        );
         assert_eq!(*hearing.borrow(), read, "an end read is nothing heard");
     }
 }

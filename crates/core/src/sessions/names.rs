@@ -79,7 +79,7 @@ fn project_part(cwd: &Path) -> String {
 }
 
 /// Returns a number from a session's id: eight of its hex digits, from the `at`th on.
-pub fn id_number(id: &SessionId, at: usize) -> usize {
+pub(super) fn id_number(id: &SessionId, at: usize) -> usize {
     let digits: String = id
         .as_str()
         .chars()

@@ -30,7 +30,7 @@ const DEVTOOLS_PORT: u16 = 9333;
 
 /// Why a run failed.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+enum Error {
     #[error("WARTE_JOIN holds no address to join wartend with: {0}")]
     NoAddress(#[source] std::env::VarError),
     #[error("WARTE_JOIN's address names no port")]

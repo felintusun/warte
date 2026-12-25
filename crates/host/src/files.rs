@@ -14,14 +14,15 @@ use std::path::Path;
 use tokio::sync::mpsc;
 
 pub(crate) use catalog::invalidate_catalog;
-pub use catalog::{Catalog, keep_catalog};
+pub(crate) use catalog::{Catalog, keep_catalog};
 pub(crate) use claude_trust::{ClaudeTrustError, trust_for_claude_code, trusted_for_claude_code};
 pub(crate) use defaults::{
     DefaultChange, agy_startup_mode, keep_program_defaults, read_program_defaults,
 };
-pub use read::answer;
+pub(crate) use read::answer;
 pub(crate) use read::{Reach, reached_changes, reached_place, typed_folder, worked_in};
-pub use watch::{Order, watch, watch_file};
+pub use watch::watch_file;
+pub(crate) use watch::{Order, watch};
 
 use crate::ipc::FromDaemon;
 use crate::settings;
@@ -91,14 +92,14 @@ pub(crate) async fn reread_settings(
 
 /// A window's change to the settings, and where to say if it wasn't kept.
 #[derive(Debug)]
-pub struct SettingsChange {
-    pub change: settings::Change,
-    pub outbox: Outbox,
+pub(crate) struct SettingsChange {
+    pub(crate) change: settings::Change,
+    pub(crate) outbox: Outbox,
 }
 
 /// Owns the settings files: applies each window's change in turn to what the files hold, and
 /// tells a window when its change couldn't be kept.
-pub async fn keep_settings(mut changes: mpsc::Receiver<SettingsChange>) {
+pub(crate) async fn keep_settings(mut changes: mpsc::Receiver<SettingsChange>) {
     while let Some(SettingsChange { change, outbox }) = changes.recv().await {
         let changed = tokio::task::spawn_blocking(move || settings::change(change)).await;
         let why = match changed {

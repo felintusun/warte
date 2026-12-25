@@ -45,11 +45,11 @@ const METHOD_NOT_FOUND: i64 = -32601;
 
 /// A call of Warte's messaging tool, by the connection it came on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CallId(pub u64);
+pub(super) struct CallId(pub(super) u64);
 
 /// How the session starts: afresh, going on with a conversation of the agent's, or forking one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Start {
+pub(super) enum Start {
     New,
     /// The agent's id for the conversation; the window reads its history itself (agy's records).
     Resume(String),
@@ -63,15 +63,15 @@ pub enum Start {
 /// How the agent starts Warte's messaging tool: this program, the socket at which the tool
 /// reaches the adapter, and whether this session may start further sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolServer {
-    pub program: PathBuf,
-    pub socket: PathBuf,
-    pub allow_spawn: bool,
+pub(super) struct ToolServer {
+    pub(super) program: PathBuf,
+    pub(super) socket: PathBuf,
+    pub(super) allow_spawn: bool,
 }
 
 /// What the translator asks its caller to do.
 #[derive(Debug)]
-pub enum Effect {
+pub(super) enum Effect {
     /// A command to the agent.
     ToAgent(acp::ToAgent),
     /// An event to the window, through the daemon.
@@ -175,7 +175,7 @@ pub(super) struct WaitingPeer {
 }
 
 #[derive(Debug)]
-pub struct Translator {
+pub(super) struct Translator {
     agent: Agent,
     /// The session's id: the window's at first, then the agent's once the session is open, as
     /// the agent lists and loads it by that.
@@ -250,7 +250,7 @@ pub struct Translator {
 }
 
 impl Translator {
-    pub fn new(
+    pub(super) fn new(
         agent: Agent,
         id: SessionId,
         cwd: PathBuf,
@@ -344,7 +344,7 @@ impl Translator {
     }
 
     /// Returns the session's live status for its published record.
-    pub fn status(&self) -> LiveStatus {
+    pub(super) fn status(&self) -> LiveStatus {
         if !self.permissions.is_empty() || !self.waiting.is_empty() || !self.forms.is_empty() {
             LiveStatus::Waiting
         } else if self.busy {
@@ -355,7 +355,7 @@ impl Translator {
     }
 
     /// Asks the agent to initialize.
-    pub fn start(&mut self) -> Vec<Effect> {
+    pub(super) fn start(&mut self) -> Vec<Effect> {
         let initialize = self.request(
             acp::ClientCall::Initialize(acp::InitializeParams {
                 protocol_version: 1,
@@ -455,7 +455,7 @@ impl Translator {
     }
 
     /// Takes a line from the agent.
-    pub fn agent_said(&mut self, line: &str) -> Vec<Effect> {
+    pub(super) fn agent_said(&mut self, line: &str) -> Vec<Effect> {
         let incoming = match serde_json::from_str::<Incoming>(line) {
             Ok(incoming) => incoming,
             Err(error) => {
@@ -881,7 +881,7 @@ impl Translator {
     }
 
     /// Takes a line from the window, a serialized [`Command`].
-    pub fn window_said(&mut self, line: &str) -> Vec<Effect> {
+    pub(super) fn window_said(&mut self, line: &str) -> Vec<Effect> {
         let command = match serde_json::from_str::<Command>(line) {
             Ok(command) => command,
             Err(error) => return unreadable_from_window(line, &error),
@@ -1152,13 +1152,13 @@ impl Translator {
 
     /// Allows future messages from a verified `sender` (such as a parent or spawned worker
     /// session) to come in without asking.
-    pub fn let_sender_in(&mut self, sender: String) {
+    pub(super) fn let_sender_in(&mut self, sender: String) {
         self.senders_let_in.insert(sender);
     }
 
     /// Takes another session's message from the inbox. It comes in if `verified_sender` was let
     /// in, or `peer_messages` lets all in; otherwise it waits while the window asks.
-    pub fn peer(
+    pub(super) fn peer(
         &mut self,
         content: String,
         verified_sender: Option<&str>,

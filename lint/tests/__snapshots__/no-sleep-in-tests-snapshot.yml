@@ -1,0 +1,75 @@
+id: no-sleep-in-tests
+snapshots:
+  "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn waits() {\n        tokio::time::sleep(Duration::from_millis(50)).await;\n    }\n}\n":
+    labels:
+    - source: tokio::time::sleep(Duration::from_millis(50))
+      style: primary
+      start: 75
+      end: 120
+    - source: "#[cfg(test)]"
+      style: secondary
+      start: 0
+      end: 12
+    - source: |-
+        mod tests {
+            #[tokio::test]
+            async fn waits() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+      style: secondary
+      start: 13
+      end: 135
+  "#[cfg(test)]\nmod tests {\n    fn helper() {\n        std::thread::sleep(Duration::from_millis(10));\n    }\n}\n":
+    labels:
+    - source: std::thread::sleep(Duration::from_millis(10))
+      style: primary
+      start: 51
+      end: 96
+    - source: "#[cfg(test)]"
+      style: secondary
+      start: 0
+      end: 12
+    - source: |-
+        mod tests {
+            fn helper() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+      style: secondary
+      start: 13
+      end: 105
+  "#[test]\nfn sleeps_directly() {\n    thread::sleep(Duration::from_millis(10));\n}\n":
+    labels:
+    - source: thread::sleep(Duration::from_millis(10))
+      style: primary
+      start: 35
+      end: 75
+    - source: "#[test]"
+      style: secondary
+      start: 0
+      end: 7
+    - source: |-
+        fn sleeps_directly() {
+            thread::sleep(Duration::from_millis(10));
+        }
+      style: secondary
+      start: 8
+      end: 78
+  "#[tokio::test]\nasync fn sleeps_until() {\n    tokio::time::sleep_until(Instant::now() + Duration::from_secs(1)).await;\n}\n":
+    labels:
+    - source: tokio::time::sleep_until(Instant::now() + Duration::from_secs(1))
+      style: primary
+      start: 45
+      end: 110
+    - source: "#[tokio::test]"
+      style: secondary
+      start: 0
+      end: 14
+    - source: |-
+        async fn sleeps_until() {
+            tokio::time::sleep_until(Instant::now() + Duration::from_secs(1)).await;
+        }
+      style: secondary
+      start: 15
+      end: 119

@@ -26,7 +26,7 @@ use super::read::resolve;
 
 /// What a window's watches are to do.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Order {
+pub(crate) enum Order {
     Watch(Watched, Target),
     Unwatch(Watched),
 }
@@ -34,7 +34,7 @@ pub enum Order {
 /// Keeps a window's watches in one kernel's watches, named as the window named them, until the
 /// window's orders end. What the kernel notices comes on a thread of its own, which ends with
 /// the actor.
-pub async fn watch(home: ClaudeHome, mut orders: mpsc::Receiver<Order>, outbox: Outbox) {
+pub(crate) async fn watch(home: ClaudeHome, mut orders: mpsc::Receiver<Order>, outbox: Outbox) {
     let (noticing, mut noticed) = mpsc::channel(QUEUE);
     // `_ending` is held until this returns, which ends the thread that reads what is noticed.
     let (kernel, _ending) = match Kernel::start(noticing) {

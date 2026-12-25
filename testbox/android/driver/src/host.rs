@@ -20,7 +20,7 @@ const JOINED_AS: &str = "Android";
 
 /// Why the host's side failed.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("couldn't make the scratch folder {path}: {source}")]
     Scratch {
         path: PathBuf,
@@ -45,7 +45,7 @@ pub enum Error {
 
 /// What the host's side runs.
 #[derive(Debug, Clone, Copy)]
-pub enum Program {
+pub(crate) enum Program {
     Wartend,
     WartendPair,
     PodmanBuild,
@@ -69,7 +69,7 @@ impl std::fmt::Display for Program {
 /// # Errors
 ///
 /// Fails if any of it fails, or another than the app joined.
-pub fn run() -> Result<(), Error> {
+pub(crate) fn run() -> Result<(), Error> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let scratch = Scratch::make()?;
     eprintln!(

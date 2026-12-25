@@ -7,7 +7,7 @@ const SERVICE: &str = "warte";
 const USER: &str = "anthropic-api-key";
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("couldn't reach the OS credential store: {0}")]
     Keyring(#[from] keyring::Error),
     #[error("the API key in the keyring isn't one")]

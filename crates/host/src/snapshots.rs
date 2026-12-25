@@ -29,7 +29,7 @@ const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 const SNIFFED: usize = 8 * 1024;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("couldn't read or write {path}")]
     Io {
         path: PathBuf,
@@ -55,7 +55,7 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 
 /// Returns where the changes are kept: in the state folder, or where there is none (macOS,
 /// Windows) the local data folder, as the settings' state is.
-pub fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     dirs::state_dir()
         .or_else(dirs::data_local_dir)
         .map(|state| state.join("warte").join("changes"))
@@ -114,7 +114,7 @@ struct Index {
 
 /// A session's changes as kept.
 #[derive(Debug)]
-pub struct Store {
+pub(crate) struct Store {
     home: PathBuf,
     dir: PathBuf,
     index: Index,
@@ -122,7 +122,7 @@ pub struct Store {
 
 impl Store {
     /// Opens the changes of `session` kept under `home`, empty if it has none yet.
-    pub fn open(home: &Path, session: &SessionId) -> Result<Self, Error> {
+    pub(crate) fn open(home: &Path, session: &SessionId) -> Result<Self, Error> {
         let dir = home.join("sessions").join(session.as_str());
         let index = read_json(&dir.join("index.json"))?.unwrap_or_default();
         Ok(Self {
@@ -133,7 +133,7 @@ impl Store {
     }
 
     /// Returns the folders the session's changes were kept in.
-    pub fn roots(&self) -> impl Iterator<Item = &Path> {
+    pub(crate) fn roots(&self) -> impl Iterator<Item = &Path> {
         self.index
             .snapshots
             .iter()
@@ -141,7 +141,7 @@ impl Store {
     }
 
     /// Keeps the folder `root` as it is before a turn starts.
-    pub fn turn_started(&mut self, root: &Path) -> Result<(), Error> {
+    pub(crate) fn turn_started(&mut self, root: &Path) -> Result<(), Error> {
         let before = self.snapshot(root)?;
         self.index.open = Some(before);
         self.save_index()
@@ -149,7 +149,10 @@ impl Store {
 
     /// Keeps the folder as it is after the turn under way, whose editing tools named `touched`,
     /// and returns the turn's changes in short; `None` if no turn was under way.
-    pub fn turn_ended(&mut self, touched: BTreeSet<PathBuf>) -> Result<Option<Summary>, Error> {
+    pub(crate) fn turn_ended(
+        &mut self,
+        touched: BTreeSet<PathBuf>,
+    ) -> Result<Option<Summary>, Error> {
         let Some(before) = self.index.open.take() else {
             return Ok(None);
         };
@@ -166,13 +169,13 @@ impl Store {
     }
 
     /// Records that you looked at the changes, so "since you last looked" starts here.
-    pub fn looked(&mut self) -> Result<(), Error> {
+    pub(crate) fn looked(&mut self) -> Result<(), Error> {
         self.index.looked = self.index.snapshots.len().checked_sub(1);
         self.save_index()
     }
 
     /// Marks the file at `path` reviewed, or takes the mark off.
-    pub fn mark_reviewed(&mut self, path: PathBuf, mark: Mark) -> Result<(), Error> {
+    pub(crate) fn mark_reviewed(&mut self, path: PathBuf, mark: Mark) -> Result<(), Error> {
         match mark {
             Mark::On(now) => {
                 self.index.reviewed.insert(path, now);
@@ -185,7 +188,7 @@ impl Store {
     }
 
     /// Returns the changes in `scope`.
-    pub fn changes(&self, scope: Scope) -> Result<ChangeSet, Error> {
+    pub(crate) fn changes(&self, scope: Scope) -> Result<ChangeSet, Error> {
         let mut manifests = Manifests::default();
         let mut changes = ChangeSet::default();
         for (from, to) in self.pairs(scope) {
@@ -229,7 +232,7 @@ impl Store {
     }
 
     /// Returns the hunks of the file at `path` in `root`, in `scope`.
-    pub fn hunks(&self, scope: Scope, root: &Path, path: &Path) -> Result<Vec<Hunk>, Error> {
+    pub(crate) fn hunks(&self, scope: Scope, root: &Path, path: &Path) -> Result<Vec<Hunk>, Error> {
         let mut manifests = Manifests::default();
         for (from, to) in self.pairs(scope) {
             if self.taken(to)?.root != root {
@@ -565,7 +568,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Error> {
 
 /// Returns the files an ACP agent's editing call changes: those it shows changed, else those it
 /// works on.
-pub fn edited_by(call: &AcpCall) -> Vec<PathBuf> {
+pub(crate) fn edited_by(call: &AcpCall) -> Vec<PathBuf> {
     match call.kind() {
         ToolKind::Edit | ToolKind::Write if call.diffs.is_empty() => call.locations.clone(),
         ToolKind::Edit | ToolKind::Write => {
@@ -581,7 +584,7 @@ pub fn edited_by(call: &AcpCall) -> Vec<PathBuf> {
 }
 
 /// Returns the files the editing tool calls in an assistant message's blocks name.
-pub fn edited_in(blocks: &[ContentBlock]) -> Vec<PathBuf> {
+pub(crate) fn edited_in(blocks: &[ContentBlock]) -> Vec<PathBuf> {
     blocks
         .iter()
         .filter_map(|block| match block {
@@ -606,7 +609,7 @@ pub fn edited_in(blocks: &[ContentBlock]) -> Vec<PathBuf> {
 
 /// What the keeper is asked to do.
 #[derive(Debug)]
-pub enum Job {
+pub(crate) enum Job {
     /// In the folder `cwd`, or the worktree the session's transcript says it works in.
     TurnStarted {
         session: SessionId,
@@ -639,14 +642,14 @@ pub enum Job {
 
 /// A review mark: on, for the file as it holds `ContentId` (none: deleted), or taken off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
+pub(crate) enum Mark {
     On(Option<ContentId>),
     Off,
 }
 
 /// Writes the changes for every session, a job at a time, until the jobs end. First it forgets
 /// sessions nobody looked at for long, and contents no session keeps.
-pub async fn keep(home: PathBuf, claude: ClaudeHome, mut jobs: mpsc::Receiver<Job>) {
+pub(crate) async fn keep(home: PathBuf, claude: ClaudeHome, mut jobs: mpsc::Receiver<Job>) {
     let pruning = home.clone();
     if let Err(error) =
         tokio::task::spawn_blocking(move || prune(&pruning, SystemTime::now())).await

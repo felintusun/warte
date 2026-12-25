@@ -1529,20 +1529,27 @@ mod tests {
     async fn a_wake_prompts_a_session_no_window_shows() {
         let (orders, commands) = mpsc::channel(8);
         let (outbox, mut answers) = mpsc::channel(32);
+        let (keeper, mut jobs) = mpsc::channel(8);
         let key = Generation::default().next();
         orders
             .send(Command::Wake(Some(wake(std::time::SystemTime::now()))))
             .await
             .expect("queued");
         let later = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let started = jobs.recv().await;
+            assert!(matches!(started, Some(snapshots::Job::TurnStarted { .. })));
             orders
                 .send(Command::Attach { key, outbox })
                 .await
                 .expect("queued");
         });
+        let reporting = Reporting {
+            activity: None,
+            identified: None,
+            keeper,
+        };
         let session = Session::new(HostedId::default().next())
-            .event_loop(place(), echoing(), commands, None, None, reporting())
+            .event_loop(place(), echoing(), commands, None, None, reporting)
             .await;
         later.await.expect("the attaching task");
         assert_eq!(session.lines_in, 1, "the wake's prompt was written");
@@ -1559,6 +1566,7 @@ mod tests {
     async fn a_window_hears_of_its_sessions_wake() {
         let (orders, commands) = mpsc::channel(8);
         let (outbox, mut answers) = mpsc::channel(32);
+        let (keeper, mut jobs) = mpsc::channel(8);
         let key = Generation::default().next();
         let later = std::time::SystemTime::now() + Duration::from_secs(60 * 60);
         let due = wake(std::time::SystemTime::now());
@@ -1575,7 +1583,8 @@ mod tests {
             .expect("queued");
         orders.send(Command::Wake(Some(due))).await.expect("queued");
         let rest = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let started = jobs.recv().await;
+            assert!(matches!(started, Some(snapshots::Job::TurnStarted { .. })));
             orders
                 .send(Command::Wake(Some(wake(later))))
                 .await
@@ -1585,8 +1594,13 @@ mod tests {
                 .await
                 .expect("queued");
         });
+        let reporting = Reporting {
+            activity: None,
+            identified: None,
+            keeper,
+        };
         let session = Session::new(HostedId::default().next())
-            .event_loop(place(), echoing(), commands, None, None, reporting())
+            .event_loop(place(), echoing(), commands, None, None, reporting)
             .await;
         rest.await.expect("the ordering task");
         assert_eq!(session.lines_in, 2);
@@ -1779,9 +1793,20 @@ mod tests {
         }
         .encode()
         .expect("encodes");
+        let (activity_tx, mut activity_rx) = mpsc::unbounded_channel();
+        let (keeper, _jobs) = mpsc::channel(8);
+        let reporting = Reporting {
+            activity: Some(activity_tx),
+            identified: None,
+            keeper,
+        };
         let process = printing_then_reading(asked);
         let attach = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            while let Some((_, update)) = activity_rx.recv().await {
+                if matches!(update.state, crate::ipc::HostedState::Waiting { .. }) {
+                    break;
+                }
+            }
             orders
                 .send(Command::Attach { key, outbox })
                 .await
@@ -1789,7 +1814,7 @@ mod tests {
             orders.send(Command::Line(bye)).await.expect("queued");
         });
         let session = Session::new(HostedId::default().next())
-            .event_loop(place(), process, commands, None, None, reporting())
+            .event_loop(place(), process, commands, None, None, reporting)
             .await;
         attach.await.expect("the attaching task");
         assert_eq!(session.lines_in, 1);

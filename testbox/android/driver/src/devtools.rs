@@ -13,7 +13,7 @@ const ANSWERING: Duration = Duration::from_secs(180);
 
 /// Why the page wasn't driven.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("the app's WebView shows no page to drive")]
     NoPage,
     #[error("the devtools line failed: {0}")]
@@ -31,7 +31,7 @@ pub enum Error {
 }
 
 /// The page, with the devtools line to it.
-pub struct Page {
+pub(crate) struct Page {
     socket: WebSocket<TcpStream>,
     last: u64,
 }
@@ -43,7 +43,7 @@ impl Page {
     /// # Errors
     ///
     /// Fails if the socket doesn't answer, shows no page, or its handshake fails.
-    pub fn open(port: u16) -> Result<Self, Error> {
+    pub(crate) fn open(port: u16) -> Result<Self, Error> {
         let path = page_path(port)?;
         let stream = TcpStream::connect(("127.0.0.1", port))?;
         stream.set_read_timeout(Some(ANSWERING))?;
@@ -65,7 +65,7 @@ impl Page {
     /// # Errors
     ///
     /// Fails if the line fails, or the script throws or resolves to other than text.
-    pub fn run(&mut self, body: &str) -> Result<String, Error> {
+    pub(crate) fn run(&mut self, body: &str) -> Result<String, Error> {
         self.last += 1;
         let expression = format!("(async () => {{\n{WAIT_FOR}\n{body}\n}})()");
         let call = Call {

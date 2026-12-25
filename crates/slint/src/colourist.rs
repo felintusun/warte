@@ -736,14 +736,20 @@ mod tests {
     fn the_window_is_woken_at_most_once_a_frame() {
         let (send, ordered) = std::sync::mpsc::channel();
         let (done, _coloured) = std::sync::mpsc::channel();
+        let (woke_tx, woke_rx) = std::sync::mpsc::channel();
         let mut wakes = Vec::new();
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                for line in 0..20 {
+            scope.spawn(move || {
+                for line in 0..10 {
                     let code = "x = 1\n".repeat(line + 1);
                     send.send(job(0, FIRST, "py", &code))
                         .expect("the thread runs");
-                    std::thread::sleep(Duration::from_millis(2));
+                }
+                woke_rx.recv().expect("first wake");
+                for line in 10..20 {
+                    let code = "x = 1\n".repeat(line + 1);
+                    send.send(job(0, FIRST, "py", &code))
+                        .expect("the thread runs");
                 }
                 drop(send);
             });
@@ -753,10 +759,14 @@ mod tests {
                 &done,
                 || {
                     wakes.push(Instant::now());
+                    if woke_tx.send(()).is_err() {
+                        // The sender already finished after the first wake.
+                    }
                     true
                 },
             );
         });
+        assert!(wakes.len() >= 2, "expected at least 2 wakes: {wakes:?}");
         for pair in wakes.windows(2) {
             let [earlier, later] = pair else { continue };
             assert!(later.duration_since(*earlier) >= MIN_WAKE, "{wakes:?}");

@@ -17,8 +17,8 @@ mod pipe;
 mod socket;
 #[cfg(windows)]
 pub use pipe::{
-    AsyncChannel, Channel, Folder, Instance, Listener, Writing, private_pipe, recv, send,
-    server_of, users_client,
+    AsyncChannel, Channel, Folder, Instance, Listener, Listening, Writing, private_pipe, recv,
+    send, server_of, users_client,
 };
 #[cfg(unix)]
 pub use socket::{AsyncChannel, Channel, Folder, Listener, Writing, recv, runtime_dir, send};

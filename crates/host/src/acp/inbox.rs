@@ -32,7 +32,7 @@ const TOKEN_BYTES: usize = 16;
 const PIPE_NAME_BYTES: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(super) enum Error {
     #[cfg(unix)]
     #[error("no runtime folder (XDG_RUNTIME_DIR) for the inbox")]
     NoRuntime,
@@ -53,15 +53,15 @@ pub enum Error {
 /// A message posted into the inbox, paired with the sender's name if the connecting process's
 /// PID matches a running session record.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IncomingPost {
-    pub content: String,
-    pub verified_sender: Option<String>,
+pub(super) struct IncomingPost {
+    pub(super) content: String,
+    pub(super) verified_sender: Option<String>,
 }
 
 /// The inbox, open: its socket listens, and its record and key are published until it is
 /// dropped.
 #[derive(Debug)]
-pub struct Inbox {
+pub(super) struct Inbox {
     listener: Listener,
     token: Token,
     published: Published,
@@ -102,7 +102,7 @@ impl Drop for Published {
 impl Inbox {
     /// Opens the inbox of session `id` for `agent`, working in `cwd`, named `name` for others to
     /// message, and publishes its record in `claude`.
-    pub fn open(
+    pub(super) fn open(
         claude: &ClaudeHome,
         agent: Agent,
         id: &SessionId,
@@ -175,7 +175,7 @@ impl Inbox {
 
     /// Renames the session to `id` and `name`, as the agent named its conversation, and writes
     /// its record again.
-    pub fn rename(&mut self, id: &SessionId, name: &MessagingName) -> Result<(), Error> {
+    pub(super) fn rename(&mut self, id: &SessionId, name: &MessagingName) -> Result<(), Error> {
         let now_ms = now_ms();
         self.record.session_id = id.clone();
         self.record.name = Some(name.to_string());
@@ -185,7 +185,7 @@ impl Inbox {
     }
 
     /// Updates the session's live status in its published record when it changes.
-    pub fn set_status(&mut self, status: LiveStatus) -> Result<(), Error> {
+    pub(super) fn set_status(&mut self, status: LiveStatus) -> Result<(), Error> {
         let label = match status {
             LiveStatus::Waiting => "waiting",
             LiveStatus::Busy => "busy",
@@ -216,7 +216,7 @@ impl Inbox {
     /// Takes the next peer's connection, if it is a process of yours, and reads what it posts,
     /// in a task of its own: each message, once the peer authenticated, goes to `posted`.
     /// Cancelled while it waits, it loses no peer.
-    pub async fn take(&self, posted: &mpsc::Sender<IncomingPost>) {
+    pub(super) async fn take(&self, posted: &mpsc::Sender<IncomingPost>) {
         let (stream, pid) = match self.listener.accept().await {
             Ok(taken) => taken,
             Err(error) => {
@@ -230,7 +230,7 @@ impl Inbox {
         tokio::spawn(read_posted(stream, token, verified_sender, posted.clone()));
     }
 
-    pub fn socket(&self) -> &Path {
+    pub(super) fn socket(&self) -> &Path {
         &self.published.socket
     }
 }

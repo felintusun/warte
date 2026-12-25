@@ -1,5 +1,7 @@
 //! Warte's window apart from how it is drawn, and the types it shares with the daemon.
 
+#![deny(unreachable_pub)]
+
 pub mod agent;
 pub mod app;
 pub mod call;

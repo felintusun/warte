@@ -10,7 +10,7 @@ use crate::provider::Backend;
 
 /// How `wartend` speaks to a running backend process over its stdio pipes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Driver {
+pub(crate) enum Driver {
     #[default]
     Claude,
     Acp,
@@ -18,7 +18,7 @@ pub enum Driver {
 
 /// One parsed stdout line from the backend process.
 #[derive(Debug)]
-pub enum Decoded {
+pub(crate) enum Decoded {
     Event {
         event: Event,
         wire_line: String,
@@ -31,7 +31,7 @@ pub enum Decoded {
 }
 
 impl Driver {
-    pub fn of(backend: Backend) -> Self {
+    pub(crate) fn of(backend: Backend) -> Self {
         if backend.is_acp() {
             Self::Acp
         } else {
@@ -41,7 +41,10 @@ impl Driver {
 
     /// Encodes a provider-neutral [`Command`] for this backend's stdin pipe; `None` for one the
     /// program has no input for.
-    pub fn encode_command(self, command: Command) -> Result<Option<String>, serde_json::Error> {
+    pub(crate) fn encode_command(
+        self,
+        command: Command,
+    ) -> Result<Option<String>, serde_json::Error> {
         match self {
             Self::Claude => claude::to_input(command)
                 .map(|input| serde_json::to_string(&input))
@@ -52,7 +55,7 @@ impl Driver {
 
     /// Parses one stdout line from the backend process into a typed [`Event`] (and serialized
     /// forwarding payload) or diagnostic log.
-    pub fn decode_output(self, line: String) -> Decoded {
+    pub(crate) fn decode_output(self, line: String) -> Decoded {
         match self {
             Self::Acp => match serde_json::from_str::<Event>(&line) {
                 Ok(event) => Decoded::Event {

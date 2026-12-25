@@ -366,16 +366,19 @@ async fn read_defaults<Program: ProgramSettings>(claude: ClaudeHome) -> ProgramD
 
 /// A change to a program's own default, and the window to tell once it is written.
 #[derive(Debug)]
-pub struct DefaultChange {
-    pub backend: Backend,
-    pub change: ProgramDefaultChange,
-    pub request: ActId,
-    pub outbox: mpsc::Sender<FromDaemon>,
+pub(crate) struct DefaultChange {
+    pub(crate) backend: Backend,
+    pub(crate) change: ProgramDefaultChange,
+    pub(crate) request: ActId,
+    pub(crate) outbox: mpsc::Sender<FromDaemon>,
 }
 
 /// Writes the programs' defaults as their one writer, a change at a time: each reads the file,
 /// changes it and writes it back, so two at once could lose one.
-pub async fn keep_program_defaults(claude: ClaudeHome, mut changes: mpsc::Receiver<DefaultChange>) {
+pub(crate) async fn keep_program_defaults(
+    claude: ClaudeHome,
+    mut changes: mpsc::Receiver<DefaultChange>,
+) {
     while let Some(DefaultChange {
         backend,
         change,

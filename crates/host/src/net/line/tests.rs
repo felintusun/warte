@@ -36,19 +36,11 @@ async fn served(test: &str) -> Served {
     let devices = Devices::start(scratch.devices(), true);
     let (lines, taken) = mpsc::channel(8);
     let app = router(Access::new(devices.clone(), fingerprint, lines));
-    let port = {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-        probe.local_addr().expect("its address").port()
-    };
-    let listen = SocketAddr::from(([127, 0, 0, 1], port));
-    tokio::spawn(crate::net::serve(listen, tls, app));
-    // Listening before it is reached.
-    for _ in 0..100 {
-        if TcpStream::connect(listen).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free port");
+    let port = tcp.local_addr().expect("its address").port();
+    tokio::spawn(crate::net::listener::serve_bound(tcp, tls, app));
     Served {
         port,
         fingerprint,

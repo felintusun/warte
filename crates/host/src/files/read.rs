@@ -27,7 +27,7 @@ const MOST_SESSIONS: usize = 1000;
 
 /// A transcript, by where it is and how it is written.
 #[derive(Debug)]
-pub enum Source {
+pub(super) enum Source {
     /// In Claude Code's format, which the ACP adapter writes too.
     Transcript(PathBuf),
     /// An agy conversation's steps, read as its transcript (see [`brain::step_line`]).
@@ -37,7 +37,7 @@ pub enum Source {
 }
 
 impl Source {
-    pub fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         match self {
             Self::Transcript(path) | Self::AgySteps(path) | Self::AgyBoard(path) => path,
         }
@@ -75,7 +75,7 @@ fn encode_lines(lines: &[TranscriptLine]) -> Vec<String> {
 
 /// Returns where a transcript is. An agy session's subagents and board are in agy's records,
 /// by the conversation the task names; an agy session started elsewhere is read from its steps.
-pub fn resolve(home: &ClaudeHome, place: &Place) -> Source {
+pub(super) fn resolve(home: &ClaudeHome, place: &Place) -> Source {
     match place {
         Place::Path(path) => {
             if brain::is_steps_file(path) {
@@ -242,7 +242,7 @@ pub(crate) fn typed_folder(typed: &str) -> Answer {
 
 /// Reads what a window asked for, off the runtime's thread, and tells it, or tells it what it
 /// asked for isn't in its reach.
-pub async fn answer(
+pub(crate) async fn answer(
     home: ClaudeHome,
     request: ActId,
     read: Read,

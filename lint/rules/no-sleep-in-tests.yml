@@ -1,0 +1,34 @@
+id: no-sleep-in-tests
+language: Rust
+severity: error
+message: "Tests don't sleep: wait on a channel, watch update, or bound listener instead"
+note: "Fixed sleeps make tests slow and flaky under load. Wait on the event the code produces (a channel message, a bound listener, a watch update) rather than sleeping."
+files:
+  - "**/src/**"
+  - "**/tests/**"
+rule:
+  all:
+    - any:
+        - pattern: std::thread::sleep($$$)
+        - pattern: thread::sleep($$$)
+        - pattern: tokio::time::sleep($$$)
+        - pattern: tokio::time::sleep_until($$$)
+    - any:
+        - inside:
+            stopBy: end
+            kind: mod_item
+            follows:
+              kind: attribute_item
+              regex: 'cfg\(test\)'
+        - inside:
+            stopBy: end
+            kind: mod_item
+            has:
+              field: name
+              regex: '^tests$'
+        - inside:
+            stopBy: end
+            kind: function_item
+            follows:
+              kind: attribute_item
+              regex: '^#\[(tokio::)?test\b'

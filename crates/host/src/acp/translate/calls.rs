@@ -43,7 +43,12 @@ pub(super) struct Shown {
 impl Translator {
     /// Sends a message from the agent's messaging tool without asking, as a Claude Code
     /// session's own messages go.
-    pub fn tool_called(&mut self, call: CallId, to: String, message: String) -> Vec<Effect> {
+    pub(in crate::acp) fn tool_called(
+        &mut self,
+        call: CallId,
+        to: String,
+        message: String,
+    ) -> Vec<Effect> {
         if let Some(id) = self.open_call(&ToolName::Warte(WarteTool::SendMessage)) {
             self.calls.insert(call, id);
         }
@@ -57,7 +62,7 @@ impl Translator {
     }
 
     /// Lists the running sessions for the agent's messaging tool, without asking.
-    pub fn listing_asked(&mut self, call: CallId) -> Vec<Effect> {
+    pub(in crate::acp) fn listing_asked(&mut self, call: CallId) -> Vec<Effect> {
         if let Some(id) = self.open_call(&ToolName::Warte(WarteTool::ListSessions)) {
             self.calls.insert(call, id);
         }
@@ -65,7 +70,11 @@ impl Translator {
     }
 
     /// Starts a new detached session in wartend for the agent's tool.
-    pub fn start_session_asked(&mut self, call: CallId, input: StartSessionInput) -> Vec<Effect> {
+    pub(in crate::acp) fn start_session_asked(
+        &mut self,
+        call: CallId,
+        input: StartSessionInput,
+    ) -> Vec<Effect> {
         if let Some(id) = self.open_call(&ToolName::Warte(WarteTool::StartSession)) {
             self.calls.insert(call, id);
         }
@@ -96,7 +105,7 @@ impl Translator {
 
     /// Keeps what Warte's tool answered `call`, shown as its result once the agent says it
     /// ended.
-    pub fn tool_told(&mut self, call: CallId, answer: &crate::acp::tool::Answer) {
+    pub(in crate::acp) fn tool_told(&mut self, call: CallId, answer: &crate::acp::tool::Answer) {
         if let Some(Entry::Shown(shown)) = self
             .calls
             .remove(&call)

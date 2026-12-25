@@ -14,11 +14,11 @@ use crate::acp::{self, Agent, ExternalSession, ListingError};
 const CATALOG_TTL: Duration = Duration::from_secs(30);
 
 /// The way to [`keep_catalog`].
-pub type Catalog = mpsc::Sender<CatalogRequest>;
+pub(crate) type Catalog = mpsc::Sender<CatalogRequest>;
 
 /// What callers ask of [`keep_catalog`].
 #[derive(Debug)]
-pub enum CatalogRequest {
+pub(crate) enum CatalogRequest {
     Query(CatalogQuery),
     /// Drops the cached listing so the next query asks the agents anew.
     Invalidate,
@@ -26,14 +26,14 @@ pub enum CatalogRequest {
 
 /// Asks for the agy and opencode sessions started elsewhere.
 #[derive(Debug)]
-pub struct CatalogQuery {
-    pub cached_only: bool,
-    pub reply: oneshot::Sender<Vec<ExternalSession>>,
+pub(crate) struct CatalogQuery {
+    pub(crate) cached_only: bool,
+    pub(crate) reply: oneshot::Sender<Vec<ExternalSession>>,
 }
 
 /// Keeps the list of agy and opencode sessions started elsewhere, as their one owner, so that
 /// reads at the same time ask the programs once.
-pub async fn keep_catalog(mut queries: mpsc::Receiver<CatalogRequest>) {
+pub(crate) async fn keep_catalog(mut queries: mpsc::Receiver<CatalogRequest>) {
     let mut listing = Listing::default();
     // The listing runs as a task the catalog holds, so that even one that panics ends.
     let mut listings = JoinSet::new();

@@ -46,7 +46,7 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("{0} isn't a folder to work in")]
     NoFolder(PathBuf),
     #[error("{0:?} isn't a model's name")]
@@ -74,16 +74,16 @@ pub enum Error {
 
 /// A started process, its pipes still in it. Dropped, it is killed.
 #[derive(Debug)]
-pub struct Spawned {
-    pub child: Child,
+pub(crate) struct Spawned {
+    pub(crate) child: Child,
     /// The canonicalized folder the process runs in.
-    pub cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
 }
 
 /// A [`Launch`] whose folder, trust policy, and sign-in mode have been verified; only
 /// [`CheckedLaunch::check`] makes one, and [`spawn`] takes nothing else.
 #[derive(Debug)]
-pub struct CheckedLaunch {
+pub(crate) struct CheckedLaunch {
     launch: Launch,
     cwd: PathBuf,
 }
@@ -95,7 +95,7 @@ impl CheckedLaunch {
     /// # Errors
     ///
     /// Fails with [`Error::NoFolder`], [`Error::ReadsFolderSettings`], or [`Error::AcpApiKey`].
-    pub fn check(launch: Launch) -> Result<Self, Error> {
+    pub(crate) fn check(launch: Launch) -> Result<Self, Error> {
         let cwd = dunce::canonicalize(&launch.cwd)
             .ok()
             .filter(|cwd| cwd.is_dir())
@@ -116,7 +116,10 @@ impl CheckedLaunch {
 
 /// Starts the process; `runtime` is the daemon's, which the process's pipes and exit are waited
 /// on with.
-pub fn spawn(checked: CheckedLaunch, runtime: &tokio::runtime::Handle) -> Result<Spawned, Error> {
+pub(crate) fn spawn(
+    checked: CheckedLaunch,
+    runtime: &tokio::runtime::Handle,
+) -> Result<Spawned, Error> {
     let CheckedLaunch { launch, cwd } = checked;
     if launch.backend.is_acp() {
         return spawn_acp(&launch, &cwd, runtime);

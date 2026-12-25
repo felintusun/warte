@@ -490,7 +490,7 @@ pub struct AsyncChannel {
 }
 
 /// The halves of a connection in the daemon: one reads requests, another writes answers.
-pub type Reading = ReadHalf<NamedPipeServer>;
+pub(super) type Reading = ReadHalf<NamedPipeServer>;
 pub type Writing = WriteHalf<NamedPipeServer>;
 
 impl AsyncChannel {
