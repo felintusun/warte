@@ -24,8 +24,8 @@ ask it to ([remote.md](remote.md)).
 A folder's hooks, MCP servers and instructions take effect the moment a session starts there. The
 window asks first, for any folder that neither you in a terminal nor this window has trusted. It
 reads `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `opencode.json`,
-`opencode.jsonc`, `.opencode/`, `.gemini/`, `.cursor/` (`hooks.json`, `mcp.json`, `rules/`,
-`cli.json`), `AGENTS.md` and `.cursorrules`, without following links, and lists:
+`opencode.jsonc`, `.opencode/`, `.gemini/`, `.cursor/`, `AGENTS.md` and `.cursorrules`, without
+following links, and lists:
 
 - hooks, and the command, URL, MCP tool or model each one uses;
 - MCP servers, with their command lines;

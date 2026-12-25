@@ -125,7 +125,6 @@ pub fn what_runs(folder: &Path) -> Vec<Runs> {
     }
     match open_folder_in(&folder, ".cursor") {
         Ok(Some(cursor_folder)) => {
-            let before = runs.len();
             match read_in(&cursor_folder, "hooks.json") {
                 Ok(Some(text)) => match serde_json::from_str::<CursorHooks>(&text) {
                     Ok(hooks) => runs.extend(cursor_hooks_runs(hooks)),
@@ -148,19 +147,7 @@ pub fn what_runs(folder: &Path) -> Vec<Runs> {
                 Ok(None) => {}
                 Err(reason) => runs.push(unreadable(".cursor/mcp.json", &reason)),
             }
-            match open_folder_in(&cursor_folder, "rules") {
-                Ok(Some(_)) => runs.push(Runs::AlsoSets(vec![".cursor/rules/".to_owned()])),
-                Ok(None) => {}
-                Err(reason) => runs.push(unreadable(".cursor/rules", &reason)),
-            }
-            match read_in(&cursor_folder, "cli.json") {
-                Ok(Some(_)) => runs.push(Runs::AlsoSets(vec![".cursor/cli.json".to_owned()])),
-                Ok(None) => {}
-                Err(reason) => runs.push(unreadable(".cursor/cli.json", &reason)),
-            }
-            if runs.len() == before {
-                runs.push(Runs::AlsoSets(vec![".cursor/".to_owned()]));
-            }
+            runs.push(Runs::AlsoSets(vec![".cursor/".to_owned()]));
         }
         Ok(None) => {}
         Err(reason) => runs.push(unreadable(".cursor", &reason)),
@@ -801,9 +788,9 @@ mod tests {
     }
 
     #[test]
-    fn cursor_configs_hooks_mcp_rules_and_cursorrules_are_listed() {
+    fn cursor_hooks_mcp_and_cursorrules_are_listed() {
         let folder = scratch("cursor-configs");
-        std::fs::create_dir_all(folder.join(".cursor/rules")).expect(".cursor/rules");
+        std::fs::create_dir(folder.join(".cursor")).expect(".cursor");
         let hooks = serde_json::json!({
             "version": 1,
             "hooks": {
@@ -823,7 +810,6 @@ mod tests {
             }
         });
         std::fs::write(folder.join(".cursor/mcp.json"), mcp.to_string()).expect("mcp.json");
-        std::fs::write(folder.join(".cursor/cli.json"), "{}").expect("cli.json");
         std::fs::write(folder.join(".cursorrules"), "Rule\u{202E}hidden").expect(".cursorrules");
 
         assert_eq!(
@@ -847,8 +833,7 @@ mod tests {
                     name: "remote".to_owned(),
                     runs: "https://api.example/mcp".to_owned(),
                 },
-                Runs::AlsoSets(vec![".cursor/rules/".to_owned()]),
-                Runs::AlsoSets(vec![".cursor/cli.json".to_owned()]),
+                Runs::AlsoSets(vec![".cursor/".to_owned()]),
                 Runs::AlsoSets(vec![".cursorrules (contains hidden Unicode)".to_owned()]),
             ]
         );
@@ -876,6 +861,7 @@ mod tests {
                 [
                     Runs::Unreadable { file: hooks, .. },
                     Runs::Unreadable { file: mcp, reason },
+                    Runs::AlsoSets(_),
                 ] if hooks == ".cursor/hooks.json"
                     && mcp == ".cursor/mcp.json"
                     && reason.contains("link")
@@ -886,12 +872,24 @@ mod tests {
     }
 
     #[test]
-    fn cursor_folder_without_known_files_is_still_listed() {
+    fn cursor_folder_is_listed_with_and_without_a_hook() {
         let folder = scratch("cursor-other");
         std::fs::create_dir_all(folder.join(".cursor/skills")).expect(".cursor/skills");
+        let also_sets = Runs::AlsoSets(vec![".cursor/".to_owned()]);
+        assert_eq!(what_runs(&folder), vec![also_sets.clone()]);
+
+        let hooks = r#"{ "hooks": { "stop": [{ "command": "true" }] } }"#;
+        std::fs::write(folder.join(".cursor/hooks.json"), hooks).expect("hooks.json");
         assert_eq!(
             what_runs(&folder),
-            vec![Runs::AlsoSets(vec![".cursor/".to_owned()])]
+            vec![
+                Runs::Hook {
+                    event: "stop".to_owned(),
+                    matcher: String::new(),
+                    action: HookAction::Command("true".to_owned()),
+                },
+                also_sets,
+            ]
         );
         std::fs::remove_dir_all(&folder).expect("the scratch folder goes");
     }
