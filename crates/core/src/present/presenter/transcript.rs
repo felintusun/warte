@@ -370,13 +370,7 @@ impl<F: Frontend> Presenter<F> {
                 row.kind = EntryKind::User;
                 row.body = Styled::plain(text);
                 row.cjk = cjk(text, han);
-                row.delivery = match delivery {
-                    None => DeliveryState::None,
-                    Some(Delivery::Waiting) => DeliveryState::Waiting,
-                    Some(Delivery::Queued) => DeliveryState::Queued,
-                    Some(Delivery::Seen) => DeliveryState::Seen,
-                    Some(Delivery::Cancelled) => DeliveryState::Cancelled,
-                };
+                row.delivery = delivery_state(*delivery);
             }
             Body::Assistant(text) => {
                 row.kind = EntryKind::Assistant;
@@ -392,11 +386,17 @@ impl<F: Frontend> Presenter<F> {
                 row.cjk = cjk(text, han);
             }
             // Sessions write Markdown to each other, as they do to the user.
-            Body::Peer { from, text } => {
+            Body::Peer {
+                from,
+                text,
+                delivery,
+                ..
+            } => {
                 row.kind = EntryKind::Peer;
                 row.body = Styled::markdown(text);
                 row.sender = from.as_deref().unwrap_or("another session").to_owned();
                 row.cjk = cjk(text, han);
+                row.delivery = delivery_state(*delivery);
             }
             // Notes come from slash commands, which use Markdown (`sonnet`).
             Body::Info(text) => {
@@ -469,6 +469,16 @@ impl<F: Frontend> Presenter<F> {
             }
         }
         row
+    }
+}
+
+fn delivery_state(delivery: Option<Delivery>) -> DeliveryState {
+    match delivery {
+        None => DeliveryState::None,
+        Some(Delivery::Waiting) => DeliveryState::Waiting,
+        Some(Delivery::Queued) => DeliveryState::Queued,
+        Some(Delivery::Seen) => DeliveryState::Seen,
+        Some(Delivery::Cancelled) => DeliveryState::Cancelled,
     }
 }
 

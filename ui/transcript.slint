@@ -631,48 +631,77 @@ component UserBubble inherits VerticalLayout {
     }
 }
 
-// A message another session sent this one: on Claude's side, as Claude is the one it is for,
+// A message another session sent this one: on the agent's side, as it is the one it is for,
 // with who sent it above it, so it isn't taken for something the user wrote.
-component PeerBubble inherits HorizontalLayout {
+component PeerBubble inherits VerticalLayout {
     in property <PaneId> pane-id;
     in property <Entry> entry;
     in property <int> index;
-    alignment: start;
-    Rectangle {
-        max-width: root.width * 0.85;
-        border-radius: Theme.bubble-radius;
-        border-width: 1px;
-        border-color: Theme.control-border;
-        VerticalLayout {
-            padding-left: Theme.space-l;
-            padding-right: Theme.space-l;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: Theme.space-xs;
-            HorizontalLayout {
-                alignment: start;
-                spacing: Theme.space-s;
-                Icon {
-                    source: @image-url("@lucide/messages-square.svg");
-                    tint: Theme.text-tertiary;
-                    width: Theme.icon-small;
+    spacing: 2px;
+    HorizontalLayout {
+        alignment: start;
+        Rectangle {
+            max-width: root.width * 0.85;
+            border-radius: Theme.bubble-radius;
+            border-width: 1px;
+            border-color: Theme.control-border;
+            opacity: root.entry.delivery == DeliveryState.cancelled ? 0.55 : 1.0;
+            VerticalLayout {
+                padding-left: Theme.space-l;
+                padding-right: Theme.space-l;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: Theme.space-xs;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.space-s;
+                    Icon {
+                        source: @image-url("@lucide/messages-square.svg");
+                        tint: Theme.text-tertiary;
+                        width: Theme.icon-small;
+                    }
+                    Text {
+                        text: "Message from \{root.entry.sender}";
+                        color: Theme.text-tertiary;
+                        font-size: 1rem * Theme.small;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
                 }
-                Text {
-                    text: "Message from \{root.entry.sender}";
-                    color: Theme.text-tertiary;
-                    font-size: 1rem * Theme.small;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    min-width: 0px;
+                Selectable {
+                    text: root.entry.body;
+                    key: "\{root.pane-id.value}:e\{root.index}:text";
+                    cjk: root.entry.cjk;
+                    default-font-size: 1rem * Theme.message;
+                    line-height-factor: Theme.line-factor(root.entry.cjk);
                 }
             }
-            Selectable {
-                text: root.entry.body;
-                key: "\{root.pane-id.value}:e\{root.index}:text";
-                cjk: root.entry.cjk;
-                default-font-size: 1rem * Theme.message;
-                line-height-factor: Theme.line-factor(root.entry.cjk);
-            }
+        }
+    }
+    if root.entry.delivery != DeliveryState.none: HorizontalLayout {
+        alignment: start;
+        padding-left: Theme.space-xs;
+        spacing: Theme.space-xs;
+        Icon {
+            source: root.entry.delivery == DeliveryState.seen ? @image-url("@lucide/check.svg")
+                : root.entry.delivery == DeliveryState.cancelled ? @image-url("@lucide/circle-slash.svg")
+                : @image-url("@lucide/clock.svg");
+            width: 12px;
+            tint: root.entry.delivery == DeliveryState.queued ? Theme.warning-text
+                : root.entry.delivery == DeliveryState.waiting ? Theme.text-tertiary
+                : Theme.text-faint;
+            y: (parent.height - self.height) / 2;
+        }
+        Caption {
+            text: root.entry.delivery == DeliveryState.waiting ? "Sending…"
+                : root.entry.delivery == DeliveryState.queued ? "Queued"
+                : root.entry.delivery == DeliveryState.seen ? "Seen"
+                : "Cancelled";
+            color: root.entry.delivery == DeliveryState.queued ? Theme.warning-text
+                : root.entry.delivery == DeliveryState.waiting ? Theme.text-tertiary
+                : Theme.text-faint;
+            vertical-alignment: center;
         }
     }
 }

@@ -210,6 +210,8 @@ pub enum Body {
     Peer {
         from: Option<String>,
         text: String,
+        prompt: Option<PromptId>,
+        delivery: Option<Delivery>,
     },
     Info(String),
     /// Where `/compact` replaced the conversation before with its summary, which unfolds here.
@@ -457,13 +459,44 @@ impl Chat {
             CommandState::Cancelled => Delivery::Cancelled,
             CommandState::Other => return LifecycleEffect::default(),
         };
-        let Some((index, entry)) = self.entries.iter_mut().enumerate().rev().find(
-            |(_, entry)| matches!(entry.body, Body::User { prompt: Some(id), .. } if id == prompt),
-        ) else {
+        let Some((index, entry)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find(|(_, entry)| match entry.body {
+                Body::User {
+                    prompt: Some(id), ..
+                }
+                | Body::Peer {
+                    prompt: Some(id), ..
+                } => id == prompt,
+                Body::User { prompt: None, .. }
+                | Body::Peer { prompt: None, .. }
+                | Body::Assistant(_)
+                | Body::Thinking { .. }
+                | Body::Tool { .. }
+                | Body::Shell { .. }
+                | Body::Image(_)
+                | Body::Info(_)
+                | Body::Compacted { .. }
+                | Body::Error(_)
+                | Body::TurnEnd(_) => false,
+            })
+        else {
             return LifecycleEffect::default();
         };
-        let Body::User { delivery, .. } = &mut entry.body else {
-            return LifecycleEffect::default();
+        let delivery = match &mut entry.body {
+            Body::User { delivery, .. } | Body::Peer { delivery, .. } => delivery,
+            Body::Assistant(_)
+            | Body::Thinking { .. }
+            | Body::Tool { .. }
+            | Body::Shell { .. }
+            | Body::Image(_)
+            | Body::Info(_)
+            | Body::Compacted { .. }
+            | Body::Error(_)
+            | Body::TurnEnd(_) => return LifecycleEffect::default(),
         };
         // Never regress a prompt that was already seen back to queued.
         if next == Delivery::Queued && *delivery == Some(Delivery::Seen) {
@@ -569,11 +602,24 @@ impl Chat {
             }
         }
         for (index, entry) in self.entries.iter_mut().enumerate() {
-            if let Body::User { delivery, .. } = &mut entry.body
-                && delivery.is_some_and(Delivery::is_pending)
-            {
-                *delivery = Some(Delivery::Cancelled);
-                self.changes.push(Change::Updated(index));
+            match &mut entry.body {
+                Body::User { delivery, .. } | Body::Peer { delivery, .. }
+                    if delivery.is_some_and(Delivery::is_pending) =>
+                {
+                    *delivery = Some(Delivery::Cancelled);
+                    self.changes.push(Change::Updated(index));
+                }
+                Body::User { .. }
+                | Body::Peer { .. }
+                | Body::Assistant(_)
+                | Body::Thinking { .. }
+                | Body::Tool { .. }
+                | Body::Shell { .. }
+                | Body::Image(_)
+                | Body::Info(_)
+                | Body::Compacted { .. }
+                | Body::Error(_)
+                | Body::TurnEnd(_) => {}
             }
         }
         editor_closed
@@ -661,12 +707,20 @@ impl Chat {
 
     /// Adds a message another session sent: its `body`, or the whole text Claude was given for
     /// one that came without an envelope.
-    pub fn peer_message(&mut self, message: &UserMessage, from: Option<&str>, body: Option<&str>) {
+    pub fn peer_message(
+        &mut self,
+        message: &UserMessage,
+        from: Option<&str>,
+        body: Option<&str>,
+        prompt: Option<PromptId>,
+    ) {
         let text = body.map_or_else(|| tools::result_text(Some(&message.content)), str::to_owned);
         self.push(
             Body::Peer {
                 from: from.map(str::to_owned),
                 text,
+                prompt,
+                delivery: None,
             },
             false,
         );
@@ -1385,9 +1439,9 @@ impl Chat {
                 TranscriptLine::User {
                     message,
                     is_sidechain: false,
-                    origin: Some(MessageOrigin::Peer { name, body }),
+                    origin: Some(MessageOrigin::Peer { name, body, .. }),
                     ..
-                } => self.peer_message(message, name.as_deref(), body.as_deref()),
+                } => self.peer_message(message, name.as_deref(), body.as_deref(), None),
                 TranscriptLine::User {
                     message,
                     is_sidechain: false,
@@ -1536,6 +1590,8 @@ mod tests {
             Body::Peer {
                 from: Some("other-session".to_owned()),
                 text: "from elsewhere".to_owned(),
+                prompt: None,
+                delivery: None,
             },
             false,
         );
@@ -1830,7 +1886,7 @@ mod tests {
             chat.entries
                 .iter()
                 .map(|entry| {
-                    let Body::Peer { from, text } = &entry.body else {
+                    let Body::Peer { from, text, .. } = &entry.body else {
                         panic!("another session's message, not {:?}", entry.body);
                     };
                     (from.clone(), text.clone())
@@ -1842,8 +1898,9 @@ mod tests {
             &message("<cross-session-message from-name=\"b\">\nhi\n</cross-session-message>"),
             Some("b"),
             Some("hi"),
+            None,
         );
-        chat.peer_message(&message("[A message from c]\n\nhello"), None, None);
+        chat.peer_message(&message("[A message from c]\n\nhello"), None, None, None);
         assert_eq!(
             peers(&chat),
             [
@@ -1863,6 +1920,38 @@ mod tests {
         .collect();
         let saved = Chat::from_transcript(&lines);
         assert_eq!(peers(&saved), [(Some("b".to_owned()), "hi".to_owned())]);
+    }
+
+    #[test]
+    fn peer_message_tracks_queued_seen_and_cancelled_delivery() {
+        let message: UserMessage =
+            serde_json::from_value(json!({ "content": "hi" })).expect("a user message");
+        let first = PromptId::new_random();
+        let second = PromptId::new_random();
+        let mut chat = Chat::default();
+        chat.peer_message(&message, Some("peer-a"), Some("first"), Some(first));
+        chat.peer_message(&message, Some("peer-b"), Some("second"), Some(second));
+
+        chat.prompt_lifecycle(first, CommandState::Queued);
+        chat.prompt_lifecycle(second, CommandState::Queued);
+        let delivery_of = |chat: &Chat, index: usize| match chat.entries.get(index).map(|e| &e.body)
+        {
+            Some(Body::Peer { delivery, .. }) => *delivery,
+            other => panic!("peer entry expected, got {other:?}"),
+        };
+        assert_eq!(delivery_of(&chat, 0), Some(Delivery::Queued));
+        assert_eq!(delivery_of(&chat, 1), Some(Delivery::Queued));
+
+        chat.prompt_lifecycle(first, CommandState::Started);
+        assert_eq!(delivery_of(&chat, 0), Some(Delivery::Seen));
+        // Never regress a seen peer message back to queued.
+        chat.prompt_lifecycle(first, CommandState::Queued);
+        assert_eq!(delivery_of(&chat, 0), Some(Delivery::Seen));
+
+        // Process ending marks still-queued peer messages as cancelled without touching seen ones.
+        chat.cancel_waiting_prompts();
+        assert_eq!(delivery_of(&chat, 0), Some(Delivery::Seen));
+        assert_eq!(delivery_of(&chat, 1), Some(Delivery::Cancelled));
     }
 
     #[test]

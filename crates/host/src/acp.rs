@@ -315,10 +315,11 @@ async fn adapt(args: Args) -> Result<(), Error> {
             out.agent = None;
             continue;
         }
-        if let Heard::ToolDone(call, answer, spawned_peer) = said {
+        if let Heard::ToolDone(call, mut answer, spawned_peer) = said {
             if let Some(peer) = spawned_peer {
                 translator.let_sender_in(peer);
             }
+            translator.note_pending_peers(&mut answer);
             translator.tool_told(call, &answer);
             out.answer(call, answer).await;
             out.sync_status(&translator);
@@ -528,6 +529,7 @@ impl Out {
                         translator.tool_called(call, to, message)
                     }
                     tool::Request::List => translator.listing_asked(call),
+                    tool::Request::CheckMessages => translator.check_messages_asked(call),
                     tool::Request::StartSession {
                         backend,
                         cwd,
@@ -575,14 +577,16 @@ impl Out {
                     message,
                     class,
                 } => {
-                    let told = self
+                    let mut told = self
                         .carried(Job::Send(SendArguments { to, message, class }))
                         .await;
+                    translator.note_pending_peers(&mut told);
                     translator.tool_told(call, &told);
                     self.answer(call, told).await;
                 }
                 Effect::List(call) => {
-                    let told = self.carried(Job::List).await;
+                    let mut told = self.carried(Job::List).await;
+                    translator.note_pending_peers(&mut told);
                     translator.tool_told(call, &told);
                     self.answer(call, told).await;
                 }

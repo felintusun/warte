@@ -6,9 +6,12 @@ pub enum WarteTool {
     /// Sends a message to another session; an agy session calls it as an MCP tool.
     #[strum(serialize = "mcp__warte__send_message")]
     SendMessage,
-    /// Lists the sessions running; an agy session calls it as an MCP tool.
+    /// Lists the sessions running; an ACP session calls it as an MCP tool.
     #[strum(serialize = "mcp__warte__list_sessions")]
     ListSessions,
+    /// Checks for queued peer messages mid-turn; an ACP session calls it as an MCP tool.
+    #[strum(serialize = "mcp__warte__check_messages")]
+    CheckMessages,
     /// Starts a new session in Warte's daemon; an ACP session calls it as an MCP tool.
     #[strum(serialize = "mcp__warte__start_session")]
     StartSession,
@@ -28,6 +31,7 @@ mod tests {
         for (tool, name) in [
             (WarteTool::SendMessage, "mcp__warte__send_message"),
             (WarteTool::ListSessions, "mcp__warte__list_sessions"),
+            (WarteTool::CheckMessages, "mcp__warte__check_messages"),
             (WarteTool::StartSession, "mcp__warte__start_session"),
             (WarteTool::IncomingMessage, "warte_incoming_message"),
         ] {

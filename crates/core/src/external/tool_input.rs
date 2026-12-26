@@ -204,6 +204,10 @@ pub struct IncomingMessageInput {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListSessionsInput {}
 
+/// Warte's tool checking queued peer messages mid-turn takes nothing: an empty object.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckMessagesInput {}
+
 /// Warte's tool starting a new session in the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartSessionInput {
@@ -229,6 +233,7 @@ pub enum KnownCall {
     Questions(Questions),
     SendMessage(SendMessageInput),
     ListSessions(ListSessionsInput),
+    CheckMessages(CheckMessagesInput),
     StartSession(StartSessionInput),
 }
 
@@ -286,6 +291,7 @@ impl KnownCall {
             Self::Questions(_) => ToolName::AskUserQuestion,
             Self::SendMessage(_) => ToolName::Warte(WarteTool::SendMessage),
             Self::ListSessions(_) => ToolName::Warte(WarteTool::ListSessions),
+            Self::CheckMessages(_) => ToolName::Warte(WarteTool::CheckMessages),
             Self::StartSession(_) => ToolName::Warte(WarteTool::StartSession),
         }
     }
@@ -307,6 +313,7 @@ impl KnownCall {
             Self::Questions(input) => serde_json::to_value(input),
             Self::SendMessage(input) => serde_json::to_value(input),
             Self::ListSessions(input) => serde_json::to_value(input),
+            Self::CheckMessages(input) => serde_json::to_value(input),
             Self::StartSession(input) => serde_json::to_value(input),
         }
     }

@@ -388,19 +388,37 @@ fn UserBubble(entry: Entry) -> Element {
     }
 }
 
-/// A message another session sent this one: on Claude's side, as Claude is the one it is for,
+/// A message another session sent this one: on the agent's side, as it is the one it is for,
 /// with who sent it above it, so it isn't taken for something the user wrote.
 #[component]
 fn PeerBubble(entry: Entry) -> Element {
+    let cancelled_class = if entry.delivery == DeliveryState::Cancelled {
+        "cancelled"
+    } else {
+        ""
+    };
+    let delivery_meta = match entry.delivery {
+        DeliveryState::None => None,
+        DeliveryState::Waiting => Some((Lucide::Clock, "Sending…", "waiting")),
+        DeliveryState::Queued => Some((Lucide::Clock, "Queued", "queued")),
+        DeliveryState::Seen => Some((Lucide::Check, "Seen", "seen")),
+        DeliveryState::Cancelled => Some((Lucide::CircleSlash, "Cancelled", "cancelled")),
+    };
     rsx! {
         div { class: "lane peer-row",
-            div { class: "bubble peer",
+            div { class: "bubble peer {cancelled_class}",
                 div { class: "peer-sender",
                     Icon { icon: Lucide::MessagesSquare, class: "small" }
                     span { "Message from {entry.sender}" }
                 }
                 div { class: "{cjk_class(&entry.cjk)}", lang: text::lang(&entry.cjk),
                     Text { text: entry.body }
+                }
+            }
+            if let Some((icon, label, state_class)) = delivery_meta {
+                div { class: "peer-delivery {state_class}",
+                    Icon { icon }
+                    span { "{label}" }
                 }
             }
         }

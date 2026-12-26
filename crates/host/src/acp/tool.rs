@@ -32,6 +32,7 @@ pub(super) enum Request {
         message: String,
     },
     List,
+    CheckMessages,
     StartSession {
         backend: Backend,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +58,7 @@ pub(super) struct Answer {
 enum ToolName {
     SendMessage,
     ListSessions,
+    CheckMessages,
     StartSession,
 }
 
@@ -199,7 +201,9 @@ fn listing(allow_spawn: bool, installed: &[Backend]) -> Listing {
             name: ToolName::SendMessage,
             description: "Send a message to another agent session on this computer (a Claude \
                 Code session, say), by the name list_sessions gives it or the name a message came \
-                from. The answer, if any, arrives later as a new message in this conversation."
+                from. The answer, if any, arrives as a new message once this turn ends (or via \
+                check_messages while working). If you are waiting for a reply, end your turn \
+                after sending."
                 .to_owned(),
             input_schema: Schema::Object {
                 properties: BTreeMap::from([
@@ -228,6 +232,22 @@ fn listing(allow_spawn: bool, installed: &[Backend]) -> Listing {
                 read_only_hint: true,
                 destructive_hint: false,
                 idempotent_hint: true,
+                open_world_hint: false,
+            },
+        },
+        ToolListing {
+            name: ToolName::CheckMessages,
+            description: "Check for incoming messages from other agent sessions that arrived \
+                while this turn is running, returning any that are waiting."
+                .to_owned(),
+            input_schema: Schema::Object {
+                properties: BTreeMap::new(),
+                required: Vec::new(),
+            },
+            annotations: ToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: false,
                 open_world_hint: false,
             },
         },
@@ -377,6 +397,7 @@ fn called(socket: &std::path::Path, params: Value, allow_spawn: bool) -> Answer 
             }
         }
         mcp::CalledTool::ListSessions => Request::List,
+        mcp::CalledTool::CheckMessages => Request::CheckMessages,
         mcp::CalledTool::StartSession => {
             if !allow_spawn {
                 return Answer {
@@ -537,8 +558,8 @@ mod tests {
         );
         assert!(nested_spawn.error);
         assert!(nested_spawn.text.contains("cannot start further sessions"));
-        assert_eq!(listing(true, &Backend::ALL).tools.len(), 3);
-        assert_eq!(listing(false, &Backend::ALL).tools.len(), 2);
+        assert_eq!(listing(true, &Backend::ALL).tools.len(), 4);
+        assert_eq!(listing(false, &Backend::ALL).tools.len(), 3);
     }
 
     #[test]
@@ -546,7 +567,7 @@ mod tests {
         let listed = serde_json::to_value(listing(true, &[Backend::Claude, Backend::Opencode]))
             .expect("a listing");
         let backend = listed
-            .pointer("/tools/2/inputSchema/properties/backend")
+            .pointer("/tools/3/inputSchema/properties/backend")
             .expect("backend schema");
         assert_eq!(
             backend.get("enum"),
@@ -558,8 +579,8 @@ mod tests {
                 "The program to run, one of those installed: claude, opencode."
             ))
         );
-        // list_sessions advertises readOnlyHint without destructiveHint so agy 1.6.0+ Auto mode
-        // can approve it natively; write/spawn tools stay non-read-only.
+        // list_sessions and check_messages advertise readOnlyHint without destructiveHint so
+        // auto modes can approve them natively; write/spawn tools stay non-read-only.
         assert_eq!(
             listed.pointer("/tools/1/annotations/readOnlyHint"),
             Some(&serde_json::json!(true))
@@ -569,11 +590,19 @@ mod tests {
             Some(&serde_json::json!(false))
         );
         assert_eq!(
+            listed.pointer("/tools/2/annotations/readOnlyHint"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            listed.pointer("/tools/2/annotations/destructiveHint"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
             listed.pointer("/tools/0/annotations/readOnlyHint"),
             Some(&serde_json::json!(false))
         );
         assert_eq!(
-            listed.pointer("/tools/2/annotations/readOnlyHint"),
+            listed.pointer("/tools/3/annotations/readOnlyHint"),
             Some(&serde_json::json!(false))
         );
     }
@@ -589,6 +618,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Request>(r#"{"call":"list"}"#).expect("a list"),
             Request::List
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"call":"check_messages"}"#).expect("a check"),
+            Request::CheckMessages
         );
         let start = Request::StartSession {
             backend: Backend::Opencode,

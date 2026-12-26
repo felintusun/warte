@@ -276,6 +276,15 @@ pub(super) fn list_sessions(call: &Describing, view: &mut ToolView) {
     }
 }
 
+/// Warte's mid-turn check for queued peer messages.
+pub(super) fn check_messages(call: &Describing, view: &mut ToolView) {
+    view.title = "check_messages".to_owned();
+    view.summary = format!("warte  {}", compact(call.input, 120));
+    if call.full {
+        view.detail = pretty(call.input);
+    }
+}
+
 /// Starting a new session with Warte's tool.
 pub(super) fn start_session(call: &Describing, view: &mut ToolView) {
     view.summary_reads_as = Writing::Prose;

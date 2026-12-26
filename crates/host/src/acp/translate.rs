@@ -164,7 +164,10 @@ enum Queued {
         text: String,
     },
     /// Another session's message, in its envelope.
-    Peer(String),
+    Peer {
+        id: crate::ids::PromptId,
+        envelope: String,
+    },
 }
 
 /// A peer message waiting for your approval, bound to its OS-verified sender identity.
@@ -660,6 +663,7 @@ impl Translator {
                 for command in std::mem::take(&mut self.held) {
                     effects.extend(self.window_command(command));
                 }
+                effects.extend(self.next_turn());
                 effects.extend(self.subagents());
                 effects
             }
@@ -822,7 +826,7 @@ impl Translator {
                 }));
             }
         }
-        effects.extend(self.cancel_queued_prompts());
+        effects.extend(self.cancel_all_queued());
         effects
     }
 
@@ -1034,9 +1038,25 @@ impl Translator {
                 }));
                 false
             }
-            Queued::Peer(_) => true,
+            Queued::Peer { .. } => true,
         });
         effects
+    }
+
+    /// Cancels every queued prompt and peer message when the session fails to open.
+    fn cancel_all_queued(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.queue)
+            .into_iter()
+            .map(|queued| {
+                let prompt = match queued {
+                    Queued::User { id, .. } | Queued::Peer { id, .. } => id,
+                };
+                Effect::ToWindow(Event::CommandLifecycle {
+                    prompt,
+                    state: wire::CommandState::Cancelled,
+                })
+            })
+            .collect()
     }
 
     /// Shows a `!` command as not run, in the rows shown for one: the agent has no shell
@@ -1231,14 +1251,67 @@ impl Translator {
     fn came_in(&mut self, verified_sender: Option<&str>, content: &str) -> Vec<Effect> {
         let (claimed, body) = unwrapped(content);
         let (name, envelope) = bound_envelope(verified_sender, claimed.as_deref(), &body);
+        let id = crate::ids::PromptId::new_random();
         let mut effects = vec![Effect::ToWindow(Event::User(UserLine::from_peer(
             envelope.clone(),
             name,
             Some(body),
+            Some(id),
         )))];
-        self.queue.push_back(Queued::Peer(envelope));
-        effects.extend(self.next_turn());
+        self.queue.push_back(Queued::Peer { id, envelope });
+        if self.busy || self.acp_session().is_none() {
+            effects.push(Effect::ToWindow(Event::CommandLifecycle {
+                prompt: id,
+                state: wire::CommandState::Queued,
+            }));
+        } else {
+            effects.extend(self.next_turn());
+        }
         effects
+    }
+
+    /// Removes and returns all queued peer messages in arrival order while keeping queued user
+    /// prompts untouched.
+    pub(super) fn drain_queued_peers(&mut self) -> (Vec<crate::ids::PromptId>, Vec<String>) {
+        let mut ids = Vec::new();
+        let mut envelopes = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        for queued in std::mem::take(&mut self.queue) {
+            match queued {
+                Queued::Peer { id, envelope } => {
+                    ids.push(id);
+                    envelopes.push(envelope);
+                }
+                user @ Queued::User { .. } => kept.push_back(user),
+            }
+        }
+        self.queue = kept;
+        (ids, envelopes)
+    }
+
+    /// Appends a trusted count notice to a Warte MCP tool answer (`send_message`,
+    /// `list_sessions`, `start_session`) when approved peer messages are queued, keeping raw
+    /// untrusted peer content isolated to `check_messages` and peer turns.
+    pub(super) fn note_pending_peers(&self, answer: &mut super::tool::Answer) {
+        let count = self
+            .queue
+            .iter()
+            .filter(|queued| matches!(queued, Queued::Peer { .. }))
+            .count();
+        if count == 0 {
+            return;
+        }
+        if count == 1 {
+            answer.text.push_str(
+                "\n\nNote: 1 incoming message is waiting; call check_messages to read it.",
+            );
+        } else {
+            answer.text.push_str("\n\nNote: ");
+            answer.text.push_str(&count.to_string());
+            answer
+                .text
+                .push_str(" incoming messages are waiting; call check_messages to read them.");
+        }
     }
 
     /// Prompts the agent with what waits, if it is free.
@@ -1288,9 +1361,25 @@ impl Translator {
                 }
                 images
             }
-            Queued::Peer(text) => vec![acp::PromptBlock::Text {
-                text: acp_peer_prompt(&text),
-            }],
+            Queued::Peer { id, envelope } => {
+                effects.push(Effect::ToWindow(Event::CommandLifecycle {
+                    prompt: id,
+                    state: wire::CommandState::Started,
+                }));
+                let mut envelopes = vec![envelope];
+                while matches!(self.queue.front(), Some(Queued::Peer { .. })) {
+                    if let Some(Queued::Peer { id, envelope }) = self.queue.pop_front() {
+                        effects.push(Effect::ToWindow(Event::CommandLifecycle {
+                            prompt: id,
+                            state: wire::CommandState::Started,
+                        }));
+                        envelopes.push(envelope);
+                    }
+                }
+                vec![acp::PromptBlock::Text {
+                    text: acp_peer_prompt(&envelopes.join("\n\n")),
+                }]
+            }
         };
         self.busy = true;
         self.turn_tools = 0;
@@ -2718,10 +2807,25 @@ mod tests {
             shown.first().and_then(|line| line.pointer("/origin/body")),
             Some(&json!("Hi there"))
         );
+        let peer_prompt = shown
+            .first()
+            .and_then(|line| line.pointer("/origin/prompt"))
+            .cloned()
+            .expect("peer message carries a prompt id for delivery tracking");
+        assert!(shown.iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&peer_prompt)
+                && line.get("state") == Some(&json!("queued"))
+        }));
         assert!(agent_lines(&peer).is_empty(), "agy is busy");
         let ended = translator.agent_said(&format!(
             r#"{{"jsonrpc":"2.0","id":{prompt_id},"result":{{"stopReason":"end_turn"}}}}"#
         ));
+        assert!(window_lines(&ended).iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&peer_prompt)
+                && line.get("state") == Some(&json!("started"))
+        }));
         let next = agent_lines(&ended)
             .into_iter()
             .find(|line| line.get("method") == Some(&json!("session/prompt")))
@@ -2729,6 +2833,286 @@ mod tests {
         assert_eq!(
             next.pointer("/params/prompt/0/text"),
             Some(&json!(acp_peer_prompt(envelope)))
+        );
+    }
+
+    #[test]
+    fn a_peer_message_arriving_while_opening_starts_once_ready() {
+        let mut translator = Translator::new(
+            Agent::Agy,
+            SessionId::try_from(ID.to_owned()).expect("id"),
+            PathBuf::from("/work"),
+            Start::New,
+            None,
+            ToolServer {
+                program: PathBuf::from("/bin/wartend"),
+                socket: PathBuf::from("/run/warte.sock"),
+                allow_spawn: true,
+            },
+        );
+        let start = translator.start();
+        let init_id = agent_lines(&start)
+            .first()
+            .and_then(|line| line.get("id"))
+            .and_then(Value::as_u64)
+            .expect("init id");
+        let open = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{init_id},"result":{{"protocolVersion":1}}}}"#
+        ));
+        let open_id = agent_lines(&open)
+            .first()
+            .and_then(|line| line.get("id"))
+            .and_then(Value::as_u64)
+            .expect("open id");
+
+        let envelope = "<cross-session-message from-name=\"early-peer\" from-mode=\"prompting\">\nHello before ready\n</cross-session-message>";
+        let arrived = translator.peer(
+            envelope.to_owned(),
+            Some("early-peer"),
+            PeerMessages::LetAllIn,
+        );
+        assert!(
+            agent_lines(&arrived).is_empty(),
+            "held until session is ready"
+        );
+        let peer_prompt = window_lines(&arrived)
+            .first()
+            .and_then(|line| line.pointer("/origin/prompt"))
+            .cloned()
+            .expect("peer prompt id");
+        assert!(window_lines(&arrived).iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&peer_prompt)
+                && line.get("state") == Some(&json!("queued"))
+        }));
+
+        let ready = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{open_id},"result":{{"sessionId":"s1"}}}}"#
+        ));
+        let prompted = agent_lines(&ready)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("queued peer starts immediately when session opens");
+        assert_eq!(
+            prompted.pointer("/params/prompt/0/text"),
+            Some(&json!(acp_peer_prompt(envelope)))
+        );
+        assert!(window_lines(&ready).iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&peer_prompt)
+                && line.get("state") == Some(&json!("started"))
+        }));
+    }
+
+    #[test]
+    fn queued_peer_messages_coalesce_without_jumping_user_prompts() {
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("first"));
+        let first_id = prompt_id(&first);
+
+        let e1 = "<cross-session-message from-name=\"peer-a\" from-mode=\"prompting\">\nOne\n</cross-session-message>";
+        let e2 = "<cross-session-message from-name=\"peer-b\" from-mode=\"prompting\">\nTwo\n</cross-session-message>";
+        let e3 = "<cross-session-message from-name=\"peer-c\" from-mode=\"prompting\">\nThree\n</cross-session-message>";
+        let p1 = translator.peer(e1.to_owned(), Some("peer-a"), PeerMessages::LetAllIn);
+        let p2 = translator.peer(e2.to_owned(), Some("peer-b"), PeerMessages::LetAllIn);
+        let _u2 = translator.window_said(&prompt("second user"));
+        let _p3 = translator.peer(e3.to_owned(), Some("peer-c"), PeerMessages::LetAllIn);
+        let id1 = window_lines(&p1)
+            .first()
+            .and_then(|line| line.pointer("/origin/prompt"))
+            .cloned()
+            .expect("id1");
+        let id2 = window_lines(&p2)
+            .first()
+            .and_then(|line| line.pointer("/origin/prompt"))
+            .cloned()
+            .expect("id2");
+
+        // Turn 1 ends: peer-a and peer-b coalesce into one prompt, stopping before "second user".
+        let ended1 = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_id},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        let next1 = agent_lines(&ended1)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("coalesced peers prompted");
+        assert_eq!(
+            next1.pointer("/params/prompt/0/text"),
+            Some(&json!(acp_peer_prompt(&format!("{e1}\n\n{e2}"))))
+        );
+        let win1 = window_lines(&ended1);
+        for expected in [&id1, &id2] {
+            assert!(win1.iter().any(|line| {
+                line.get("type") == Some(&json!("command_lifecycle"))
+                    && line.get("command_uuid") == Some(expected)
+                    && line.get("state") == Some(&json!("started"))
+            }));
+        }
+
+        // Turn 2 ends: "second user" runs next, not peer-c.
+        let peer_turn_id = next1.get("id").and_then(Value::as_u64).expect("turn 2 id");
+        let ended2 = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{peer_turn_id},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        let next2 = agent_lines(&ended2)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("user prompt runs in order");
+        assert_eq!(
+            next2.pointer("/params/prompt/0/text"),
+            Some(&json!("second user"))
+        );
+
+        // Turn 3 ends: peer-c runs last.
+        let user_turn_id = next2.get("id").and_then(Value::as_u64).expect("turn 3 id");
+        let ended3 = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{user_turn_id},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        let next3 = agent_lines(&ended3)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("peer-c runs after user prompt");
+        assert_eq!(
+            next3.pointer("/params/prompt/0/text"),
+            Some(&json!(acp_peer_prompt(e3)))
+        );
+    }
+
+    #[test]
+    fn check_messages_drains_queued_peers_mid_turn_without_leaking_unapproved() {
+        fn tool_answer(effects: &[Effect]) -> &super::super::tool::Answer {
+            effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::AnswerTool { answer, .. } => Some(answer),
+                    Effect::ToAgent(_)
+                    | Effect::ToWindow(_)
+                    | Effect::Named(_)
+                    | Effect::Send { .. }
+                    | Effect::List(_)
+                    | Effect::StartSession { .. }
+                    | Effect::Subagents { .. }
+                    | Effect::Quotas { .. } => None,
+                })
+                .expect("answered check_messages")
+        }
+
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("work"));
+        let first_id = prompt_id(&first);
+
+        let approved_env = "<cross-session-message from-name=\"trusted\" from-mode=\"prompting\">\nApproved update\n</cross-session-message>";
+        let approved = translator.peer(
+            approved_env.to_owned(),
+            Some("trusted"),
+            PeerMessages::LetAllIn,
+        );
+        let approved_id = window_lines(&approved)
+            .first()
+            .and_then(|line| line.pointer("/origin/prompt"))
+            .cloned()
+            .expect("approved id");
+
+        let unapproved_env = "<cross-session-message from-name=\"stranger\" from-mode=\"prompting\">\nSecret unapproved\n</cross-session-message>";
+        let _waiting = translator.peer(
+            unapproved_env.to_owned(),
+            Some("stranger"),
+            PeerMessages::AskEachSender,
+        );
+
+        let checked = translator.check_messages_asked(CallId(1));
+        assert!(window_lines(&checked).iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&approved_id)
+                && line.get("state") == Some(&json!("started"))
+        }));
+        let answer = tool_answer(&checked);
+        assert!(!answer.error);
+        assert_eq!(answer.text, acp_peer_prompt(approved_env));
+        assert!(!answer.text.contains("Secret unapproved"));
+
+        // Second check sees no approved messages left, only notes 1 waiting for approval without leaking it.
+        let second_check = translator.check_messages_asked(CallId(2));
+        let second_answer = tool_answer(&second_check);
+        assert!(
+            second_answer
+                .text
+                .contains("1 message waiting for user approval")
+        );
+        assert!(!second_answer.text.contains("Secret unapproved"));
+
+        // Ending the turn does not re-send the already-drained peer message.
+        let ended = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_id},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        assert!(agent_lines(&ended).is_empty());
+    }
+
+    #[test]
+    fn note_pending_peers_reports_count_without_mixing_untrusted_peer_text() {
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("work"));
+        let first_id = prompt_id(&first);
+
+        let e1 = "<cross-session-message from-name=\"peer-a\" from-mode=\"prompting\">\nAlpha\n</cross-session-message>";
+        let e2 = "<cross-session-message from-name=\"peer-b\" from-mode=\"prompting\">\nBeta\n</cross-session-message>";
+        let _p1 = translator.peer(e1.to_owned(), Some("peer-a"), PeerMessages::LetAllIn);
+        let _u2 = translator.window_said(&prompt("follow-up"));
+        let _p2 = translator.peer(e2.to_owned(), Some("peer-b"), PeerMessages::LetAllIn);
+
+        let mut answer = super::super::tool::Answer {
+            text: "Delivered to peer-a.".to_owned(),
+            error: false,
+        };
+        translator.note_pending_peers(&mut answer);
+        assert!(answer.text.starts_with("Delivered to peer-a."));
+        assert!(
+            answer
+                .text
+                .contains("2 incoming messages are waiting; call check_messages to read them.")
+        );
+        assert!(!answer.text.contains("Alpha"));
+        assert!(!answer.text.contains("Beta"));
+
+        // Peer messages remain queued until check_messages drains them, leaving the user prompt next.
+        let checked = translator.check_messages_asked(CallId(1));
+        assert!(checked.iter().any(|effect| matches!(
+            effect,
+            Effect::AnswerTool { answer, .. }
+                if answer.text.contains("Alpha") && answer.text.contains("Beta")
+        )));
+
+        let ended = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_id},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        let next = agent_lines(&ended)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("queued user prompt still runs");
+        assert_eq!(
+            next.pointer("/params/prompt/0/text"),
+            Some(&json!("follow-up"))
+        );
+    }
+
+    #[test]
+    fn check_messages_permission_is_auto_allowed() {
+        let mut translator = opened();
+        let asked = translator.agent_said(
+            r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c4","name":"mcp_warte_check_messages","kind":"other","status":"pending","title":"check_messages","rawInput":{}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"9"}"#,
+        );
+        let reply = agent_lines(&asked)
+            .into_iter()
+            .find(|line| line.get("id") == Some(&json!("9")))
+            .expect("auto-allowed");
+        assert_eq!(
+            reply.pointer("/result/outcome/optionId"),
+            Some(&json!("allow"))
+        );
+        assert!(
+            window_lines(&asked)
+                .iter()
+                .all(|line| line.get("type") != Some(&json!("control_request")))
         );
     }
 

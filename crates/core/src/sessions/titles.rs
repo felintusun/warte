@@ -93,7 +93,7 @@ pub(super) fn summary(path: &Path) -> Option<Summary> {
         .find_map(|line| match serde_json::from_str(&line) {
             Ok(TranscriptLine::User {
                 is_sidechain: false,
-                origin: Some(MessageOrigin::Peer { name, body }),
+                origin: Some(MessageOrigin::Peer { name, body, .. }),
                 ..
             }) => Some(peer_title(name.as_deref(), body.as_deref())),
             Ok(TranscriptLine::User {

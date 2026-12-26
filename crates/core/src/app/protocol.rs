@@ -190,8 +190,10 @@ impl<F: Frontend> App<F> {
                 options,
             } => self.ask_acp(request_id, tool_use_id, call, options),
             agent::Event::User(line) => match line.sender() {
-                Sender::Peer { name, body } => {
-                    self.pane.chat.peer_message(&line.message, name, body)
+                Sender::Peer { name, body, prompt } => {
+                    self.pane
+                        .chat
+                        .peer_message(&line.message, name, body, prompt)
                 }
                 Sender::Replayed => {}
                 Sender::Synthetic(text) => self.pane.chat.synthetic(text),

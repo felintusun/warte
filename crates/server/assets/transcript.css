@@ -67,21 +67,23 @@
 
 /* The user's messages, and other sessions'. */
 .user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-.peer-row { display: flex; justify-content: flex-start; }
+.peer-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .bubble {
     max-width: 85%; box-sizing: border-box; border-radius: var(--bubble-radius);
     padding: 10px var(--space-l); font-size: var(--message); line-height: 1.5; min-width: 0;
 }
 .bubble .cjk, .bubble.cjk { line-height: 1.75; }
 .bubble.user { background: var(--bubble); }
-.bubble.user.cancelled { opacity: 0.55; }
-.user-delivery {
+.bubble.user.cancelled, .bubble.peer.cancelled { opacity: 0.55; }
+.user-delivery, .peer-delivery {
     display: inline-flex; align-items: center; gap: var(--space-xs);
-    padding-right: var(--space-xs); font-size: var(--caption); color: var(--text-faint);
+    font-size: var(--caption); color: var(--text-faint);
 }
-.user-delivery.queued { color: var(--warning-text); }
-.user-delivery.waiting { color: var(--text-tertiary); }
-.user-delivery .icon { width: 12px; height: 12px; }
+.user-delivery { padding-right: var(--space-xs); }
+.peer-delivery { padding-left: var(--space-xs); }
+.user-delivery.queued, .peer-delivery.queued { color: var(--warning-text); }
+.user-delivery.waiting, .peer-delivery.waiting { color: var(--text-tertiary); }
+.user-delivery .icon, .peer-delivery .icon { width: 12px; height: 12px; }
 .queued-dock {
     border-radius: var(--radius-l); border: 1px solid var(--divider); background: var(--card);
     padding: var(--space-s) var(--space-m); display: flex; flex-direction: column; gap: var(--space-xs);

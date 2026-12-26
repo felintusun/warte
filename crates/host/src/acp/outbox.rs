@@ -108,7 +108,8 @@ impl Outcome {
             Self::Sent(to) => (
                 format!(
                     "Delivered to {to}. An answer, if it gives one, arrives as a message to this \
-                     session."
+                     session once this turn ends (or via check_messages while working). If you are \
+                     waiting for the reply, end your turn now."
                 ),
                 false,
             ),

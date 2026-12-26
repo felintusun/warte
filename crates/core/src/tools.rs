@@ -98,6 +98,7 @@ pub fn describe(name: &ToolName, input: &Value, cwd: &Path, depth: Depth) -> Too
         ToolName::Warte(WarteTool::SendMessage) => cards::warte_message,
         ToolName::Warte(WarteTool::IncomingMessage) => cards::incoming_message,
         ToolName::Warte(WarteTool::ListSessions) => cards::list_sessions,
+        ToolName::Warte(WarteTool::CheckMessages) => cards::check_messages,
         ToolName::Warte(WarteTool::StartSession) => cards::start_session,
         ToolName::Other(tool) if tool.starts_with("mcp__") => cards::mcp,
         ToolName::BashOutput

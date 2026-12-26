@@ -210,7 +210,9 @@ impl Translator {
         // as a Claude Code session's messages do.
         if matches!(
             name,
-            ToolName::Warte(WarteTool::SendMessage | WarteTool::ListSessions)
+            ToolName::Warte(
+                WarteTool::SendMessage | WarteTool::ListSessions | WarteTool::CheckMessages
+            )
         ) {
             let outcome = outcome_of(&asked.options, OptionKind::AllowOnce);
             effects.push(Self::answer(

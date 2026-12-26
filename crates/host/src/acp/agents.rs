@@ -7,7 +7,8 @@ use tokio::process::Child;
 
 use crate::external::acp::{AgyArguments, AgyQuestion, RpcError, SwarmAction, ToolCall};
 use crate::external::tool_input::{
-    AgentInput, KnownCall, ListSessionsInput, SendMessageInput, StartSessionInput,
+    AgentInput, CheckMessagesInput, KnownCall, ListSessionsInput, SendMessageInput,
+    StartSessionInput,
 };
 use crate::external::wire::{Question, QuestionOption, Questions};
 
@@ -15,6 +16,8 @@ use crate::external::wire::{Question, QuestionOption, Questions};
 const AGY_SEND: &str = "mcp_warte_send_message";
 /// Warte's tool listing the sessions, as agy names it.
 const AGY_LIST: &str = "mcp_warte_list_sessions";
+/// Warte's tool checking queued peer messages mid-turn, as agy names it.
+const AGY_CHECK: &str = "mcp_warte_check_messages";
 /// Warte's tool starting a new session, as agy names it.
 const AGY_START: &str = "mcp_warte_start_session";
 
@@ -134,6 +137,7 @@ impl Agent {
                         message: given.message.unwrap_or_default(),
                     })),
                     AGY_LIST => Some(KnownCall::ListSessions(ListSessionsInput {})),
+                    AGY_CHECK => Some(KnownCall::CheckMessages(CheckMessagesInput {})),
                     AGY_START => given.backend.map(|backend| {
                         KnownCall::StartSession(StartSessionInput {
                             backend,

@@ -24,6 +24,8 @@ use crate::sessions::{ClaudeHome, LiveStatus, MessagingName};
 
 /// The most a peer may post on one connection.
 const POSTED_BYTES: u64 = 1024 * 1024;
+/// Maximum distinct messages accepted from a single inbox connection.
+const MAX_POSTS_PER_CONNECTION: usize = 16;
 /// Random bytes in a token, as Claude Code makes them (hex-encoded, 32 characters).
 const TOKEN_BYTES: usize = 16;
 /// Random bytes in a Windows inbox's name, as Claude Code 2.1.329 names its own:
@@ -390,7 +392,15 @@ async fn read_posted(
         tracing::warn!("a peer that didn't authenticate");
         return;
     }
+    let mut received = 0_usize;
     while let Ok(Some(line)) = lines.next_line().await {
+        if received >= MAX_POSTS_PER_CONNECTION {
+            tracing::warn!(
+                limit = MAX_POSTS_PER_CONNECTION,
+                "a peer exceeded the per-connection message limit: remaining lines dropped"
+            );
+            return;
+        }
         let message = match serde_json::from_str::<InboxLine>(&line) {
             Ok(InboxLine::User { message }) => message,
             Ok(InboxLine::Auth { .. } | InboxLine::Other) => continue,
@@ -402,6 +412,7 @@ async fn read_posted(
         let Some(text) = message.into_text() else {
             continue;
         };
+        received += 1;
         if posted
             .send(IncomingPost {
                 content: text,
@@ -521,6 +532,34 @@ mod tests {
     #[cfg(windows)]
     fn hex_of(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_posted_caps_messages_per_connection() {
+        use std::fmt::Write as _;
+
+        let mut wire = String::from("{\"type\":\"auth\",\"token\":\"secret\"}\n");
+        for i in 0..(MAX_POSTS_PER_CONNECTION + 5) {
+            writeln!(
+                wire,
+                "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"msg-{i}\"}}}}"
+            )
+            .expect("write to String");
+        }
+        let (tx, mut rx) = mpsc::channel(MAX_POSTS_PER_CONNECTION + 10);
+        read_posted(
+            wire.as_bytes(),
+            Token(Zeroizing::new("secret".to_owned())),
+            Some("peer-a".to_owned()),
+            tx,
+        )
+        .await;
+        let mut got = Vec::new();
+        while let Ok(post) = rx.try_recv() {
+            got.push(post.content);
+        }
+        assert_eq!(got.len(), MAX_POSTS_PER_CONNECTION);
+        assert_eq!(got.first().map(String::as_str), Some("msg-0"));
     }
 
     #[cfg(unix)]

@@ -512,16 +512,21 @@ impl UserLine {
         }
     }
 
-    /// Makes another session's message: `content` in its envelope, the sender's `name`, and
-    /// the `body` without the envelope.
-    pub fn from_peer(content: String, name: Option<String>, body: Option<String>) -> Self {
+    /// Makes another session's message: `content` in its envelope, the sender's `name`,
+    /// the `body` without the envelope, and an optional `prompt` id for tracking queued delivery.
+    pub fn from_peer(
+        content: String,
+        name: Option<String>,
+        body: Option<String>,
+        prompt: Option<PromptId>,
+    ) -> Self {
         Self {
             message: UserMessage {
                 content: UserContent::Text(content),
             },
             is_replay: true,
             is_synthetic: false,
-            origin: Some(MessageOrigin::Peer { name, body }),
+            origin: Some(MessageOrigin::Peer { name, body, prompt }),
         }
     }
 }
@@ -539,6 +544,8 @@ pub enum MessageOrigin {
         name: Option<String>,
         #[serde(default)]
         body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<PromptId>,
     },
     #[serde(other)]
     Other,
@@ -551,6 +558,7 @@ pub enum Sender<'a> {
     Peer {
         name: Option<&'a str>,
         body: Option<&'a str>,
+        prompt: Option<PromptId>,
     },
     /// A message Claude Code took in, echoed: the window's own, shown as it was sent, or a
     /// background task's notice, which the task list shows.
@@ -565,9 +573,10 @@ pub enum Sender<'a> {
 impl UserLine {
     pub fn sender(&self) -> Sender<'_> {
         match (&self.origin, self.is_replay) {
-            (Some(MessageOrigin::Peer { name, body }), _) => Sender::Peer {
+            (Some(MessageOrigin::Peer { name, body, prompt }), _) => Sender::Peer {
                 name: name.as_deref(),
                 body: body.as_deref(),
+                prompt: *prompt,
             },
             // A `!` command's rows come marked as replays, but nothing else shows them.
             (Some(MessageOrigin::Other) | None, true) if !self.is_shell_row() => Sender::Replayed,
@@ -2226,6 +2235,7 @@ mod tests {
             Sender::Peer {
                 name: Some("replay-tester"),
                 body: Some("Reply with pong"),
+                prompt: None,
             }
         );
         let bare = user_line(json!({
@@ -2239,6 +2249,7 @@ mod tests {
             Sender::Peer {
                 name: None,
                 body: None,
+                prompt: None,
             }
         );
         let own = user_line(json!({

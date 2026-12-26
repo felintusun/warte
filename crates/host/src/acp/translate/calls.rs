@@ -10,7 +10,8 @@ use crate::external::acp::{
     ToolStatus,
 };
 use crate::external::tool_input::{
-    AgentInput, KnownCall, ListSessionsInput, SendMessageInput, StartSessionInput,
+    AgentInput, CheckMessagesInput, KnownCall, ListSessionsInput, SendMessageInput,
+    StartSessionInput,
 };
 use crate::external::wire::{
     ContentBlock, DENIED, Question, QuestionOption, Questions, ToolName, UserContent, UserLine,
@@ -67,6 +68,39 @@ impl Translator {
             self.calls.insert(call, id);
         }
         vec![Effect::List(call)]
+    }
+
+    /// Checks for queued peer messages mid-turn and drains any already-approved ones immediately.
+    pub(in crate::acp) fn check_messages_asked(&mut self, call: CallId) -> Vec<Effect> {
+        if let Some(id) = self.open_call(&ToolName::Warte(WarteTool::CheckMessages)) {
+            self.calls.insert(call, id);
+        }
+        let (ids, envelopes) = self.drain_queued_peers();
+        let mut effects = Vec::new();
+        let text = if !envelopes.is_empty() {
+            for prompt in ids {
+                effects.push(Effect::ToWindow(Event::CommandLifecycle {
+                    prompt,
+                    state: crate::external::wire::CommandState::Started,
+                }));
+            }
+            crate::acp::outbox::acp_peer_prompt(&envelopes.join("\n\n"))
+        } else if !self.waiting.is_empty() {
+            let count = self.waiting.len();
+            if count == 1 {
+                "No incoming messages ready yet (1 message waiting for user approval).".to_owned()
+            } else {
+                format!(
+                    "No incoming messages ready yet ({count} messages waiting for user approval)."
+                )
+            }
+        } else {
+            "No incoming messages waiting.".to_owned()
+        };
+        let answer = crate::acp::tool::Answer { text, error: false };
+        self.tool_told(call, &answer);
+        effects.push(Effect::AnswerTool { call, answer });
+        effects
     }
 
     /// Starts a new detached session in wartend for the agent's tool.
@@ -468,6 +502,10 @@ fn opencode_extra_tool(name: &str, call: &ToolCall, raw: &Value) -> Option<(Tool
         )),
         "warte_list_sessions" | "mcp__warte__list_sessions" => Some(as_known(
             &KnownCall::ListSessions(ListSessionsInput {}),
+            raw.clone(),
+        )),
+        "warte_check_messages" | "mcp__warte__check_messages" => Some(as_known(
+            &KnownCall::CheckMessages(CheckMessagesInput {}),
             raw.clone(),
         )),
         "warte_start_session" | "mcp__warte__start_session" => given.backend.map(|backend| {
