@@ -712,8 +712,8 @@ pub(super) struct Scratch(PathBuf);
 impl Scratch {
     pub(super) fn new(test: &str) -> Self {
         let folder =
-            std::env::temp_dir().join(format!("warte-devices-{}-{test}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("a scratch folder");
+            std::env::temp_dir().join(format!("warte-devices-{test}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).expect("a scratch folder");
         Self(folder)
     }
 
