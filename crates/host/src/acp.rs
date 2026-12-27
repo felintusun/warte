@@ -1,6 +1,7 @@
 //! The ACP adapter (`wartend --agy-adapter`): runs agy or opencode over the Agent Client
 //! Protocol for the daemon, in place of `claude`, with the session's inbox for other sessions.
 
+pub(crate) mod adapter;
 mod agents;
 pub(crate) mod brain;
 mod inbox;
@@ -9,7 +10,6 @@ mod local;
 pub(crate) mod outbox;
 mod quotas;
 mod tool;
-pub(crate) mod translate;
 
 pub(crate) use agents::Agent;
 pub(crate) use listing::{ExternalSession, ListingError, delete_session, list_sessions};
@@ -36,12 +36,12 @@ use crate::provider::{Conversation, FolderConfiguration, Launch, Origin, SignInW
 use crate::sessions::{ClaudeHome, MessagingName, same_repository};
 use crate::settings::{self, PeerMessages};
 use crate::trust;
+use adapter::{Adapter, CallId, Effect, ShellId, Start, ToolServer};
 use agents::on_path;
 use listing::resolve_conversation;
-use local::{Contained, Ending, Own, ToolListener, ToolWrite};
+use local::{Contained, Ending, Own, ToolListener, ToolWrite, spawn_shell};
 use outbox::{Job, Outcome, Places, SendArguments};
 use quotas::quotas;
-use translate::{CallId, Effect, Start, ToolServer, Translator};
 
 /// The first argument that makes this program an ACP session's adapter.
 pub const ADAPTER_FLAG: &str = "--agy-adapter";
@@ -53,6 +53,11 @@ const QUEUE: usize = 256;
 const TOOL_CALL_BYTES: u64 = 1024 * 1024;
 /// How long the agent gets to end once its input closed, before it is killed.
 const GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+/// Maximum stdout/stderr bytes kept per `!` inline shell command (overflow is drained to EOF).
+const MAX_SHELL_OUTPUT: usize = 256 * 1024;
+/// Fixed window after a `!` shell exits to collect buffered stdout/stderr before handing any
+/// pipes still held open by a background child (such as `server &`) to a discard task.
+const SHELL_PIPE_DRAIN: std::time::Duration = std::time::Duration::from_millis(100);
 /// The adapter's command line, as `spawn` writes it.
 #[derive(Debug, clap::Parser)]
 #[command(name = "wartend --agy-adapter", disable_help_flag = true)]
@@ -198,6 +203,12 @@ enum Heard {
     /// peer's messaging name to let in.
     ToolDone(CallId, tool::Answer, Option<String>),
     Quotas(Option<RequestId>, Result<agy::Quotas, QuotaError>),
+    ShellDone {
+        id: ShellId,
+        stdout: String,
+        stderr: String,
+        exit_code: i32,
+    },
 }
 
 async fn adapt(args: Args) -> Result<(), Error> {
@@ -228,7 +239,7 @@ async fn adapt(args: Args) -> Result<(), Error> {
         .map_err(|source| Error::Start(agent, source))?;
     let program = std::env::current_exe().map_err(Error::Program)?;
     let allow_spawn = spawned_by.is_none();
-    let mut translator = Translator::new(
+    let mut adapter = Adapter::new(
         agent,
         id.clone(),
         cwd.clone(),
@@ -240,13 +251,11 @@ async fn adapt(args: Args) -> Result<(), Error> {
             allow_spawn,
         },
     );
-    if agent == Agent::Agy {
-        translator.set_initial_mode(crate::files::agy_startup_mode());
-    }
+    adapter.set_initial_mode(agent.startup_mode());
     if let Some(parent) = spawned_by {
-        translator.let_sender_in(parent);
+        adapter.let_sender_in(parent);
     }
-    translator.set_reply_language(
+    adapter.set_reply_language(
         reply_language
             .as_deref()
             .and_then(crate::tts::SpeechLanguage::from_iso_code),
@@ -282,10 +291,11 @@ async fn adapt(args: Args) -> Result<(), Error> {
         name,
         allow_spawn,
         tasks: Vec::new(),
+        shell: None,
         heard,
     };
-    let started = translator.start();
-    out.carry_out(&mut translator, started).await;
+    let started = adapter.start();
+    out.carry_out(&mut adapter, started).await;
     // Told to end, it ends as when its input closes, and takes its files away.
     let mut ending = Ending::listen().map_err(Error::Runtime)?;
     // Once the window's side closed, when the agent has had its while to end: Cursor's CLI
@@ -310,19 +320,19 @@ async fn adapt(args: Args) -> Result<(), Error> {
             }
             // Tell agents that advertise `session/close` to end the session cleanly (stopping
             // subagents and flushing state) before closing stdin.
-            let closing = translator.closing();
-            out.carry_out(&mut translator, closing).await;
+            let closing = adapter.closing();
+            out.carry_out(&mut adapter, closing).await;
             out.agent = None;
             continue;
         }
         if let Heard::ToolDone(call, mut answer, spawned_peer) = said {
             if let Some(peer) = spawned_peer {
-                translator.let_sender_in(peer);
+                adapter.let_sender_in(peer);
             }
-            translator.note_pending_peers(&mut answer);
-            translator.tool_told(call, &answer);
+            adapter.note_pending_peers(&mut answer);
+            adapter.tool_told(call, &answer);
             out.answer(call, answer).await;
-            out.sync_status(&translator);
+            out.sync_status(&adapter);
             continue;
         }
         if matches!(said, Heard::Window(Some(_)))
@@ -330,14 +340,17 @@ async fn adapt(args: Args) -> Result<(), Error> {
         {
             // Re-read the live speech reply language off the async loop so switching language in
             // Settings applies on the next turn without blocking or clearing on transient errors.
-            translator.set_reply_language(language);
+            adapter.set_reply_language(language);
         }
-        let ControlFlow::Continue(effects) = out.heard(&mut translator, said) else {
+        let ControlFlow::Continue(effects) = out.heard(&mut adapter, said) else {
             break;
         };
-        out.carry_out(&mut translator, effects).await;
+        out.carry_out(&mut adapter, effects).await;
     }
     // Its input closed, the agent ends; one that doesn't within a while is killed.
+    if let Some(handle) = out.shell.take() {
+        handle.abort();
+    }
     drop(out);
     let grace = if waited {
         std::time::Duration::ZERO
@@ -389,10 +402,11 @@ async fn starting(
                 .await
                 .map_err(|source| Error::Listing(agent, source))?
                 .ok_or_else(|| Error::NoConversation(agent, id.clone()))?;
-            let start = match agent {
-                Agent::Agy => Start::Resume(conversation),
+            let start = if agent.resume_replays() {
                 // Their histories Warte doesn't read: `session/load` replays them.
-                Agent::Opencode | Agent::Cursor => Start::ResumeReplay(conversation),
+                Start::ResumeReplay(conversation)
+            } else {
+                Start::Resume(conversation)
             };
             Ok((id, start))
         }
@@ -475,7 +489,7 @@ async fn hear_tool_calls(tools: ToolListener, heard: mpsc::Sender<Heard>) {
     }
 }
 
-/// Where the translator's effects go.
+/// Where the adapter's effects go.
 #[derive(Debug)]
 struct Out {
     window: tokio::io::Stdout,
@@ -498,44 +512,44 @@ struct Out {
     allow_spawn: bool,
     /// The subagents last told to the window.
     tasks: Vec<BackgroundTask>,
+    /// In-flight `!` inline shell task, if any.
+    shell: Option<tokio::task::JoinHandle<()>>,
     /// Where what is asked in the background comes back to the loop.
     heard: mpsc::Sender<Heard>,
 }
 
 impl Out {
-    /// Gives the translator what the loop heard, and returns what it says to do; `Break` once
+    /// Gives the adapter what the loop heard, and returns what it says to do; `Break` once
     /// the agent has ended.
-    fn heard(&mut self, translator: &mut Translator, said: Heard) -> ControlFlow<(), Vec<Effect>> {
+    fn heard(&mut self, adapter: &mut Adapter, said: Heard) -> ControlFlow<(), Vec<Effect>> {
         let effects = match said {
-            Heard::Window(Some(line)) => translator.window_said(&line),
+            Heard::Window(Some(line)) => adapter.window_said(&line),
             Heard::Window(None) => {
                 // The daemon closed the session's input: the agent's goes too, and it ends.
                 self.agent = None;
                 Vec::new()
             }
-            Heard::Agent(Some(line)) => translator.agent_said(&line),
+            Heard::Agent(Some(line)) => adapter.agent_said(&line),
             Heard::Agent(None) => return ControlFlow::Break(()),
             Heard::AgentLog(line) => {
                 eprintln!("{}: {line}", self.program);
                 Vec::new()
             }
             Heard::Peer(post, peer_messages) => {
-                translator.peer(post.content, post.verified_sender.as_deref(), peer_messages)
+                adapter.peer(post.content, post.verified_sender.as_deref(), peer_messages)
             }
             Heard::Tool(call, request, write) => {
                 self.calls.insert(call, write);
                 match request {
-                    tool::Request::Send { to, message } => {
-                        translator.tool_called(call, to, message)
-                    }
-                    tool::Request::List => translator.listing_asked(call),
-                    tool::Request::CheckMessages => translator.check_messages_asked(call),
+                    tool::Request::Send { to, message } => adapter.tool_called(call, to, message),
+                    tool::Request::List => adapter.listing_asked(call),
+                    tool::Request::CheckMessages => adapter.check_messages_asked(call),
                     tool::Request::StartSession {
                         backend,
                         cwd,
                         model,
                         prompt,
-                    } => translator.start_session_asked(
+                    } => adapter.start_session_asked(
                         call,
                         StartSessionInput {
                             backend,
@@ -547,14 +561,20 @@ impl Out {
                 }
             }
             Heard::ToolDone(..) => Vec::new(),
-            Heard::Quotas(request, told) => translator.quotas_told(request, told),
+            Heard::Quotas(request, told) => adapter.quotas_told(request, told),
+            Heard::ShellDone {
+                id,
+                stdout,
+                stderr,
+                exit_code,
+            } => adapter.shell_done(id, &stdout, &stderr, exit_code),
         };
         ControlFlow::Continue(effects)
     }
 
-    /// Does what the translator said. What the tool is answered goes back to the translator,
+    /// Does what the adapter said. What the tool is answered goes back to the adapter,
     /// as the agent tells nothing of an MCP tool's result.
-    async fn carry_out(&mut self, translator: &mut Translator, effects: Vec<Effect>) {
+    async fn carry_out(&mut self, adapter: &mut Adapter, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::ToAgent(message) => match message.to_line() {
@@ -580,28 +600,34 @@ impl Out {
                     let mut told = self
                         .carried(Job::Send(SendArguments { to, message, class }))
                         .await;
-                    translator.note_pending_peers(&mut told);
-                    translator.tool_told(call, &told);
+                    adapter.note_pending_peers(&mut told);
+                    adapter.tool_told(call, &told);
                     self.answer(call, told).await;
                 }
                 Effect::List(call) => {
                     let mut told = self.carried(Job::List).await;
-                    translator.note_pending_peers(&mut told);
-                    translator.tool_told(call, &told);
+                    adapter.note_pending_peers(&mut told);
+                    adapter.tool_told(call, &told);
                     self.answer(call, told).await;
                 }
                 Effect::StartSession { call, input } => self.start_session(call, input),
                 Effect::AnswerTool { call, answer } => self.answer(call, answer).await,
                 Effect::Subagents { conversation } => self.subagents(conversation).await,
                 Effect::Quotas { request } => self.ask_quotas(request),
+                Effect::RunShell { id, command } => self.run_shell(id, command),
+                Effect::CancelShell => {
+                    if let Some(handle) = self.shell.take() {
+                        handle.abort();
+                    }
+                }
             }
         }
-        self.sync_status(translator);
+        self.sync_status(adapter);
     }
 
     /// Publishes the session's current live status in its inbox record when it changes.
-    fn sync_status(&mut self, translator: &Translator) {
-        if let Err(error) = self.inbox.set_status(translator.status()) {
+    fn sync_status(&mut self, adapter: &Adapter) {
+        if let Err(error) = self.inbox.set_status(adapter.status()) {
             tracing::warn!(%error, "couldn't update the session's live status");
         }
     }
@@ -681,6 +707,31 @@ impl Out {
                 tracing::debug!("the plan's quotas came after the adapter's loop ended");
             }
         });
+    }
+
+    /// Runs a user-typed `!` shell command in `self.cwd` in the background; aborting the handle
+    /// drops the child with `kill_on_drop(true)`.
+    fn run_shell(&mut self, id: ShellId, command: String) {
+        if let Some(handle) = self.shell.take() {
+            handle.abort();
+        }
+        let cwd = self.cwd.clone();
+        let heard = self.heard.clone();
+        self.shell = Some(tokio::spawn(async move {
+            let (stdout, stderr, exit_code) = run_local_shell(&cwd, &command).await;
+            if heard
+                .send(Heard::ShellDone {
+                    id,
+                    stdout,
+                    stderr,
+                    exit_code,
+                })
+                .await
+                .is_err()
+            {
+                tracing::debug!("the shell command finished after the adapter's loop ended");
+            }
+        }));
     }
 
     /// Sends an event to the window, through the daemon.
@@ -882,6 +933,170 @@ async fn write_line(
     to.flush().await
 }
 
+/// Runs a user-typed `!` shell command in `cwd`, draining stdout/stderr to EOF without closing
+/// the pipes early (avoiding SIGPIPE), killing the entire process tree if aborted, and returning
+/// promptly once the shell exits even if a background child inherited the pipes.
+async fn run_local_shell(cwd: &std::path::Path, command: &str) -> (String, String, i32) {
+    let (mut child, mut guard) = match spawn_shell(cwd, command) {
+        Ok(spawned) => spawned,
+        Err(error) => return (String::new(), format!("couldn't start shell: {error}"), 1),
+    };
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let mut out = BoundedOutput::default();
+    let mut err = BoundedOutput::default();
+    let mut out_buf = [0_u8; 8192];
+    let mut err_buf = [0_u8; 8192];
+    let mut wait_error: Option<std::io::Error> = None;
+    let exit_code;
+    loop {
+        tokio::select! {
+            read = read_pipe(&mut stdout, &mut out_buf), if stdout.is_some() => {
+                if let Some(error) = apply_pipe_read(read, &out_buf, &mut stdout, &mut out) {
+                    err.note_error("stdout", &error);
+                }
+            }
+            read = read_pipe(&mut stderr, &mut err_buf), if stderr.is_some() => {
+                if let Some(error) = apply_pipe_read(read, &err_buf, &mut stderr, &mut err) {
+                    err.note_error("stderr", &error);
+                }
+            }
+            waited = child.wait() => {
+                guard.disarm();
+                match waited {
+                    Ok(status) => exit_code = status.code().unwrap_or(1),
+                    Err(error) => {
+                        wait_error = Some(error);
+                        exit_code = 1;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    // Collect any buffered output written just before the shell exited within one fixed
+    // deadline, so a chatty background child can't postpone completion forever.
+    let drain_deadline = tokio::time::Instant::now() + SHELL_PIPE_DRAIN;
+    while stdout.is_some() || stderr.is_some() {
+        tokio::select! {
+            read = read_pipe(&mut stdout, &mut out_buf), if stdout.is_some() => {
+                if let Some(error) = apply_pipe_read(read, &out_buf, &mut stdout, &mut out) {
+                    err.note_error("stdout", &error);
+                }
+            }
+            read = read_pipe(&mut stderr, &mut err_buf), if stderr.is_some() => {
+                if let Some(error) = apply_pipe_read(read, &err_buf, &mut stderr, &mut err) {
+                    err.note_error("stderr", &error);
+                }
+            }
+            () = tokio::time::sleep_until(drain_deadline) => break,
+        }
+    }
+    // Keep draining any pipe still held open by a background child until EOF so it doesn't hit
+    // SIGPIPE/EPIPE on its next write while the adapter stays open.
+    if let Some(pipe) = stdout {
+        tokio::spawn(drain_pipe_to_eof(pipe));
+    }
+    if let Some(pipe) = stderr {
+        tokio::spawn(drain_pipe_to_eof(pipe));
+    }
+    let out_text = out.finish();
+    let mut err_text = err.finish();
+    if let Some(error) = wait_error {
+        if !err_text.is_empty() && !err_text.ends_with('\n') {
+            err_text.push('\n');
+        }
+        err_text.push_str("couldn't wait for shell: ");
+        err_text.push_str(&error.to_string());
+    }
+    (out_text, err_text, exit_code)
+}
+
+/// Captures up to [`MAX_SHELL_OUTPUT`] bytes while allowing callers to keep draining to EOF.
+#[derive(Default)]
+struct BoundedOutput {
+    kept: Vec<u8>,
+    truncated: bool,
+    read_error: Option<String>,
+}
+
+impl BoundedOutput {
+    fn push(&mut self, chunk: &[u8]) {
+        if self.kept.len() < MAX_SHELL_OUTPUT {
+            let room = MAX_SHELL_OUTPUT - self.kept.len();
+            if chunk.len() <= room {
+                self.kept.extend_from_slice(chunk);
+            } else {
+                if let Some(head) = chunk.get(..room) {
+                    self.kept.extend_from_slice(head);
+                }
+                self.truncated = true;
+            }
+        } else {
+            self.truncated = true;
+        }
+    }
+
+    fn note_error(&mut self, stream: &str, error: &std::io::Error) {
+        if self.read_error.is_none() {
+            self.read_error = Some(format!("couldn't read {stream}: {error}"));
+        }
+    }
+
+    fn finish(self) -> String {
+        let mut text = String::from_utf8_lossy(&self.kept).into_owned();
+        if self.truncated {
+            text.push_str("\n… (output truncated)");
+        }
+        if let Some(error) = self.read_error {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&error);
+        }
+        text
+    }
+}
+
+async fn read_pipe(
+    pipe: &mut Option<impl tokio::io::AsyncRead + Unpin>,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    match pipe {
+        Some(reader) => reader.read(buf).await,
+        None => Ok(0),
+    }
+}
+
+async fn drain_pipe_to_eof(mut pipe: impl tokio::io::AsyncRead + Unpin) {
+    let mut scratch = [0_u8; 8192];
+    while matches!(pipe.read(&mut scratch).await, Ok(n) if n > 0) {}
+}
+
+fn apply_pipe_read<R>(
+    result: std::io::Result<usize>,
+    buf: &[u8],
+    pipe: &mut Option<R>,
+    target: &mut BoundedOutput,
+) -> Option<std::io::Error> {
+    match result {
+        Ok(0) => {
+            *pipe = None;
+            None
+        }
+        Ok(n) => {
+            if let Some(chunk) = buf.get(..n) {
+                target.push(chunk);
+            }
+            None
+        }
+        Err(error) => {
+            *pipe = None;
+            Some(error)
+        }
+    }
+}
+
 #[cfg(unix)]
 #[cfg(test)]
 mod tests {
@@ -895,5 +1110,142 @@ mod tests {
         assert!(Agent::Agy.can_fork());
         assert!(Agent::Cursor.loads_sessions());
         assert!(!Agent::Cursor.can_fork());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_shell_drains_output_past_cap_without_breaking_command() {
+        let dir = std::env::temp_dir().join(format!("warte-shell-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let marker = dir.join("done.flag");
+        if marker.exists() {
+            std::fs::remove_file(&marker).expect("removed stale marker");
+        }
+        // Emit > 300 KiB of stdout, then create `done.flag` to prove the command wasn't killed
+        // by SIGPIPE/EPIPE when output exceeded MAX_SHELL_OUTPUT.
+        let command = format!(
+            "awk 'BEGIN {{ for (i = 0; i < 40000; i++) print \"0123456789\" }}' && touch '{}'",
+            marker.display()
+        );
+        let (stdout, stderr, exit_code) = run_local_shell(&dir, &command).await;
+        assert_eq!(exit_code, 0, "stderr: {stderr}");
+        assert!(
+            marker.exists(),
+            "command must finish cleanly past output cap without SIGPIPE"
+        );
+        assert!(stdout.ends_with("… (output truncated)"));
+        std::fs::remove_dir_all(&dir).expect("cleaned temp dir");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_shell_returns_promptly_when_background_child_keeps_pipes_open() {
+        let dir = std::env::temp_dir();
+        let (stdout, stderr, exit_code) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            run_local_shell(&dir, "sleep 15 & echo $!"),
+        )
+        .await
+        .expect("shell must not wait for background child to exit");
+        assert_eq!(exit_code, 0, "stderr: {stderr}");
+        let bg_pid: i32 = stdout.trim().parse().expect("background pid printed");
+        if let Some(pid) = rustix::process::Pid::from_raw(bg_pid)
+            && let Err(error) = rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+        {
+            assert_eq!(error, rustix::io::Errno::SRCH);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_shell_does_not_block_on_chatty_background_child() {
+        let dir = std::env::temp_dir();
+        // Background child prints every 20 ms for 4 s; fixed drain deadline must return well
+        // before that without resetting on every chunk.
+        let command =
+            "(i=0; while [ $i -lt 200 ]; do echo tick; sleep 0.02; i=$((i+1)); done) & echo $!";
+        let (stdout, stderr, exit_code) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            run_local_shell(&dir, command),
+        )
+        .await
+        .expect("chatty background child must not postpone drain forever");
+        assert_eq!(exit_code, 0, "stderr: {stderr}");
+        let bg_pid: i32 = stdout
+            .lines()
+            .find_map(|line| line.trim().parse().ok())
+            .expect("background pid printed");
+        if let Some(pid) = rustix::process::Pid::from_raw(bg_pid)
+            && let Err(error) = rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+        {
+            assert_eq!(error, rustix::io::Errno::SRCH);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_shell_keeps_draining_pipes_for_quiet_background_child() {
+        let dir = std::env::temp_dir().join(format!("warte-shell-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let fifo = dir.join("done.fifo");
+        if fifo.exists() {
+            std::fs::remove_file(&fifo).expect("removed stale fifo");
+        }
+        let mk = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(mk.success());
+
+        // Background child sleeps past SHELL_PIPE_DRAIN (100 ms), then prints to stdout and
+        // signals `done.fifo`. If stdout was closed after the drain deadline, `echo late` would
+        // die to SIGPIPE and `done.fifo` would never be written.
+        let command = format!(
+            "(sleep 0.25 && echo late && echo ok > '{}') & echo started",
+            fifo.display()
+        );
+        let (stdout, stderr, exit_code) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            run_local_shell(&dir, &command),
+        )
+        .await
+        .expect("foreground shell returns promptly");
+        assert_eq!(exit_code, 0, "stderr: {stderr}");
+        assert_eq!(stdout, "started\n");
+
+        let fifo_read = fifo.clone();
+        let signal = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(&fifo_read)),
+        )
+        .await
+        .expect("background child must survive writing past the drain deadline")
+        .expect("join")
+        .expect("read fifo");
+        assert_eq!(signal, "ok\n");
+        std::fs::remove_dir_all(&dir).expect("cleaned temp dir");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_shell_guard_kills_child_process_group() {
+        let dir = std::env::temp_dir();
+        let (mut child, guard) =
+            spawn_shell(&dir, "sleep 30 & echo $!; wait").expect("spawned shell");
+        let stdout = child.stdout.take().expect("stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut pid_line = String::new();
+        reader.read_line(&mut pid_line).await.expect("read pid");
+        let child_pid: i32 = pid_line.trim().parse().expect("child pid");
+        assert!(child_pid > 0);
+
+        // Simulate user interrupt aborting the shell task: dropping child + guard kills the
+        // entire process group, closing the pipe inherited by `sleep 30`.
+        drop(guard);
+        drop(child);
+
+        let mut rest = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            reader.read_to_end(&mut rest),
+        )
+        .await
+        .expect("pipe must reach EOF promptly once child process group is killed")
+        .expect("read to EOF");
     }
 }

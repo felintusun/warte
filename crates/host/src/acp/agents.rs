@@ -1,25 +1,18 @@
 //! The agents Warte runs over ACP, and what each does its own way.
 
+pub(super) mod agy;
+mod cursor;
+mod opencode;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use serde_json::Value;
 use tokio::process::Child;
 
-use crate::external::acp::{AgyArguments, AgyQuestion, RpcError, SwarmAction, ToolCall};
-use crate::external::tool_input::{
-    AgentInput, CheckMessagesInput, KnownCall, ListSessionsInput, SendMessageInput,
-    StartSessionInput,
-};
-use crate::external::wire::{Question, QuestionOption, Questions};
-
-/// The tool agy sees Warte's messaging tool as, by the MCP server's name and the tool's.
-const AGY_SEND: &str = "mcp_warte_send_message";
-/// Warte's tool listing the sessions, as agy names it.
-const AGY_LIST: &str = "mcp_warte_list_sessions";
-/// Warte's tool checking queued peer messages mid-turn, as agy names it.
-const AGY_CHECK: &str = "mcp_warte_check_messages";
-/// Warte's tool starting a new session, as agy names it.
-const AGY_START: &str = "mcp_warte_start_session";
+use crate::external::acp::{self, PlanEntry, RpcError, SessionMeta, ToolCall};
+use crate::external::tool_input::{KnownCall, TodoWriteInput};
+use crate::external::wire::ToolName;
 
 /// The agents Warte runs through the Agent Client Protocol, and what each does its own way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, strum::Display)]
@@ -34,27 +27,27 @@ impl Agent {
     /// Returns the program that speaks ACP.
     pub(super) fn program(self) -> &'static str {
         match self {
-            Self::Agy => "agy",
-            Self::Opencode => "opencode",
-            // Its installer puts `agent` beside it, a name other CLIs take too.
-            Self::Cursor => "cursor-agent",
+            Self::Agy => agy::PROGRAM,
+            Self::Opencode => opencode::PROGRAM,
+            Self::Cursor => cursor::PROGRAM,
         }
     }
 
     /// Returns the arguments that make it speak ACP on stdio.
     fn arguments(self) -> &'static [&'static str] {
         match self {
-            Self::Agy => &["acp", "--disable-telemetry"],
-            Self::Opencode | Self::Cursor => &["acp"],
+            Self::Agy => agy::ARGUMENTS,
+            Self::Opencode => opencode::ARGUMENTS,
+            Self::Cursor => cursor::ARGUMENTS,
         }
     }
 
     /// Returns how to get it, told when it isn't on PATH.
     pub(super) fn install_hint(self) -> &'static str {
         match self {
-            Self::Agy => "install it from antigravity.google",
-            Self::Opencode => "install it from opencode.ai",
-            Self::Cursor => "install it from cursor.com/cli",
+            Self::Agy => agy::INSTALL_HINT,
+            Self::Opencode => opencode::INSTALL_HINT,
+            Self::Cursor => cursor::INSTALL_HINT,
         }
     }
 
@@ -63,6 +56,15 @@ impl Agent {
     pub(super) fn loads_sessions(self) -> bool {
         match self {
             Self::Agy | Self::Opencode | Self::Cursor => true,
+        }
+    }
+
+    /// Returns whether resuming a session replays its history over `session/load` because Warte
+    /// doesn't read the agent's transcript files directly.
+    pub(super) fn resume_replays(self) -> bool {
+        match self {
+            Self::Agy => false,
+            Self::Opencode | Self::Cursor => true,
         }
     }
 
@@ -88,11 +90,67 @@ impl Agent {
         }
     }
 
+    /// Returns whether the agent supports steering a running `session/prompt` turn by sending
+    /// another `session/prompt` before the active turn finishes.
+    pub(super) fn supports_steering(self) -> bool {
+        match self {
+            Self::Agy => true,
+            Self::Opencode | Self::Cursor => false,
+        }
+    }
+
+    /// Returns whether the agent answers `GetSettings` / `ApplyFlagSettings` even before a
+    /// `thought_level` config option has been announced.
+    pub(super) fn reports_settings(self) -> bool {
+        match self {
+            Self::Agy => true,
+            Self::Opencode | Self::Cursor => false,
+        }
+    }
+
+    /// Returns the mode to apply right after opening a session when the agent ignores its own
+    /// settings file on ACP open.
+    pub(super) fn startup_mode(self) -> Option<String> {
+        match self {
+            Self::Agy => agy::startup_mode(),
+            Self::Opencode | Self::Cursor => None,
+        }
+    }
+
+    /// Returns session metadata sent on `session/new`, `session/resume`, `session/load`, and
+    /// `session/fork`, if the agent defines any.
+    pub(super) fn session_meta(
+        self,
+        reply_language: Option<crate::tts::SpeechLanguage>,
+    ) -> Option<SessionMeta> {
+        match self {
+            Self::Agy => Some(agy::session_meta(reply_language)),
+            Self::Opencode | Self::Cursor => None,
+        }
+    }
+
+    /// Returns whether [`Self::session_meta`] carries the initial reply language so the first
+    /// user prompt doesn't need to repeat it.
+    pub(super) fn carries_reply_language_in_meta(self) -> bool {
+        match self {
+            Self::Agy => true,
+            Self::Opencode | Self::Cursor => false,
+        }
+    }
+
+    /// Extracts an agent-specific review note from a permission request, if any.
+    pub(super) fn permission_note(self, asked: &acp::PermissionAsked) -> Option<String> {
+        match self {
+            Self::Agy => agy::auto_review_note(asked),
+            Self::Opencode | Self::Cursor => None,
+        }
+    }
+
     /// Returns the arguments that make it print its plan's quotas (see
     /// [`quotas`](super::quotas::quotas)); `None` for an agent with no quotas to say.
     pub(super) fn quotas_arguments(self) -> Option<&'static [&'static str]> {
         match self {
-            Self::Agy => Some(&["-p", "/usage", "--output-format", "json"]),
+            Self::Agy => Some(agy::QUOTAS_ARGUMENTS),
             Self::Opencode | Self::Cursor => None,
         }
     }
@@ -108,7 +166,7 @@ impl Agent {
     pub(super) fn early_arguments(self) -> &'static [&'static str] {
         match self {
             Self::Agy | Self::Cursor => &[],
-            Self::Opencode => &["cwd"],
+            Self::Opencode => opencode::EARLY_ARGUMENTS,
         }
     }
 
@@ -129,57 +187,33 @@ impl Agent {
     /// the window shows as the agent gives it.
     pub(super) fn tool(self, name: &str, call: &ToolCall) -> Option<KnownCall> {
         match self {
-            Self::Agy => {
-                let given: AgyArguments = arguments(name, call);
-                match name {
-                    AGY_SEND => Some(KnownCall::SendMessage(SendMessageInput {
-                        to: given.to.unwrap_or_default(),
-                        message: given.message.unwrap_or_default(),
-                    })),
-                    AGY_LIST => Some(KnownCall::ListSessions(ListSessionsInput {})),
-                    AGY_CHECK => Some(KnownCall::CheckMessages(CheckMessagesInput {})),
-                    AGY_START => given.backend.map(|backend| {
-                        KnownCall::StartSession(StartSessionInput {
-                            backend,
-                            cwd: given.cwd,
-                            model: given.model,
-                            prompt: given.prompt,
-                        })
-                    }),
-                    // A swarm's board, read as a message to it.
-                    "post_message" => Some(KnownCall::SendMessage(SendMessageInput {
-                        to: "the board".to_owned(),
-                        message: given.text.unwrap_or_default(),
-                    })),
-                    "swarm" if given.action == Some(SwarmAction::Add) => {
-                        Some(KnownCall::Agent(AgentInput {
-                            description: "Joins the swarm".to_owned(),
-                            prompt: given.brief.unwrap_or_default(),
-                            subagent_type: given.name,
-                        }))
-                    }
-                    "ask_question" => Some(KnownCall::Questions(questions(given.questions))),
-                    _ => None,
-                }
-            }
-            // opencode's question, to-do list and subagents are read by the translator's names;
-            // Cursor's question and plan come as methods of its own (`cursor/ask_question`,
-            // `cursor/create_plan`), not as tool calls.
+            Self::Agy => agy::tool(name, call),
             Self::Opencode | Self::Cursor => None,
         }
     }
 
+    /// Maps normalized tool names (lowercased `name` or fallback `title`) specific to `self`.
+    pub(super) fn extra_tool(
+        self,
+        name: &str,
+        call: &ToolCall,
+        raw: &Value,
+        as_known: fn(&KnownCall, Value) -> (ToolName, Value),
+        plan_todos: fn(&[PlanEntry]) -> TodoWriteInput,
+    ) -> Option<(ToolName, Value)> {
+        match self {
+            Self::Agy => agy::extra_tool(name, call, raw, as_known),
+            Self::Opencode => opencode::extra_tool(name, call, raw, as_known, plan_todos),
+            Self::Cursor => None,
+        }
+    }
+
     /// Returns whether the agent refused a prompt for want of a valid sign-in: by ACP's code,
-    /// or in its own words for a token Google's API refused (`UNAUTHENTICATED`, HTTP 401) or
-    /// for no sign-in at all.
+    /// or in its own words.
     pub(super) fn sign_in_refused(self, error: &RpcError) -> bool {
         error.sign_in_refused()
             || match self {
-                Self::Agy => {
-                    error.message.contains("UNAUTHENTICATED")
-                        || error.message.contains("not logged into Antigravity")
-                        || error.message.contains("Authentication required")
-                }
+                Self::Agy => agy::sign_in_refused(error),
                 Self::Opencode | Self::Cursor => false,
             }
     }
@@ -193,7 +227,7 @@ pub(super) fn on_path(program: &str) -> Option<PathBuf> {
 
 /// Reads the arguments of tool call `name`, as far as the agent has given them. None yet, or
 /// ones Warte can't read (which are logged), read as none.
-fn arguments<Arguments>(name: &str, call: &ToolCall) -> Arguments
+fn parse_arguments<Arguments>(name: &str, call: &ToolCall) -> Arguments
 where
     Arguments: serde::de::DeserializeOwned + Default,
 {
@@ -209,30 +243,16 @@ where
     }
 }
 
-/// Returns agy's questions as Claude Code's AskUserQuestion asks them.
-fn questions(asked: Vec<AgyQuestion>) -> Questions {
-    Questions {
-        questions: asked
-            .into_iter()
-            .map(|asked| Question {
-                question: asked.question,
-                header: String::new(),
-                options: asked
-                    .options
-                    .into_iter()
-                    .map(|label| QuestionOption {
-                        label,
-                        description: String::new(),
-                        preview: String::new(),
-                        rest: serde_json::Map::new(),
-                    })
-                    .collect(),
-                multi_select: asked.is_multi_select,
-                rest: serde_json::Map::new(),
-            })
-            .collect(),
-        answers: std::collections::BTreeMap::new(),
-        annotations: std::collections::BTreeMap::new(),
-        rest: serde_json::Map::new(),
-    }
+/// Quiet variant for optional normalized-name extraction where other tools may share a name.
+fn parse_arguments_quiet<Arguments>(call: &ToolCall) -> Arguments
+where
+    Arguments: serde::de::DeserializeOwned + Default,
+{
+    let Some(input) = call.raw_input.clone() else {
+        return Arguments::default();
+    };
+    serde_json::from_value::<Option<Arguments>>(input)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }

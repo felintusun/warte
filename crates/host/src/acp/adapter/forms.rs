@@ -7,7 +7,7 @@ use crate::external::acp;
 use crate::external::wire::{self, IncomingRequest, ToolName};
 use crate::ids::ToolUseId;
 
-use super::{Effect, Translator};
+use super::{Adapter, Effect};
 
 /// A form of the agent's, asked in the window as Claude Code's questions are.
 #[derive(Debug)]
@@ -36,7 +36,7 @@ enum Takes {
     Text,
 }
 
-impl Translator {
+impl Adapter {
     /// Answers a form of the agent's under the id it came with.
     pub(super) fn form_answer(id: Value, answer: acp::ElicitationAnswer) -> Effect {
         Effect::ToAgent(acp::ToAgent::Elicited(acp::Answer {

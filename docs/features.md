@@ -298,7 +298,7 @@ history from the program's own records, or as the program replays it, and keeps 
 
 | | Claude Code | agy | opencode | Cursor's CLI |
 | --- | --- | --- | --- | --- |
-| Shell commands (`!`) | yes | no | no | no |
+| Shell commands (`!`) | yes | yes | no | no |
 | Side questions (`/btw`) | yes | no | no | no |
 | Comments on plans | yes | no | no | no |
 | Copying a session | yes | yes | yes | no |

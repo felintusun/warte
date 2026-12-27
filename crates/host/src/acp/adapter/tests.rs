@@ -1,1917 +1,21 @@
-//! The adapter's core (sans-io): what the agent says over ACP made into what the daemon and the
-//! window read, and their answers into ACP.
-
-mod calls;
-mod forms;
-mod permissions;
-mod usage;
-
-use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::PathBuf;
-
-use serde::Deserialize;
-use serde_json::{Map, Value};
-
-use crate::agent::{Command, Event};
-use crate::app::Mode;
-use crate::external::acp::{
-    self, AgentMethod, AvailableCommand, Change, Chunk, ConfigOption, Incoming, Notified,
-    PermissionAsked, PlanEntry, PlanStatus, Prompted, RpcError, StopReason, ToolCall, ToolStatus,
-};
-use crate::external::agy;
-use crate::external::tool_input::{StartSessionInput, Todo, TodoStatus, TodoWriteInput};
-use crate::external::wire::{
-    self, Account, ApiMessage, AppliedSettings, AssistantError, CommandInfo, ContentBlock,
-    ControlResponse, Effort, EffortLevel, IncomingRequest, Initialized, ModeId, ModelInfo,
-    ModelUsage, ProgramMode, ProgramModes, ResultKind, SettingsAnswer, System, ToolName,
-    TurnResult, Usage, UserContent, UserLine,
-};
-use crate::ids::{MessageId, RequestId, SessionId, ToolUseId};
-use crate::sessions::LiveStatus;
-use crate::settings::PeerMessages;
-
-pub(super) use calls::named;
-pub(crate) use usage::plan_limits;
-
-use super::Agent;
-use super::outbox::{PermissionClass, acp_peer_prompt, bound_envelope, unwrapped};
-use calls::{Entry, tool_result_effects};
-use forms::Form;
-use permissions::Permission;
-use usage::{ContextUsed, context_report, is_quota_exhausted, limit_windows};
-
-/// JSON-RPC's code for a method the receiver doesn't have.
-const METHOD_NOT_FOUND: i64 = -32601;
-
-/// A call of Warte's messaging tool, by the connection it came on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct CallId(pub(super) u64);
-
-/// How the session starts: afresh, going on with a conversation of the agent's, or forking one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Start {
-    New,
-    /// The agent's id for the conversation; the window reads its history itself (agy's records).
-    Resume(String),
-    /// The agent's id for a conversation whose history the window can't read itself, such as
-    /// opencode's. The window shows `session/load`'s replay instead.
-    ResumeReplay(String),
-    /// The agent's id for a conversation to fork with `session/fork`.
-    Fork(String),
-}
-
-/// How the agent starts Warte's messaging tool: this program, the socket at which the tool
-/// reaches the adapter, and whether this session may start further sessions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ToolServer {
-    pub(super) program: PathBuf,
-    pub(super) socket: PathBuf,
-    pub(super) allow_spawn: bool,
-}
-
-/// What the translator asks its caller to do.
-#[derive(Debug)]
-pub(super) enum Effect {
-    /// A command to the agent.
-    ToAgent(acp::ToAgent),
-    /// An event to the window, through the daemon.
-    ToWindow(Event),
-    /// The session goes by the agent's id for the conversation from now on. Its record names
-    /// it, for other sessions and the running list.
-    Named(SessionId),
-    /// A message to deliver (see [`super::outbox`]), then answer the call.
-    Send {
-        call: CallId,
-        to: String,
-        message: String,
-        class: PermissionClass,
-    },
-    /// The running sessions, to answer the call with.
-    List(CallId),
-    /// Start a new detached session in wartend, then answer the call with its name.
-    StartSession {
-        call: CallId,
-        input: StartSessionInput,
-    },
-    /// Answer a Warte MCP tool call immediately (for example, refusing a forbidden action).
-    AnswerTool {
-        call: CallId,
-        answer: super::tool::Answer,
-    },
-    /// The subagents agy keeps for `conversation` may have changed; if they did, the window is
-    /// told their tasks (see [`super::brain`]).
-    Subagents { conversation: String },
-    /// Ask how much of the plan's quotas is used (see [`Translator::quotas_told`]), for the
-    /// window's `get_usage` request or, without one, for the sidebar's bars.
-    Quotas { request: Option<RequestId> },
-}
-
-/// Where the connection to the agent is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Phase {
-    /// `initialize` is asked.
-    Connecting,
-    /// The session is asked for. A loaded session first replays its history, which the window
-    /// reads from the agent's records unless it shows the replay.
-    Opening { loading: bool },
-    /// The agent's id for the session.
-    Ready(String),
-    /// It couldn't be opened; nothing more goes to the agent.
-    Failed,
-}
-
-/// Why a prompt's turn failed, as the window is told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure<'a> {
-    /// The agent said why, and the window shows its words.
-    Said(&'a str),
-    /// The agent's sign-in was refused, and the window offers to sign in and try again.
-    SignIn(&'a str),
-}
-
-/// What a request to the agent was for, by its id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Asked {
-    Initialize,
-    Open,
-    /// The model, for the window's request if it asked.
-    Model {
-        request: Option<RequestId>,
-        model: String,
-    },
-    /// One of the agent's modes, for the window's request (or `None` for the startup default).
-    Mode {
-        request: Option<RequestId>,
-        mode: String,
-    },
-    /// A reasoning effort level (`thought_level` config option), for the window's request.
-    Effort {
-        request: RequestId,
-        effort: EffortLevel,
-    },
-    /// Clean session close (`session/close`) as the adapter shuts down.
-    Close,
-    Prompt,
-}
-
-/// Something to be prompted with once the agent is free.
-#[derive(Debug, Clone)]
-enum Queued {
-    /// The user's prompt, keeping attached images separate from editable text.
-    User {
-        id: crate::ids::PromptId,
-        images: Vec<acp::PromptBlock>,
-        text: String,
-    },
-    /// Another session's message, in its envelope.
-    Peer {
-        id: crate::ids::PromptId,
-        envelope: String,
-    },
-}
-
-/// A peer message waiting for your approval, bound to its OS-verified sender identity.
-#[derive(Debug, Clone)]
-pub(super) struct WaitingPeer {
-    verified_sender: Option<String>,
-    content: String,
-}
-
-#[derive(Debug)]
-pub(super) struct Translator {
-    agent: Agent,
-    /// The session's id: the window's at first, then the agent's once the session is open, as
-    /// the agent lists and loads it by that.
-    id: SessionId,
-    cwd: PathBuf,
-    start: Start,
-    tool: ToolServer,
-    phase: Phase,
-    /// Capabilities advertised by the agent in `initialize`.
-    can_resume: bool,
-    can_close: bool,
-    /// Explicit `--model` requested at launch, applied once the session opens.
-    requested_model: Option<String>,
-    /// The model in use.
-    model: Option<String>,
-    models: Vec<acp::Model>,
-    /// The id of the model's option, for an agent that sets models in `configOptions`
-    /// (opencode 2.3.0, agy 1.5+).
-    model_config_id: Option<String>,
-    /// The id of the reasoning effort option (`thought_level`), its offered levels, and the
-    /// current level for the active model.
-    thought_level_config_id: Option<String>,
-    thought_levels: Vec<EffortLevel>,
-    thought_level: Option<EffortLevel>,
-    /// Initial mode to apply once the session opens when the agent's ACP server ignores its own
-    /// settings file (agy acp opens `session/new`, `session/resume`, `session/load`, and
-    /// `session/fork` in `"default"`).
-    initial_mode: Option<String>,
-    /// The agent's modes, as it opened the session with them.
-    modes: Vec<acp::SessionMode>,
-    /// The mode the agent is in, by its id.
-    mode: Option<String>,
-    /// The id of the mode's option, for an agent that sets modes in `configOptions`.
-    mode_config_id: Option<String>,
-    /// The slash commands `available_commands_update` announced.
-    commands: Vec<CommandInfo>,
-    /// The prompt's text so far in `session/load`'s replay, from `user_message_chunk`s.
-    replay_user: String,
-    next_rpc: u64,
-    asked: HashMap<u64, Asked>,
-    /// What the window said before the session was open.
-    held: Vec<Command>,
-    /// The window's `initialize`, answered once the session is open.
-    initialize: Option<RequestId>,
-    /// A prompt is under way.
-    busy: bool,
-    queue: VecDeque<Queued>,
-    /// The turn's text, for its result.
-    said: String,
-    next_local: u64,
-    entries: HashMap<String, Entry>,
-    permissions: HashMap<RequestId, Permission>,
-    /// The agent's id for the tool call behind each call of Warte's tool.
-    calls: HashMap<CallId, String>,
-    /// How full the model's context is, once the agent said.
-    context: Option<ContextUsed>,
-    /// Other sessions' messages waiting to come in, by the request asking the window.
-    waiting: HashMap<RequestId, WaitingPeer>,
-    /// The senders the user let in for the session, by the names they gave.
-    senders_let_in: BTreeSet<String>,
-    /// The agent's forms the window was asked as questions, by the request asking.
-    forms: HashMap<RequestId, Form>,
-    /// The plan's quotas as last told, so that switching models updates the bars at once.
-    last_quotas: Option<agy::Quotas>,
-    /// The tool calls finished this turn, for asking for the quotas every few calls.
-    turn_tools: usize,
-    /// Optional language instruction when speech output asks the model to reply in its language.
-    reply_language: Option<crate::tts::SpeechLanguage>,
-    /// The reply language last announced to the agent in this session, so mid-session switches
-    /// explicitly supersede the earlier language instead of contradicting it.
-    announced_reply_language: Option<crate::tts::SpeechLanguage>,
-}
-
-impl Translator {
-    pub(super) fn new(
-        agent: Agent,
-        id: SessionId,
-        cwd: PathBuf,
-        start: Start,
-        model: Option<String>,
-        tool: ToolServer,
-    ) -> Self {
-        Self {
-            agent,
-            id,
-            cwd,
-            start,
-            tool,
-            phase: Phase::Connecting,
-            can_resume: false,
-            can_close: false,
-            requested_model: model.clone(),
-            model,
-            models: Vec::new(),
-            model_config_id: None,
-            thought_level_config_id: None,
-            thought_levels: Vec::new(),
-            thought_level: None,
-            initial_mode: None,
-            modes: Vec::new(),
-            mode: None,
-            mode_config_id: None,
-            commands: Vec::new(),
-            replay_user: String::new(),
-            next_rpc: 0,
-            asked: HashMap::new(),
-            held: Vec::new(),
-            initialize: None,
-            busy: false,
-            queue: VecDeque::new(),
-            said: String::new(),
-            next_local: 0,
-            entries: HashMap::new(),
-            permissions: HashMap::new(),
-            calls: HashMap::new(),
-            context: None,
-            waiting: HashMap::new(),
-            senders_let_in: BTreeSet::new(),
-            forms: HashMap::new(),
-            last_quotas: None,
-            turn_tools: 0,
-            reply_language: None,
-            announced_reply_language: None,
-        }
-    }
-
-    /// Sets or clears the language the agent is asked to reply in on subsequent user prompts.
-    pub(super) fn set_reply_language(&mut self, language: Option<crate::tts::SpeechLanguage>) {
-        self.reply_language = language;
-    }
-
-    /// Sets the mode to apply right after opening the session when the agent's ACP server
-    /// starts sessions in `"default"` regardless of its settings file.
-    pub(super) fn set_initial_mode(&mut self, mode: Option<String>) {
-        self.initial_mode = mode;
-    }
-
-    /// Sends `session/close` when the window closes the adapter and the agent advertised support,
-    /// so subagents and background tasks stop cleanly.
-    pub(super) fn closing(&mut self) -> Vec<Effect> {
-        if !self.can_close {
-            return Vec::new();
-        }
-        let Some(session) = self.acp_session().map(str::to_owned) else {
-            return Vec::new();
-        };
-        vec![self.request(
-            acp::ClientCall::CloseSession(acp::CloseSessionParams {
-                session_id: session,
-            }),
-            Asked::Close,
-        )]
-    }
-
-    /// Returns Antigravity session metadata opting Warte's tiny messaging MCP server into eager
-    /// tool loading (agy 1.5.26+ loads client MCP tools lazily otherwise).
-    fn session_meta(&self) -> Option<acp::SessionMeta> {
-        match self.agent {
-            Agent::Agy => Some(acp::SessionMeta {
-                antigravity: acp::AntigravitySessionMeta {
-                    eager_mcp_servers: vec!["warte".to_owned()],
-                },
-            }),
-            Agent::Opencode | Agent::Cursor => None,
-        }
-    }
-
-    /// Returns the session's live status for its published record.
-    pub(super) fn status(&self) -> LiveStatus {
-        if !self.permissions.is_empty() || !self.waiting.is_empty() || !self.forms.is_empty() {
-            LiveStatus::Waiting
-        } else if self.busy {
-            LiveStatus::Busy
-        } else {
-            LiveStatus::Idle
-        }
-    }
-
-    /// Asks the agent to initialize.
-    pub(super) fn start(&mut self) -> Vec<Effect> {
-        let initialize = self.request(
-            acp::ClientCall::Initialize(acp::InitializeParams {
-                protocol_version: 1,
-                client_capabilities: acp::ClientCapabilities {
-                    fs: acp::FileCapabilities {
-                        read_text_file: false,
-                        write_text_file: false,
-                    },
-                    terminal: false,
-                    elicitation: acp::ElicitationCapabilities {
-                        form: acp::FormCapabilities {},
-                    },
-                },
-                client_info: acp::ClientInfo {
-                    name: "warte".to_owned(),
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                },
-            }),
-            Asked::Initialize,
-        );
-        vec![initialize]
-    }
-
-    fn request(&mut self, call: acp::ClientCall, asked: Asked) -> Effect {
-        self.next_rpc += 1;
-        self.asked.insert(self.next_rpc, asked);
-        Effect::ToAgent(acp::ToAgent::Request(acp::Request {
-            jsonrpc: acp::JsonRpc::TwoPointZero,
-            id: self.next_rpc,
-            call,
-        }))
-    }
-
-    /// Returns the MCP servers the agent starts for the session: Warte's messaging tool.
-    fn mcp_servers(&self) -> Vec<acp::McpServer> {
-        let mut args = vec![PathBuf::from(super::TOOL_FLAG), self.tool.socket.clone()];
-        if !self.tool.allow_spawn {
-            args.push(PathBuf::from(super::tool::NO_SPAWN_FLAG));
-        }
-        vec![acp::McpServer {
-            name: "warte".to_owned(),
-            command: self.tool.program.clone(),
-            args,
-            env: Vec::new(),
-        }]
-    }
-
-    /// Answers a request of the agent's under the id it came with.
-    fn answer(id: Value, reply: acp::Reply<acp::PermissionAnswer>) -> Effect {
-        Effect::ToAgent(acp::ToAgent::Answer(acp::Answer {
-            jsonrpc: acp::JsonRpc::TwoPointZero,
-            id,
-            reply,
-        }))
-    }
-
-    /// Tells the agent to stop the turn under way.
-    fn cancel(session: String) -> Effect {
-        Effect::ToAgent(acp::ToAgent::Notice(acp::Notice {
-            jsonrpc: acp::JsonRpc::TwoPointZero,
-            notice: acp::ClientNotice::Cancel(acp::CancelParams {
-                session_id: session,
-            }),
-        }))
-    }
-
-    fn local_id(&mut self, kind: &str) -> String {
-        self.next_local += 1;
-        format!("{}-{kind}-{}", self.agent, self.next_local)
-    }
-
-    pub(super) fn local_request(
-        &mut self,
-        kind: fn(crate::provider::Backend) -> crate::ids::RequestKind,
-    ) -> RequestId {
-        self.next_local += 1;
-        RequestId::local(kind(self.agent.backend()), self.next_local)
-    }
-
-    fn acp_session(&self) -> Option<&str> {
-        match &self.phase {
-            Phase::Ready(session) => Some(session),
-            Phase::Connecting | Phase::Opening { .. } | Phase::Failed => None,
-        }
-    }
-
-    /// Looks at the subagents' records, for an agent that keeps them. They change as its tool
-    /// calls and turns end.
-    fn subagents(&self) -> Option<Effect> {
-        self.agent
-            .keeps_subagents()
-            .then(|| self.acp_session())
-            .flatten()
-            .map(|session| Effect::Subagents {
-                conversation: session.to_owned(),
-            })
-    }
-
-    /// Takes a line from the agent.
-    pub(super) fn agent_said(&mut self, line: &str) -> Vec<Effect> {
-        let incoming = match serde_json::from_str::<Incoming>(line) {
-            Ok(incoming) => incoming,
-            Err(error) => {
-                tracing::debug!(%error, "a line from the agent that isn't JSON-RPC");
-                return Vec::new();
-            }
-        };
-        match incoming {
-            Incoming::Response { id, result, error } => {
-                let Some(asked) = id.as_u64().and_then(|id| self.asked.remove(&id)) else {
-                    return Vec::new();
-                };
-                match error {
-                    Some(error) => self.refused(&asked, &error),
-                    None => self.answered(asked, result.unwrap_or(Value::Null)),
-                }
-            }
-            Incoming::Notification {
-                method: AgentMethod::SessionUpdate,
-                params,
-            } => match serde_json::from_value::<Notified>(params) {
-                Ok(notified) => self.updated(notified.update),
-                Err(error) => {
-                    tracing::debug!(%error, "an update Warte doesn't read");
-                    Vec::new()
-                }
-            },
-            Incoming::Request {
-                id,
-                method: AgentMethod::RequestPermission,
-                params,
-            } => match serde_json::from_value::<PermissionAsked>(params) {
-                Ok(asked) => self.asked_permission(id, asked),
-                Err(error) => {
-                    tracing::warn!(%error, "a permission request Warte can't read: denied");
-                    vec![Self::answer(
-                        id,
-                        acp::Reply::Result(acp::PermissionAnswer {
-                            outcome: acp::Outcome::Cancelled,
-                        }),
-                    )]
-                }
-            },
-            Incoming::Request {
-                id,
-                method: AgentMethod::ElicitationCreate,
-                params,
-            } => match serde_json::from_value::<acp::Elicitation>(params) {
-                Ok(form) => self.asked_form(id, form),
-                Err(error) => {
-                    tracing::warn!(%error, "a form Warte can't read: cancelled");
-                    vec![Self::form_answer(id, acp::ElicitationAnswer::Cancel)]
-                }
-            },
-            Incoming::Request { id, method, .. } => {
-                tracing::debug!(?method, "a request of the agent's Warte doesn't serve");
-                vec![Self::answer(
-                    id,
-                    acp::Reply::Error(acp::RpcErrorBody {
-                        code: METHOD_NOT_FOUND,
-                        message: "Warte doesn't serve this".to_owned(),
-                    }),
-                )]
-            }
-            Incoming::Notification { method, .. } => {
-                tracing::debug!(?method, "a notification Warte doesn't read");
-                Vec::new()
-            }
-        }
-    }
-
-    /// Takes the agent's answer to a request.
-    fn answered(&mut self, asked: Asked, result: Value) -> Vec<Effect> {
-        match asked {
-            Asked::Initialize => {
-                if let Ok(init) = serde_json::from_value::<acp::InitializeResult>(result) {
-                    let sessions = init.agent_capabilities.session_capabilities;
-                    self.can_resume = sessions.resume.is_some();
-                    self.can_close = sessions.close.is_some();
-                }
-                let meta = self.session_meta();
-                let (call, loading) = match &self.start {
-                    Start::New => (
-                        acp::ClientCall::NewSession(acp::NewSessionParams {
-                            cwd: self.cwd.clone(),
-                            mcp_servers: self.mcp_servers(),
-                            meta,
-                        }),
-                        false,
-                    ),
-                    Start::Resume(session) if self.can_resume => (
-                        acp::ClientCall::ResumeSession(acp::ResumeSessionParams {
-                            session_id: session.clone(),
-                            cwd: self.cwd.clone(),
-                            mcp_servers: self.mcp_servers(),
-                            meta,
-                        }),
-                        false,
-                    ),
-                    Start::Resume(session) | Start::ResumeReplay(session) => (
-                        acp::ClientCall::LoadSession(acp::LoadSessionParams {
-                            session_id: session.clone(),
-                            cwd: self.cwd.clone(),
-                            mcp_servers: self.mcp_servers(),
-                            meta,
-                        }),
-                        true,
-                    ),
-                    Start::Fork(session) => (
-                        acp::ClientCall::ForkSession(acp::ForkSessionParams {
-                            session_id: session.clone(),
-                            cwd: self.cwd.clone(),
-                            mcp_servers: self.mcp_servers(),
-                            meta,
-                        }),
-                        false,
-                    ),
-                };
-                self.phase = Phase::Opening { loading };
-                vec![self.request(call, Asked::Open)]
-            }
-            Asked::Open => {
-                let opened: acp::Opened = match serde_json::from_value(result) {
-                    Ok(opened) => opened,
-                    Err(error) => match &self.start {
-                        Start::New | Start::Fork(_) => {
-                            return self.failed(
-                                &format!(
-                                    "its answer to opening the session can't be read: {error}"
-                                ),
-                                false,
-                            );
-                        }
-                        // The session asked for is open whatever else the answer says.
-                        Start::Resume(_) | Start::ResumeReplay(_) => {
-                            tracing::warn!(%error, agent = %self.agent, "the answer to loading the session can't be read: its models and modes are left out");
-                            acp::Opened::default()
-                        }
-                    },
-                };
-                // A load answers without the id: the session is the one asked for.
-                let session = match (&self.start, opened.session_id) {
-                    (Start::Resume(session) | Start::ResumeReplay(session), _) => session.clone(),
-                    (Start::New | Start::Fork(_), Some(session)) => session,
-                    (Start::New | Start::Fork(_), None) => {
-                        return self.failed(&format!("{} opened no session", self.agent), false);
-                    }
-                };
-                let mut effects = Vec::new();
-                if matches!(self.start, Start::ResumeReplay(_)) {
-                    effects.extend(self.flush_replay_user());
-                }
-                let named = SessionId::for_external(self.agent.backend(), &session);
-                if named != self.id {
-                    self.id = named.clone();
-                    effects.push(Effect::Named(named));
-                }
-                if let Some(models) = opened.models {
-                    self.models = models.available_models;
-                    if self.model.is_none() {
-                        self.model = models.current_model_id;
-                    }
-                }
-                if let Some(modes) = opened.modes {
-                    self.modes = modes.available_modes;
-                    self.mode = modes.current_mode_id;
-                }
-                if !opened.config_options.is_empty() {
-                    self.apply_config_options(&opened.config_options);
-                }
-                self.phase = Phase::Ready(session.clone());
-                effects.push(Effect::ToWindow(Event::System(System::Init {
-                    session_id: self.id.clone(),
-                    model: self.model.clone().unwrap_or_default(),
-                    permission_mode: Mode::Unknown(self.mode.clone().unwrap_or_default()),
-                    cwd: self.cwd.clone(),
-                })));
-                if let Some(model) = self.requested_model.take() {
-                    effects.push(self.set_model_request(session.clone(), model, None));
-                } else if self.agent.reports_quotas() {
-                    effects.push(Effect::Quotas { request: None });
-                }
-                let held_sets_mode = self.held.iter().any(|command| {
-                    matches!(
-                        command,
-                        Command::ControlRequest {
-                            request: wire::ControlRequest::SetProgramMode { .. },
-                            ..
-                        }
-                    )
-                });
-                if !held_sets_mode
-                    && let Some(desired) = self.initial_mode.take()
-                    && self.mode.as_deref() != Some(desired.as_str())
-                    && self.modes.iter().any(|offered| offered.id == desired)
-                {
-                    effects.push(self.set_mode_request(session, desired, None));
-                }
-                if let Some(request) = self.initialize.take() {
-                    effects.push(self.initialized(request));
-                }
-                for command in std::mem::take(&mut self.held) {
-                    effects.extend(self.window_command(command));
-                }
-                effects.extend(self.next_turn());
-                effects.extend(self.subagents());
-                effects
-            }
-            Asked::Model { request, model } => {
-                if let Ok(updated) = serde_json::from_value::<acp::ConfigOptionUpdateResult>(result)
-                    && !updated.config_options.is_empty()
-                {
-                    self.apply_config_options(&updated.config_options);
-                } else {
-                    self.model = Some(model);
-                }
-                let mut effects: Vec<Effect> = request
-                    .map(|request| success(request, Value::Object(Map::new())))
-                    .into_iter()
-                    .collect();
-                if let Some(quotas) = &self.last_quotas {
-                    let limits = plan_limits(quotas, self.active_model_name());
-                    effects.push(Effect::ToWindow(Event::RateLimits(wire::RateLimits {
-                        windows: limit_windows(&limits),
-                    })));
-                } else if self.agent.reports_quotas() {
-                    effects.push(Effect::Quotas { request: None });
-                }
-                effects
-            }
-            Asked::Mode { request, mode } => {
-                let mut reported_mode = None;
-                if let Ok(updated) = serde_json::from_value::<acp::ConfigOptionUpdateResult>(result)
-                    && !updated.config_options.is_empty()
-                {
-                    reported_mode = updated
-                        .config_options
-                        .iter()
-                        .find(|option| {
-                            option.category.as_deref() == Some("mode")
-                                || (option.category.is_none() && option.id == "mode")
-                        })
-                        .and_then(|option| option.current_value.clone());
-                    self.apply_config_options(&updated.config_options);
-                }
-                let actual = reported_mode.unwrap_or_else(|| mode.clone());
-                self.mode = Some(actual.clone());
-                if actual != mode {
-                    tracing::warn!(
-                        requested = mode,
-                        actual,
-                        agent = %self.agent,
-                        "the agent stayed in another mode instead of switching"
-                    );
-                    let sync = Effect::ToWindow(Event::System(System::ProgramMode {
-                        mode: ModeId::from(actual.clone()),
-                    }));
-                    return match request {
-                        Some(request) => vec![
-                            sync,
-                            failure(
-                                request,
-                                &format!(
-                                    "{} stayed in {actual} instead of switching to {mode}",
-                                    self.agent
-                                ),
-                            ),
-                        ],
-                        None => vec![sync],
-                    };
-                }
-                match request {
-                    Some(request) => vec![success(request, Value::Object(Map::new()))],
-                    None => vec![Effect::ToWindow(Event::System(System::ProgramMode {
-                        mode: ModeId::from(actual),
-                    }))],
-                }
-            }
-            Asked::Effort { request, effort } => {
-                if let Ok(updated) = serde_json::from_value::<acp::ConfigOptionUpdateResult>(result)
-                    && !updated.config_options.is_empty()
-                {
-                    self.apply_config_options(&updated.config_options);
-                } else {
-                    self.thought_level = Some(effort);
-                }
-                vec![success(request, Value::Object(Map::new()))]
-            }
-            Asked::Close => Vec::new(),
-            Asked::Prompt => match serde_json::from_value::<Prompted>(result) {
-                Ok(prompted) => self.turn_ended(Some(&prompted), None),
-                Err(error) => {
-                    let said = format!("its answer to the prompt can't be read: {error}");
-                    self.turn_ended(None, Some(Failure::Said(&said)))
-                }
-            },
-        }
-    }
-
-    /// Takes the agent's refusal of a request.
-    fn refused(&mut self, asked: &Asked, error: &RpcError) -> Vec<Effect> {
-        let message = error.message.as_str();
-        match asked {
-            Asked::Initialize | Asked::Open => {
-                let sign_in = self.agent.sign_in_refused(error);
-                self.failed(message, sign_in)
-            }
-            Asked::Model {
-                request: Some(request),
-                ..
-            }
-            | Asked::Mode {
-                request: Some(request),
-                ..
-            }
-            | Asked::Effort { request, .. } => {
-                vec![failure(request.clone(), message)]
-            }
-            Asked::Model { request: None, .. } => {
-                tracing::warn!(message, agent = %self.agent, "the agent didn't take the model");
-                Vec::new()
-            }
-            Asked::Mode {
-                request: None,
-                mode,
-            } => {
-                tracing::warn!(
-                    message,
-                    mode,
-                    agent = %self.agent,
-                    "the agent didn't take the initial mode"
-                );
-                Vec::new()
-            }
-            Asked::Close => Vec::new(),
-            Asked::Prompt if self.agent.sign_in_refused(error) => {
-                self.turn_ended(None, Some(Failure::SignIn(message)))
-            }
-            Asked::Prompt => self.turn_ended(None, Some(Failure::Said(message))),
-        }
-    }
-
-    fn failed(&mut self, message: &str, sign_in: bool) -> Vec<Effect> {
-        self.phase = Phase::Failed;
-        let agent = self.agent;
-        let mut effects = vec![Effect::ToWindow(Event::Assistant {
-            message: ApiMessage {
-                id: MessageId::from(format!("{agent}-failed")),
-                content: vec![ContentBlock::Text {
-                    text: format!("{agent} couldn't open the session: {message}"),
-                }],
-                usage: Usage::default(),
-            },
-            parent_tool_use_id: None,
-            error: sign_in.then_some(AssistantError::AuthenticationFailed),
-        })];
-        if let Some(request) = self.initialize.take() {
-            effects.push(failure(request, message));
-        }
-        for command in std::mem::take(&mut self.held) {
-            if let Command::Prompt { id, .. } = command {
-                effects.push(Effect::ToWindow(Event::CommandLifecycle {
-                    prompt: id,
-                    state: wire::CommandState::Cancelled,
-                }));
-            }
-        }
-        effects.extend(self.cancel_all_queued());
-        effects
-    }
-
-    /// Answers the window's `initialize` with the agent's models and modes, and the mode it is
-    /// in.
-    fn initialized(&self, request: RequestId) -> Effect {
-        let agent = self.agent;
-        let initialized = Initialized {
-            models: self
-                .models
-                .iter()
-                .map(|model| ModelInfo {
-                    value: model.model_id.clone(),
-                    display_name: model.name.clone(),
-                    resolved_model: String::new(),
-                    description: String::new(),
-                    effort_levels: if self.model.as_deref() == Some(model.model_id.as_str()) {
-                        self.thought_levels.clone()
-                    } else {
-                        Vec::new()
-                    },
-                })
-                .collect(),
-            commands: self
-                .commands
-                .iter()
-                .map(|command| CommandInfo {
-                    name: command.name.clone(),
-                    description: command.description.clone(),
-                    argument_hint: command.argument_hint.clone(),
-                })
-                .collect(),
-            account: Account {
-                api_provider: agent.to_string(),
-                ..Account::default()
-            },
-            claude_code_version: format!("{agent}, through Warte {}", env!("CARGO_PKG_VERSION")),
-            current_permission_mode: None,
-            program_modes: Some(ProgramModes {
-                offered: self
-                    .modes
-                    .iter()
-                    .map(|mode| ProgramMode {
-                        id: ModeId::from(mode.id.clone()),
-                        name: mode.name.clone(),
-                        description: mode.description.clone().unwrap_or_default(),
-                    })
-                    .collect(),
-                current: self.mode.clone().map(ModeId::from),
-            }),
-        };
-        match serde_json::to_value(initialized) {
-            Ok(response) => success(request, response),
-            Err(error) => failure(request, &error.to_string()),
-        }
-    }
-
-    /// Takes a line from the window, a serialized [`Command`].
-    pub(super) fn window_said(&mut self, line: &str) -> Vec<Effect> {
-        let command = match serde_json::from_str::<Command>(line) {
-            Ok(command) => command,
-            Err(error) => return unreadable_from_window(line, &error),
-        };
-        match &self.phase {
-            Phase::Ready(_) => self.window_command(command),
-            Phase::Failed => match command {
-                Command::ControlRequest { request_id, .. } => vec![failure(
-                    request_id,
-                    &format!("{} isn't running", self.agent),
-                )],
-                Command::Prompt { id, .. } => vec![Effect::ToWindow(Event::CommandLifecycle {
-                    prompt: id,
-                    state: wire::CommandState::Cancelled,
-                })],
-                Command::ControlResponse { .. }
-                | Command::Choose { .. }
-                | Command::EditQueued { .. }
-                | Command::CancelQueued { .. }
-                | Command::Shell { .. } => Vec::new(),
-            },
-            Phase::Connecting | Phase::Opening { .. } => match command {
-                Command::ControlRequest {
-                    request_id,
-                    request: wire::ControlRequest::Initialize { .. },
-                } => {
-                    self.initialize = Some(request_id);
-                    Vec::new()
-                }
-                Command::EditQueued { id, text } => self.edit_held_prompt(id, text),
-                Command::CancelQueued { id } => self.cancel_held_prompt(id),
-                held @ (Command::ControlRequest { .. }
-                | Command::Prompt { .. }
-                | Command::ControlResponse { .. }
-                | Command::Choose { .. }
-                | Command::Shell { .. }) => {
-                    self.held.push(held);
-                    Vec::new()
-                }
-            },
-        }
-    }
-
-    /// Takes a command from the window: a prompt, a `!` command, a request or an answer.
-    fn window_command(&mut self, command: Command) -> Vec<Effect> {
-        match command {
-            Command::ControlRequest {
-                request_id,
-                request,
-            } => self.window_request(request_id, request),
-            Command::ControlResponse { response } => self.window_answered(response),
-            Command::Prompt {
-                id, images, text, ..
-            } => {
-                let image_blocks = command_image_blocks(&images);
-                if image_blocks.is_empty() && text.is_empty() {
-                    return Vec::new();
-                }
-                self.queue.push_back(Queued::User {
-                    id,
-                    images: image_blocks,
-                    text,
-                });
-                if self.busy {
-                    vec![Effect::ToWindow(Event::CommandLifecycle {
-                        prompt: id,
-                        state: wire::CommandState::Queued,
-                    })]
-                } else {
-                    self.next_turn()
-                }
-            }
-            Command::Shell { command } => self.shell_refused(&command),
-            Command::Choose { request_id, option } => self.window_chose(&request_id, &option),
-            Command::EditQueued { id, text } => self.edit_queued_prompt(id, text),
-            Command::CancelQueued { id } => self.cancel_queued_prompt(id),
-        }
-    }
-
-    fn edit_held_prompt(&mut self, id: crate::ids::PromptId, text: String) -> Vec<Effect> {
-        for held in &mut self.held {
-            if let Command::Prompt {
-                id: held_id,
-                text: held_text,
-                ..
-            } = held
-                && *held_id == id
-            {
-                held_text.clone_from(&text);
-                return vec![Effect::ToWindow(Event::PromptEdited { prompt: id, text })];
-            }
-        }
-        Vec::new()
-    }
-
-    fn cancel_held_prompt(&mut self, id: crate::ids::PromptId) -> Vec<Effect> {
-        let before = self.held.len();
-        self.held
-            .retain(|held| !matches!(held, Command::Prompt { id: held_id, .. } if *held_id == id));
-        if self.held.len() < before {
-            vec![Effect::ToWindow(Event::CommandLifecycle {
-                prompt: id,
-                state: wire::CommandState::Cancelled,
-            })]
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn edit_queued_prompt(&mut self, id: crate::ids::PromptId, text: String) -> Vec<Effect> {
-        for queued in &mut self.queue {
-            if let Queued::User {
-                id: queued_id,
-                text: queued_text,
-                ..
-            } = queued
-                && *queued_id == id
-            {
-                queued_text.clone_from(&text);
-                return vec![Effect::ToWindow(Event::PromptEdited { prompt: id, text })];
-            }
-        }
-        Vec::new()
-    }
-
-    fn cancel_queued_prompt(&mut self, id: crate::ids::PromptId) -> Vec<Effect> {
-        let before = self.queue.len();
-        self.queue.retain(
-            |queued| !matches!(queued, Queued::User { id: queued_id, .. } if *queued_id == id),
-        );
-        if self.queue.len() < before {
-            vec![Effect::ToWindow(Event::CommandLifecycle {
-                prompt: id,
-                state: wire::CommandState::Cancelled,
-            })]
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// Cancels your queued prompts. Other sessions' messages you let in stay queued: their
-    /// senders were told they arrived.
-    fn cancel_queued_prompts(&mut self) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        self.queue.retain(|queued| match queued {
-            Queued::User { id, .. } => {
-                effects.push(Effect::ToWindow(Event::CommandLifecycle {
-                    prompt: *id,
-                    state: wire::CommandState::Cancelled,
-                }));
-                false
-            }
-            Queued::Peer { .. } => true,
-        });
-        effects
-    }
-
-    /// Cancels every queued prompt and peer message when the session fails to open.
-    fn cancel_all_queued(&mut self) -> Vec<Effect> {
-        std::mem::take(&mut self.queue)
-            .into_iter()
-            .map(|queued| {
-                let prompt = match queued {
-                    Queued::User { id, .. } | Queued::Peer { id, .. } => id,
-                };
-                Effect::ToWindow(Event::CommandLifecycle {
-                    prompt,
-                    state: wire::CommandState::Cancelled,
-                })
-            })
-            .collect()
-    }
-
-    /// Shows a `!` command as not run, in the rows shown for one: the agent has no shell
-    /// beside the conversation.
-    fn shell_refused(&self, command: &str) -> Vec<Effect> {
-        let agent = self.agent;
-        let row = |text: String| {
-            Effect::ToWindow(Event::User(UserLine::replayed(UserContent::Text(text))))
-        };
-        vec![
-            row(format!("<bash-input>{}</bash-input>", escaped(command))),
-            row(format!(
-                "<bash-stdout></bash-stdout><bash-stderr>Not run: {agent} sessions don't run ! \
-                 commands. Ask {agent} to run it, or run it in a terminal.</bash-stderr>\
-                 <bash-exit-code>1</bash-exit-code>"
-            )),
-        ]
-    }
-
-    fn window_request(
-        &mut self,
-        request_id: RequestId,
-        request: wire::ControlRequest,
-    ) -> Vec<Effect> {
-        let Some(session) = self.acp_session().map(str::to_owned) else {
-            return vec![failure(
-                request_id,
-                &format!("{} isn't running", self.agent),
-            )];
-        };
-        match request {
-            wire::ControlRequest::Initialize { .. } => vec![self.initialized(request_id)],
-            wire::ControlRequest::Interrupt => {
-                let mut effects = vec![success(request_id, Value::Object(Map::new()))];
-                effects.extend(self.cancel_queued_prompts());
-                if self.busy {
-                    effects.push(Self::cancel(session));
-                }
-                effects
-            }
-            wire::ControlRequest::SetModel { model } => {
-                vec![self.set_model_request(session, model, Some(request_id))]
-            }
-            wire::ControlRequest::SetProgramMode { mode } => {
-                let mode = mode.to_string();
-                vec![self.set_mode_request(session, mode, Some(request_id))]
-            }
-            wire::ControlRequest::GetSettings
-                if self.agent == Agent::Agy || self.thought_level_config_id.is_some() =>
-            {
-                let answer = SettingsAnswer {
-                    applied: AppliedSettings {
-                        model: self.model.clone(),
-                        effort: self.thought_level.clone(),
-                        effort_levels: Some(self.thought_levels.clone()),
-                    },
-                };
-                vec![success_as(request_id, &answer)]
-            }
-            wire::ControlRequest::ApplyFlagSettings { settings }
-                if self.agent == Agent::Agy || self.thought_level_config_id.is_some() =>
-            {
-                match self.thought_level_config_id.clone() {
-                    Some(config_id) => vec![self.request(
-                        acp::ClientCall::SetConfigOption(acp::SetConfigOptionParams {
-                            session_id: session,
-                            config_id,
-                            value: settings.effort.to_string(),
-                        }),
-                        Asked::Effort {
-                            request: request_id,
-                            effort: settings.effort,
-                        },
-                    )],
-                    None => vec![failure(
-                        request_id,
-                        "the model in use takes no effort level",
-                    )],
-                }
-            }
-            wire::ControlRequest::SetPermissionMode { .. } => {
-                vec![failure(
-                    request_id,
-                    &format!("{} has modes of its own, not Claude Code's", self.agent),
-                )]
-            }
-            wire::ControlRequest::GetUsage if self.agent.reports_quotas() => {
-                vec![Effect::Quotas {
-                    request: Some(request_id),
-                }]
-            }
-            wire::ControlRequest::GetContextUsage => match self.context {
-                Some(context) => vec![success_as(request_id, &context_report(context))],
-                None => vec![failure(
-                    request_id,
-                    &format!("{} hasn't said how full the context is yet", self.agent),
-                )],
-            },
-            wire::ControlRequest::StopTask { .. }
-            | wire::ControlRequest::GetTaskOutput { .. }
-            | wire::ControlRequest::SideQuestion { .. }
-            | wire::ControlRequest::ApplyFlagSettings { .. }
-            | wire::ControlRequest::GetSettings
-            | wire::ControlRequest::RenameSession { .. }
-            | wire::ControlRequest::GetUsage => {
-                vec![failure(
-                    request_id,
-                    &format!("{} doesn't do this", self.agent),
-                )]
-            }
-        }
-    }
-
-    /// Allows future messages from a verified `sender` (such as a parent or spawned worker
-    /// session) to come in without asking.
-    pub(super) fn let_sender_in(&mut self, sender: String) {
-        self.senders_let_in.insert(sender);
-    }
-
-    /// Takes another session's message from the inbox. It comes in if `verified_sender` was let
-    /// in, or `peer_messages` lets all in; otherwise it waits while the window asks.
-    pub(super) fn peer(
-        &mut self,
-        content: String,
-        verified_sender: Option<&str>,
-        peer_messages: PeerMessages,
-    ) -> Vec<Effect> {
-        let (claimed, body) = unwrapped(&content);
-        let let_in = match peer_messages {
-            PeerMessages::LetAllIn => true,
-            PeerMessages::AskEachSender => {
-                verified_sender.is_some_and(|name| self.senders_let_in.contains(name))
-            }
-        };
-        if let_in {
-            return self.came_in(verified_sender, &content);
-        }
-        // Only a sender verified by its running session record can be remembered for later; an
-        // unverified sender is asked every time.
-        let shown_sender = verified_sender.or(claimed.as_deref());
-        let request = match IncomingRequest::incoming_message(verified_sender, body) {
-            Ok(mut request) => {
-                if verified_sender.is_none()
-                    && let Some(claimed) = shown_sender
-                    && let IncomingRequest::CanUseTool { input, .. } = &mut request
-                    && let Ok(mut parsed) = serde_json::from_value::<
-                        crate::external::tool_input::IncomingMessageInput,
-                    >(input.clone())
-                {
-                    parsed.from = format!("{claimed} (unverified)");
-                    if let Ok(updated) = serde_json::to_value(parsed) {
-                        *input = updated;
-                    }
-                }
-                request
-            }
-            Err(error) => {
-                tracing::warn!(%error, "a message waiting to come in can't be asked about: turned down");
-                return Vec::new();
-            }
-        };
-        let request_id = self.local_request(crate::ids::RequestKind::AcpMessage);
-        self.waiting.insert(
-            request_id.clone(),
-            WaitingPeer {
-                verified_sender: verified_sender.map(str::to_owned),
-                content,
-            },
-        );
-        vec![Effect::ToWindow(Event::ControlRequest {
-            request_id,
-            request,
-        })]
-    }
-
-    /// Lets in a message you allowed, and its verified sender if you took that offer.
-    pub(super) fn let_in(
-        &mut self,
-        waiting: &WaitingPeer,
-        offered: &[wire::PermissionUpdate],
-    ) -> Vec<Effect> {
-        if let Some(verified) = waiting.verified_sender.as_deref()
-            && wire::sender_let_in(offered).as_deref() == Some(verified)
-        {
-            self.senders_let_in.insert(verified.to_owned());
-        }
-        self.came_in(waiting.verified_sender.as_deref(), &waiting.content)
-    }
-
-    /// Shows another session's message and queues it for the agent as a prompt, rebuilding the
-    /// envelope from `verified_sender` so unauthenticated sender attributes cannot drift.
-    fn came_in(&mut self, verified_sender: Option<&str>, content: &str) -> Vec<Effect> {
-        let (claimed, body) = unwrapped(content);
-        let (name, envelope) = bound_envelope(verified_sender, claimed.as_deref(), &body);
-        let id = crate::ids::PromptId::new_random();
-        let mut effects = vec![Effect::ToWindow(Event::User(UserLine::from_peer(
-            envelope.clone(),
-            name,
-            Some(body),
-            Some(id),
-        )))];
-        self.queue.push_back(Queued::Peer { id, envelope });
-        if self.busy || self.acp_session().is_none() {
-            effects.push(Effect::ToWindow(Event::CommandLifecycle {
-                prompt: id,
-                state: wire::CommandState::Queued,
-            }));
-        } else {
-            effects.extend(self.next_turn());
-        }
-        effects
-    }
-
-    /// Removes and returns all queued peer messages in arrival order while keeping queued user
-    /// prompts untouched.
-    pub(super) fn drain_queued_peers(&mut self) -> (Vec<crate::ids::PromptId>, Vec<String>) {
-        let mut ids = Vec::new();
-        let mut envelopes = Vec::new();
-        let mut kept = VecDeque::with_capacity(self.queue.len());
-        for queued in std::mem::take(&mut self.queue) {
-            match queued {
-                Queued::Peer { id, envelope } => {
-                    ids.push(id);
-                    envelopes.push(envelope);
-                }
-                user @ Queued::User { .. } => kept.push_back(user),
-            }
-        }
-        self.queue = kept;
-        (ids, envelopes)
-    }
-
-    /// Appends a trusted count notice to a Warte MCP tool answer (`send_message`,
-    /// `list_sessions`, `start_session`) when approved peer messages are queued, keeping raw
-    /// untrusted peer content isolated to `check_messages` and peer turns.
-    pub(super) fn note_pending_peers(&self, answer: &mut super::tool::Answer) {
-        let count = self
-            .queue
-            .iter()
-            .filter(|queued| matches!(queued, Queued::Peer { .. }))
-            .count();
-        if count == 0 {
-            return;
-        }
-        if count == 1 {
-            answer.text.push_str(
-                "\n\nNote: 1 incoming message is waiting; call check_messages to read it.",
-            );
-        } else {
-            answer.text.push_str("\n\nNote: ");
-            answer.text.push_str(&count.to_string());
-            answer
-                .text
-                .push_str(" incoming messages are waiting; call check_messages to read them.");
-        }
-    }
-
-    /// Prompts the agent with what waits, if it is free.
-    fn next_turn(&mut self) -> Vec<Effect> {
-        if self.busy {
-            return Vec::new();
-        }
-        let Some(session) = self.acp_session().map(str::to_owned) else {
-            return Vec::new();
-        };
-        let Some(queued) = self.queue.pop_front() else {
-            return Vec::new();
-        };
-        let mut effects = vec![Effect::ToWindow(Event::System(System::Init {
-            session_id: self.id.clone(),
-            model: self.model.clone().unwrap_or_default(),
-            permission_mode: Mode::Unknown(self.mode.clone().unwrap_or_default()),
-            cwd: self.cwd.clone(),
-        }))];
-        let prompt = match queued {
-            Queued::User {
-                id,
-                mut images,
-                text,
-            } => {
-                effects.push(Effect::ToWindow(Event::CommandLifecycle {
-                    prompt: id,
-                    state: wire::CommandState::Started,
-                }));
-                let directive = match (self.announced_reply_language, self.reply_language) {
-                    (None, Some(lang)) => lang.reply_instruction().map(|s| format!("[{s}]\n\n")),
-                    (Some(old), Some(new)) if old != new => {
-                        new.reply_switch_instruction().map(|s| format!("[{s}]\n\n"))
-                    }
-                    (Some(_), None) => Some(
-                        "[The user turned off the reply language setting. From this turn onward, supersede any earlier reply language instruction and answer in the user's input language.]\n\n"
-                            .to_owned(),
-                    ),
-                    (None, None) | (Some(_), Some(_)) => None,
-                };
-                if let Some(directive) = directive {
-                    images.push(acp::PromptBlock::Text { text: directive });
-                }
-                self.announced_reply_language = self.reply_language;
-                if !text.is_empty() {
-                    images.push(acp::PromptBlock::Text { text });
-                }
-                images
-            }
-            Queued::Peer { id, envelope } => {
-                effects.push(Effect::ToWindow(Event::CommandLifecycle {
-                    prompt: id,
-                    state: wire::CommandState::Started,
-                }));
-                let mut envelopes = vec![envelope];
-                while matches!(self.queue.front(), Some(Queued::Peer { .. })) {
-                    if let Some(Queued::Peer { id, envelope }) = self.queue.pop_front() {
-                        effects.push(Effect::ToWindow(Event::CommandLifecycle {
-                            prompt: id,
-                            state: wire::CommandState::Started,
-                        }));
-                        envelopes.push(envelope);
-                    }
-                }
-                vec![acp::PromptBlock::Text {
-                    text: acp_peer_prompt(&envelopes.join("\n\n")),
-                }]
-            }
-        };
-        self.busy = true;
-        self.turn_tools = 0;
-        self.said.clear();
-        effects.push(self.request(
-            acp::ClientCall::Prompt(acp::PromptParams {
-                session_id: session,
-                prompt,
-            }),
-            Asked::Prompt,
-        ));
-        effects
-    }
-
-    /// Asks for another model, with `session/set_config_option` for an agent that uses
-    /// `configOptions`, else with `session/set_model`.
-    fn set_model_request(
-        &mut self,
-        session: String,
-        model: String,
-        request: Option<RequestId>,
-    ) -> Effect {
-        let call = match &self.model_config_id {
-            Some(config_id) => acp::ClientCall::SetConfigOption(acp::SetConfigOptionParams {
-                session_id: session,
-                config_id: config_id.clone(),
-                value: model.clone(),
-            }),
-            None => acp::ClientCall::SetModel(acp::SetModelParams {
-                session_id: session,
-                model_id: model.clone(),
-            }),
-        };
-        self.request(call, Asked::Model { request, model })
-    }
-
-    /// Asks for another mode, with `session/set_config_option` for an agent that sets modes in
-    /// `configOptions`, else with `session/set_mode`.
-    fn set_mode_request(
-        &mut self,
-        session: String,
-        mode: String,
-        request: Option<RequestId>,
-    ) -> Effect {
-        let call = match &self.mode_config_id {
-            Some(config_id) => acp::ClientCall::SetConfigOption(acp::SetConfigOptionParams {
-                session_id: session,
-                config_id: config_id.clone(),
-                value: mode.clone(),
-            }),
-            None => acp::ClientCall::SetMode(acp::SetModeParams {
-                session_id: session,
-                mode_id: mode.clone(),
-            }),
-        };
-        self.request(call, Asked::Mode { request, mode })
-    }
-
-    /// Reads models, modes, and reasoning effort (`thought_level`) from `configOptions`, for an
-    /// agent that sends them there rather than in `Opened`. Returns the new mode if it changed.
-    fn apply_config_options(&mut self, options: &[ConfigOption]) -> Option<String> {
-        let mut mode_changed = None;
-        let mut saw_thought_level = false;
-        for option in options {
-            let category = option.category.as_deref();
-            if category == Some("model") || (category.is_none() && option.id == "model") {
-                self.model_config_id = Some(option.id.clone());
-                let models: Vec<acp::Model> = option
-                    .choices()
-                    .into_iter()
-                    .map(|choice| acp::Model {
-                        model_id: choice.value.clone(),
-                        name: if choice.name.is_empty() {
-                            choice.value.clone()
-                        } else {
-                            choice.name.clone()
-                        },
-                    })
-                    .collect();
-                if !models.is_empty() {
-                    self.models = models;
-                }
-                if let Some(current) = &option.current_value {
-                    let current_known = self
-                        .model
-                        .as_deref()
-                        .is_some_and(|model| self.models.iter().any(|item| item.model_id == model));
-                    if self.requested_model.is_none() || !current_known {
-                        self.model = Some(current.clone());
-                    }
-                }
-            } else if category == Some("thought_level")
-                || (category.is_none() && option.id == "thought_level")
-            {
-                saw_thought_level = true;
-                self.thought_level_config_id = Some(option.id.clone());
-                self.thought_levels = option
-                    .choices()
-                    .into_iter()
-                    .map(|choice| parse_effort(&choice.value))
-                    .collect();
-                self.thought_level = option
-                    .current_value
-                    .as_deref()
-                    .filter(|value| !value.is_empty())
-                    .map(parse_effort);
-            } else if category == Some("mode") || (category.is_none() && option.id == "mode") {
-                self.mode_config_id = Some(option.id.clone());
-                let modes: Vec<acp::SessionMode> = option
-                    .choices()
-                    .into_iter()
-                    .map(|choice| acp::SessionMode {
-                        id: choice.value.clone(),
-                        name: if choice.name.is_empty() {
-                            choice.value.clone()
-                        } else {
-                            choice.name.clone()
-                        },
-                        description: choice.description.clone(),
-                    })
-                    .collect();
-                if !modes.is_empty() {
-                    self.modes = modes;
-                }
-                if let Some(current) = &option.current_value
-                    && self.mode.as_ref() != Some(current)
-                {
-                    self.mode = Some(current.clone());
-                    mode_changed = Some(current.clone());
-                }
-            }
-        }
-        // Switching to a model without reasoning effort (such as Orchestrator) omits
-        // `thought_level` from `configOptions`: clear the previous model's levels.
-        if !options.is_empty() && !saw_thought_level {
-            self.thought_level_config_id = None;
-            self.thought_levels.clear();
-            self.thought_level = None;
-        }
-        mode_changed
-    }
-
-    fn flush_replay_user(&mut self) -> Vec<Effect> {
-        if self.replay_user.is_empty() {
-            return Vec::new();
-        }
-        let text = std::mem::take(&mut self.replay_user);
-        vec![Effect::ToWindow(Event::User(UserLine::replayed(
-            UserContent::Text(text),
-        )))]
-    }
-
-    /// Takes a change in the session.
-    fn updated(&mut self, update: Change) -> Vec<Effect> {
-        match update {
-            // Context usage, commands, modes, config options, and session title still apply
-            // while a loaded session replays its history.
-            Change::UsageUpdate { used, size } => {
-                self.context = Some(ContextUsed { used, size });
-                return vec![Effect::ToWindow(Event::System(System::ContextUsed {
-                    used,
-                    size,
-                }))];
-            }
-            Change::AvailableCommandsUpdate { available_commands } => {
-                self.commands = available_commands.into_iter().map(command_info).collect();
-                if matches!(self.phase, Phase::Ready(_)) {
-                    return vec![Effect::ToWindow(Event::System(System::Commands {
-                        commands: self.commands.clone(),
-                    }))];
-                }
-                return Vec::new();
-            }
-            Change::ConfigOptionUpdate { config_options } => {
-                let changed = self.apply_config_options(&config_options);
-                return if matches!(self.phase, Phase::Ready(_))
-                    && let Some(mode) = changed
-                {
-                    vec![Effect::ToWindow(Event::System(System::ProgramMode {
-                        mode: ModeId::from(mode),
-                    }))]
-                } else {
-                    Vec::new()
-                };
-            }
-            Change::CurrentModeUpdate { current_mode_id } => {
-                self.mode = Some(current_mode_id.clone());
-                return if matches!(self.phase, Phase::Ready(_)) {
-                    vec![Effect::ToWindow(Event::System(System::ProgramMode {
-                        mode: ModeId::from(current_mode_id),
-                    }))]
-                } else {
-                    Vec::new()
-                };
-            }
-            Change::SessionInfoUpdate { title: Some(title) }
-                if matches!(self.phase, Phase::Ready(_)) && !title.trim().is_empty() =>
-            {
-                return vec![Effect::ToWindow(Event::System(System::SessionTitle {
-                    title,
-                }))];
-            }
-            Change::SessionInfoUpdate { .. } => return Vec::new(),
-            Change::AgentMessageChunk { .. }
-            | Change::AgentThoughtChunk { .. }
-            | Change::UserMessageChunk { .. }
-            | Change::ToolCall(_)
-            | Change::ToolCallUpdate(_)
-            | Change::Plan { .. }
-            | Change::Other => {}
-        }
-        let replaying = matches!(self.phase, Phase::Opening { loading: true });
-        if replaying && !matches!(self.start, Start::ResumeReplay(_)) {
-            // A loaded session's history: the window reads it from the agent's records.
-            return Vec::new();
-        }
-        match update {
-            Change::UserMessageChunk {
-                content: Some(Chunk::Text { text }),
-            } if replaying => {
-                self.replay_user.push_str(&text);
-                Vec::new()
-            }
-            Change::AgentMessageChunk {
-                content: Chunk::Text { text },
-            } => {
-                let mut effects = if replaying {
-                    self.flush_replay_user()
-                } else {
-                    Vec::new()
-                };
-                self.said.push_str(&text);
-                effects.push(Effect::ToWindow(Event::AgentMessageChunk { text }));
-                effects
-            }
-            Change::AgentThoughtChunk {
-                content: Chunk::Text { text },
-            } => {
-                let mut effects = if replaying {
-                    self.flush_replay_user()
-                } else {
-                    Vec::new()
-                };
-                effects.push(Effect::ToWindow(Event::AgentThoughtChunk { text }));
-                effects
-            }
-            Change::ToolCall(call) => {
-                let mut effects = if replaying {
-                    self.flush_replay_user()
-                } else {
-                    Vec::new()
-                };
-                effects.extend(self.tool_call(&call));
-                effects
-            }
-            Change::ToolCallUpdate(call) => self.tool_call_update(&call),
-            Change::Plan { entries } => self.plan_updated(&entries),
-            Change::AgentMessageChunk { .. }
-            | Change::AgentThoughtChunk { .. }
-            | Change::UserMessageChunk { .. }
-            | Change::SessionInfoUpdate { .. }
-            | Change::CurrentModeUpdate { .. }
-            | Change::AvailableCommandsUpdate { .. }
-            | Change::ConfigOptionUpdate { .. }
-            | Change::UsageUpdate { .. }
-            | Change::Other => Vec::new(),
-        }
-    }
-
-    fn plan_updated(&mut self, entries: &[PlanEntry]) -> Vec<Effect> {
-        if entries.is_empty() {
-            return Vec::new();
-        }
-        let input = match serde_json::to_value(plan_todos(entries)) {
-            Ok(input) => input,
-            Err(error) => {
-                tracing::warn!(%error, "the agent's plan can't be written: not shown");
-                return Vec::new();
-            }
-        };
-        let id = ToolUseId::from(self.local_id("plan"));
-        let tool_use = ContentBlock::ToolUse {
-            id: id.clone(),
-            name: ToolName::TodoWrite,
-            input,
-        };
-        let mut effects = vec![self.tool_use_message(tool_use)];
-        effects.extend(tool_result_effects(id, "Updated.".to_owned(), false));
-        effects
-    }
-
-    /// Returns one of the calls Warte acts on (`Call::Named`) as the message that makes it.
-    fn tool_use_message(&mut self, tool_use: ContentBlock) -> Effect {
-        Effect::ToWindow(Event::Assistant {
-            message: ApiMessage {
-                id: MessageId::from(self.local_id("message")),
-                content: vec![tool_use],
-                usage: Usage::default(),
-            },
-            parent_tool_use_id: None,
-            error: None,
-        })
-    }
-
-    /// Ends the turn on the prompt's answer and sends what waits next. A refused sign-in goes
-    /// to the window as an HTTP 401 in the turn's result, so that it offers to sign in again
-    /// rather than show the agent's words.
-    fn turn_ended(&mut self, prompted: Option<&Prompted>, failure: Option<Failure>) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        // A turn the agent cut short ends as failed, saying why, so it doesn't read as done.
-        let failure = failure.or_else(|| {
-            prompted
-                .and_then(|prompted| cut_short(prompted.stop_reason))
-                .map(Failure::Said)
-        });
-        let error = failure.map(|failure| match failure {
-            Failure::Said(message) | Failure::SignIn(message) => message,
-        });
-        let agent = self.agent;
-        if let Some(Failure::Said(error)) = failure {
-            let id = MessageId::from(self.local_id("message"));
-            let quota_hit = is_quota_exhausted(error);
-            let text = if quota_hit {
-                format!(
-                    "{agent}: {error}\n\nSwitch to another model in the model menu below, or wait \
-                     for the quota to reset."
-                )
-            } else {
-                format!("{agent}: {error}")
-            };
-            effects.push(Effect::ToWindow(Event::Assistant {
-                message: ApiMessage {
-                    id,
-                    content: vec![ContentBlock::Text { text }],
-                    usage: Usage::default(),
-                },
-                parent_tool_use_id: None,
-                error: Some(if quota_hit {
-                    AssistantError::RateLimit
-                } else {
-                    AssistantError::Other
-                }),
-            }));
-        }
-        // Calls the agent never answered for, or never gave arguments for, are done now.
-        let open: Vec<String> = self
-            .entries
-            .iter()
-            .filter_map(|(id, entry)| match entry {
-                Entry::Shown(shown) if !shown.done => Some(id.clone()),
-                Entry::Kept(_) => Some(id.clone()),
-                Entry::Shown(_) => None,
-            })
-            .collect();
-        for id in open {
-            effects.extend(self.tool_call_update(&ToolCall {
-                tool_call_id: id,
-                status: Some(ToolStatus::Failed),
-                ..ToolCall::default()
-            }));
-        }
-        // A cancelled turn was stopped, not failed: by you, or by the agent itself, as opencode
-        // stops when you reject a call.
-        let failed = error.is_some();
-        let model = self.model.clone().unwrap_or_else(|| agent.to_string());
-        effects.push(Effect::ToWindow(Event::Result(TurnResult {
-            subtype: if failed {
-                ResultKind::ErrorDuringExecution
-            } else {
-                ResultKind::Success
-            },
-            is_error: failed,
-            result: Some(std::mem::take(&mut self.said)),
-            errors: error
-                .map(|error| Value::String(error.to_owned()))
-                .into_iter()
-                .collect(),
-            total_cost_usd: None,
-            model_usage: HashMap::from([(
-                model,
-                ModelUsage {
-                    context_window: self.context.map(|context| context.size),
-                },
-            )]),
-            api_error_status: matches!(failure, Some(Failure::SignIn(_))).then_some(401),
-            // The agent says how many tokens the turn took, not how long it took.
-            duration_ms: None,
-            usage: prompted
-                .and_then(|prompted| prompted.usage.as_ref())
-                .map_or_default(|used| Usage {
-                    input_tokens: used.input_tokens,
-                    cache_creation_input_tokens: used.cached_write_tokens,
-                    cache_read_input_tokens: used.cached_read_tokens,
-                    output_tokens: used.output_tokens,
-                }),
-        })));
-        self.busy = false;
-        effects.extend(self.subagents());
-        if self.agent.reports_quotas() {
-            effects.push(Effect::Quotas { request: None });
-        }
-        effects.extend(self.next_turn());
-        effects
-    }
-}
-
-/// Returns why the agent ended a turn early, in words; `None` for a turn it finished or you
-/// interrupted.
-fn cut_short(reason: StopReason) -> Option<&'static str> {
-    match reason {
-        StopReason::EndTurn | StopReason::Cancelled => None,
-        StopReason::MaxTokens => Some("stopped: the answer reached the most it may write at once"),
-        StopReason::MaxTurnRequests => {
-            Some("stopped: the turn reached the most requests it may make")
-        }
-        StopReason::Refusal => Some("refused to go on"),
-        StopReason::Other => Some("stopped, for a reason Warte doesn't know"),
-    }
-}
-
-/// Escapes `&`, `<` and `>` as Claude Code does in its `<bash-…>` rows.
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// A line from the window that Warte doesn't read. A control request is refused with the
-/// reason, so the window doesn't wait on it; anything else is dropped.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CommandControlPeek {
-    #[serde(rename = "ControlRequest")]
-    control: CommandControlInner,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CommandControlInner {
-    request_id: RequestId,
-    #[serde(rename = "request")]
-    _request: Value,
-}
-
-fn unreadable_from_window(line: &str, error: &serde_json::Error) -> Vec<Effect> {
-    if let Ok(CommandControlPeek { control }) = serde_json::from_str(line) {
-        return vec![failure(
-            control.request_id,
-            &format!("Warte can't read this request: {error}"),
-        )];
-    }
-    tracing::warn!(%error, "a command from the window that can't be read: dropped");
-    Vec::new()
-}
-
-fn parse_effort(value: &str) -> EffortLevel {
-    match value.to_ascii_lowercase().parse::<Effort>() {
-        Ok(known) => EffortLevel::Known(known),
-        Err(_) => EffortLevel::Unknown(value.to_owned()),
-    }
-}
-
-fn command_info(command: AvailableCommand) -> CommandInfo {
-    CommandInfo {
-        name: command.name,
-        description: command.description,
-        argument_hint: command.input.map_or_default(|input| input.hint),
-    }
-}
-
-fn plan_todos(entries: &[PlanEntry]) -> TodoWriteInput {
-    TodoWriteInput {
-        todos: entries
-            .iter()
-            .map(|entry| Todo {
-                content: entry.content.clone(),
-                status: match entry.status {
-                    PlanStatus::Pending => TodoStatus::Pending,
-                    PlanStatus::InProgress => TodoStatus::InProgress,
-                    PlanStatus::Completed => TodoStatus::Completed,
-                    PlanStatus::Other => TodoStatus::Other,
-                },
-            })
-            .collect(),
-    }
-}
-
-/// Answers `request` with `response`, or with a failure if it can't be written.
-fn success_as(request: RequestId, response: &impl serde::Serialize) -> Effect {
-    match serde_json::to_value(response) {
-        Ok(response) => success(request, response),
-        Err(error) => failure(request, &format!("the answer can't be written: {error}")),
-    }
-}
-
-fn success(request: RequestId, response: Value) -> Effect {
-    Effect::ToWindow(Event::ControlAnswered(ControlResponse::Success {
-        request_id: request,
-        response,
-    }))
-}
-
-fn failure(request: RequestId, error: &str) -> Effect {
-    Effect::ToWindow(Event::ControlAnswered(ControlResponse::Error {
-        request_id: request,
-        error: error.to_owned(),
-    }))
-}
-
-/// Turns a [`Command::Prompt`]'s attached images into `session/prompt`'s blocks.
-fn command_image_blocks(images: &[wire::ImageBlock]) -> Vec<acp::PromptBlock> {
-    images
-        .iter()
-        .map(|image| acp::PromptBlock::Image {
-            mime_type: image.media_type(),
-            data: image.data().to_owned(),
-        })
-        .collect()
-}
+//! Tests for the ACP adapter state machine.
 
 #[cfg(test)]
-mod tests {
+mod cases {
     use serde_json::json;
 
-    use super::calls::{drawn, result_text};
-    use super::*;
+    use super::super::calls::{drawn, result_text};
+    use super::super::*;
+    use crate::acp::outbox::acp_peer_prompt;
     use crate::app::PermissionMode;
     use crate::call::AcpOptionKind;
     use crate::call::{AcpCall, AcpKind, AcpOption, AcpStatus, Call, Diff, OptionId};
     use crate::external::acp::Location;
+    use crate::external::acp::ToolCall;
     use crate::external::acp::ToolContent;
     use crate::external::wire::{ControlRequest, MediaType, ModeId};
+    use crate::sessions::LiveStatus;
+    use crate::settings::PeerMessages;
     use crate::warte_tool::WarteTool;
 
     const ID: &str = "11111111-2222-4333-8444-555555555555";
@@ -2054,12 +158,12 @@ mod tests {
         }
     }
 
-    fn translator(start: Start) -> Translator {
+    fn translator(start: Start) -> Adapter {
         translator_for(Agent::Agy, start)
     }
 
-    fn translator_for(agent: Agent, start: Start) -> Translator {
-        Translator::new(
+    fn translator_for(agent: Agent, start: Start) -> Adapter {
+        Adapter::new(
             agent,
             SessionId::try_from(ID.to_owned()).expect("an id"),
             PathBuf::from("/work"),
@@ -2085,7 +189,9 @@ mod tests {
                 | Effect::StartSession { .. }
                 | Effect::AnswerTool { .. }
                 | Effect::Subagents { .. }
-                | Effect::Quotas { .. } => None,
+                | Effect::Quotas { .. }
+                | Effect::RunShell { .. }
+                | Effect::CancelShell => None,
             })
             .collect()
     }
@@ -2102,7 +208,9 @@ mod tests {
                 | Effect::StartSession { .. }
                 | Effect::AnswerTool { .. }
                 | Effect::Subagents { .. }
-                | Effect::Quotas { .. } => None,
+                | Effect::Quotas { .. }
+                | Effect::RunShell { .. }
+                | Effect::CancelShell => None,
             })
             .map(|line| serde_json::from_str(&line).expect("a line of JSON"))
             .collect()
@@ -2288,11 +396,11 @@ mod tests {
     }
 
     /// A translator past `initialize` and `session/new`, its session `s`.
-    fn opened() -> Translator {
+    fn opened() -> Adapter {
         opened_with(Agent::Agy)
     }
 
-    fn opened_with(agent: Agent) -> Translator {
+    fn opened_with(agent: Agent) -> Adapter {
         let mut translator = translator_for(agent, Start::New);
         translator.start();
         translator.agent_said(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
@@ -2324,7 +432,7 @@ mod tests {
             asked
                 .first()
                 .and_then(|line| line.pointer("/params/mcpServers/0/args/0")),
-            Some(&json!(super::super::TOOL_FLAG))
+            Some(&json!(crate::acp::TOOL_FLAG))
         );
         let opened = translator.agent_said(
             r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"availableModels":[{"modelId":"m1","name":"Model one"}],"currentModelId":"m1"}}}"#,
@@ -2785,7 +893,7 @@ mod tests {
 
     #[test]
     fn a_peer_message_waits_for_its_turn() {
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let first = translator.window_said(&prompt("hello"));
         let prompt_id = agent_lines(&first)
             .into_iter()
@@ -2838,7 +946,7 @@ mod tests {
 
     #[test]
     fn a_peer_message_arriving_while_opening_starts_once_ready() {
-        let mut translator = Translator::new(
+        let mut translator = Adapter::new(
             Agent::Agy,
             SessionId::try_from(ID.to_owned()).expect("id"),
             PathBuf::from("/work"),
@@ -2906,7 +1014,7 @@ mod tests {
 
     #[test]
     fn queued_peer_messages_coalesce_without_jumping_user_prompts() {
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let first = translator.window_said(&prompt("first"));
         let first_id = prompt_id(&first);
 
@@ -2980,7 +1088,7 @@ mod tests {
 
     #[test]
     fn check_messages_drains_queued_peers_mid_turn_without_leaking_unapproved() {
-        fn tool_answer(effects: &[Effect]) -> &super::super::tool::Answer {
+        fn tool_answer(effects: &[Effect]) -> &crate::acp::tool::Answer {
             effects
                 .iter()
                 .find_map(|effect| match effect {
@@ -2992,12 +1100,14 @@ mod tests {
                     | Effect::List(_)
                     | Effect::StartSession { .. }
                     | Effect::Subagents { .. }
-                    | Effect::Quotas { .. } => None,
+                    | Effect::Quotas { .. }
+                    | Effect::RunShell { .. }
+                    | Effect::CancelShell => None,
                 })
                 .expect("answered check_messages")
         }
 
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let first = translator.window_said(&prompt("work"));
         let first_id = prompt_id(&first);
 
@@ -3050,7 +1160,7 @@ mod tests {
 
     #[test]
     fn note_pending_peers_reports_count_without_mixing_untrusted_peer_text() {
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let first = translator.window_said(&prompt("work"));
         let first_id = prompt_id(&first);
 
@@ -3060,7 +1170,7 @@ mod tests {
         let _u2 = translator.window_said(&prompt("follow-up"));
         let _p2 = translator.peer(e2.to_owned(), Some("peer-b"), PeerMessages::LetAllIn);
 
-        let mut answer = super::super::tool::Answer {
+        let mut answer = crate::acp::tool::Answer {
             text: "Delivered to peer-a.".to_owned(),
             error: false,
         };
@@ -3263,7 +1373,7 @@ mod tests {
 
     #[test]
     fn start_session_is_refused_authoritatively_when_allow_spawn_is_false() {
-        let mut translator = Translator::new(
+        let mut translator = Adapter::new(
             Agent::Agy,
             SessionId::try_from(ID.to_owned()).expect("an id"),
             PathBuf::from("/work"),
@@ -3418,7 +1528,7 @@ mod tests {
         translator.tool_called(CallId(9), "calm-heron".to_owned(), "hi".to_owned());
         translator.tool_told(
             CallId(9),
-            &super::super::tool::Answer {
+            &crate::acp::tool::Answer {
                 text: "Delivered to calm-heron.".to_owned(),
                 error: false,
             },
@@ -3539,7 +1649,9 @@ mod tests {
                     | Effect::List(_)
                     | Effect::StartSession { .. }
                     | Effect::AnswerTool { .. }
-                    | Effect::Quotas { .. } => None,
+                    | Effect::Quotas { .. }
+                    | Effect::RunShell { .. }
+                    | Effect::CancelShell => None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -3565,7 +1677,7 @@ mod tests {
 
     #[test]
     fn shell_commands_are_refused() {
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let refused = translator.window_said(&said(&Command::Shell {
             command: "ls <dir>".to_owned(),
         }));
@@ -3733,7 +1845,7 @@ mod tests {
         .expect("quotas")
         .command
         .data;
-        let limits = super::usage::plan_limits(&quotas, Some("Gemini 3.8 Flash (High)"));
+        let limits = super::super::usage::plan_limits(&quotas, Some("Gemini 3.8 Flash (High)"));
         let [weekly, five_hour] = limits.as_slice() else {
             panic!("two limits");
         };
@@ -3744,7 +1856,7 @@ mod tests {
         assert_eq!(five_hour.resets_at, None);
         assert_eq!(five_hour.percent, 0.0);
 
-        let windows = super::usage::limit_windows(&limits);
+        let windows = super::super::usage::limit_windows(&limits);
         assert_eq!(
             windows.seven_day.and_then(|window| window.resets_at),
             weekly.resets_at
@@ -3757,11 +1869,11 @@ mod tests {
         let mut translator = opened();
         assert!(
             translator
-                .quotas_told(None, Err(super::super::QuotaError::TimedOut))
+                .quotas_told(None, Err(crate::acp::QuotaError::TimedOut))
                 .is_empty()
         );
         let failed = window_lines(
-            &translator.quotas_told(Some(req("u1")), Err(super::super::QuotaError::TimedOut)),
+            &translator.quotas_told(Some(req("u1")), Err(crate::acp::QuotaError::TimedOut)),
         );
         assert_eq!(
             failed
@@ -4212,7 +2324,7 @@ mod tests {
 
     #[test]
     fn an_interrupt_cancels_your_queued_prompts_and_keeps_messages_let_in() {
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let started = translator.window_said(&prompt("First task"));
         let first_rpc = prompt_id(&started);
         let queued = crate::ids::PromptId::new_random();
@@ -4222,12 +2334,14 @@ mod tests {
             images: Vec::new(),
             text: "Later task".to_owned(),
         })));
-        drop(translator.peer(
-            "<cross-session-message from-name=\"worker\">\nTests pass\n</cross-session-message>"
-                .to_owned(),
-            Some("worker"),
-            PeerMessages::LetAllIn,
-        ));
+        drop(
+            translator.peer(
+                "<cross-session-message from-name=\"worker\">\nTests pass\n</cross-session-message>"
+                    .to_owned(),
+                Some("worker"),
+                PeerMessages::LetAllIn,
+            ),
+        );
 
         let interrupted = translator.window_said(&asks("stop-1", ControlRequest::Interrupt));
         assert!(interrupted.iter().any(|effect| matches!(
@@ -4253,7 +2367,7 @@ mod tests {
 
     #[test]
     fn queued_acp_prompts_report_lifecycle_and_support_edit_and_cancel() {
-        let mut translator = opened();
+        let mut translator = opened_with(Agent::Opencode);
         let first_id = crate::ids::PromptId::new_random();
         let second_id = crate::ids::PromptId::new_random();
         let third_id = crate::ids::PromptId::new_random();
@@ -4355,7 +2469,7 @@ mod tests {
 
     #[test]
     fn agy_applies_initial_auto_mode_thought_level_resume_close_and_title() {
-        let mut t = Translator::new(
+        let mut t = Adapter::new(
             Agent::Agy,
             SessionId::try_from(ID.to_owned()).expect("an id"),
             PathBuf::from("/work"),
@@ -4675,5 +2789,515 @@ mod tests {
                 if mode.to_string() == "default"
         )));
         assert_eq!(parse_effort("none"), EffortLevel::Known(Effort::None));
+    }
+
+    #[test]
+    fn agy_steers_busy_turn_immediately_for_peer_message_and_ignores_handoff_response() {
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("Long task"));
+        let first_rpc = prompt_id(&first);
+
+        let envelope = "<cross-session-message from-name=\"claude-peer\" from-mode=\"prompting\">\nUrgent update\n</cross-session-message>";
+        let steered = translator.peer(
+            envelope.to_owned(),
+            Some("claude-peer"),
+            PeerMessages::LetAllIn,
+        );
+        let steer_rpc = prompt_id(&steered);
+        assert_ne!(steer_rpc, first_rpc);
+        let sent_prompt = agent_lines(&steered)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("peer message steered immediately into running turn");
+        assert_eq!(
+            sent_prompt.pointer("/params/prompt/0/text"),
+            Some(&json!(acp_peer_prompt(envelope)))
+        );
+        let peer_prompt = window_lines(&steered)
+            .first()
+            .and_then(|line| line.pointer("/origin/prompt"))
+            .cloned()
+            .expect("peer prompt id");
+        // Marked Queued while handoff is pending; Started is emitted once handoff is acknowledged.
+        assert!(window_lines(&steered).iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&peer_prompt)
+                && line.get("state") == Some(&json!("queued"))
+        }));
+
+        // agy immediately replies end_turn on the superseded first_rpc to hand off turn ownership:
+        // that commits Started for the peer message and must NOT emit Event::Result.
+        let handoff = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_rpc},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        assert!(window_lines(&handoff).iter().any(|line| {
+            line.get("type") == Some(&json!("command_lifecycle"))
+                && line.get("command_uuid") == Some(&peer_prompt)
+                && line.get("state") == Some(&json!("started"))
+        }));
+        assert!(
+            !window_lines(&handoff)
+                .iter()
+                .any(|line| line.get("type") == Some(&json!("result"))),
+            "handoff must not end the turn"
+        );
+        assert_eq!(translator.status(), LiveStatus::Busy);
+
+        // Final response on steer_rpc ends the turn with usage.
+        let done = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{steer_rpc},"result":{{"stopReason":"end_turn","usage":{{"inputTokens":100,"outputTokens":20}}}}}}"#
+        ));
+        assert!(
+            window_lines(&done)
+                .iter()
+                .any(|line| line.get("type") == Some(&json!("result")))
+        );
+        assert_eq!(translator.status(), LiveStatus::Idle);
+    }
+
+    #[test]
+    fn agy_steers_busy_turn_immediately_for_user_followup() {
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("First"));
+        let first_rpc = prompt_id(&first);
+
+        let follow_id = crate::ids::PromptId::new_random();
+        let steered = translator.window_said(&said(&Command::Prompt {
+            id: follow_id,
+            shell: Vec::new(),
+            images: Vec::new(),
+            text: "Steer this".to_owned(),
+        }));
+        let steer_rpc = prompt_id(&steered);
+        assert_ne!(steer_rpc, first_rpc);
+        assert!(steered.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Queued,
+            }) if *prompt == follow_id
+        )));
+        let handoff = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_rpc},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        assert!(handoff.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Started,
+            }) if *prompt == follow_id
+        )));
+    }
+
+    #[test]
+    fn agy_queues_while_permission_is_open_then_steers_once_answered() {
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("Run tool"));
+        let _first_rpc = prompt_id(&first);
+
+        let asked = translator.agent_said(
+            r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c1","title":"run"},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"},{"optionId":"r","name":"Reject","kind":"reject_once"}]}}"#,
+        );
+        let (req_id, _, _) = permission_of(&window_lines(&asked));
+
+        // While permission is open, peer message queues instead of steering.
+        let envelope = "<cross-session-message from-name=\"peer-x\" from-mode=\"prompting\">\nWait for approval\n</cross-session-message>";
+        let while_waiting =
+            translator.peer(envelope.to_owned(), Some("peer-x"), PeerMessages::LetAllIn);
+        assert!(
+            agent_lines(&while_waiting).is_empty(),
+            "must not steer while a permission card is open"
+        );
+
+        // Answering the permission clears the block and steers the queued peer message immediately.
+        let answered = translator.window_said(&chose(req_id, "a"));
+        let steered = agent_lines(&answered)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("queued peer steered once permission cleared");
+        assert_eq!(
+            steered.pointer("/params/prompt/0/text"),
+            Some(&json!(acp_peer_prompt(envelope)))
+        );
+    }
+
+    #[test]
+    fn agy_requeues_steered_prompt_if_agent_refuses_steer() {
+        let mut translator = opened();
+        let first = translator.window_said(&prompt("First"));
+        let first_rpc = prompt_id(&first);
+
+        // Switch reply language before steering a user follow-up so we also verify a refused
+        // steer does NOT prematurely commit `announced_reply_language` or emit `Started`.
+        translator.set_reply_language(Some(crate::tts::SpeechLanguage::German));
+        let follow_id = crate::ids::PromptId::new_random();
+        let steered = translator.window_said(&said(&Command::Prompt {
+            id: follow_id,
+            shell: Vec::new(),
+            images: Vec::new(),
+            text: "Retry me".to_owned(),
+        }));
+        let steer_rpc = prompt_id(&steered);
+        assert!(steered.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Queued,
+            }) if *prompt == follow_id
+        )));
+        assert!(!steered.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                state: wire::CommandState::Started,
+                ..
+            })
+        )));
+
+        // Agent rejects the steer: original turn stays busy, prompt is re-queued and still
+        // editable in the queue dock.
+        let rejected = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{steer_rpc},"error":{{"code":-32000,"message":"waiting for permission"}}}}"#
+        ));
+        assert!(rejected.is_empty());
+        assert_eq!(translator.status(), LiveStatus::Busy);
+
+        let edited = translator.window_said(&said(&Command::EditQueued {
+            id: follow_id,
+            text: "Edited retry".to_owned(),
+        }));
+        assert!(edited.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::PromptEdited { prompt, text })
+                if *prompt == follow_id && text == "Edited retry"
+        )));
+
+        // When first_rpc finishes, the re-queued prompt runs as the next turn with BOTH the
+        // reply-language instruction intact and `CommandLifecycle::Started`.
+        let ended = translator.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_rpc},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        assert!(ended.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Started,
+            }) if *prompt == follow_id
+        )));
+        let retry = agent_lines(&ended)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("re-queued prompt ran after first turn");
+        assert!(
+            retry
+                .pointer("/params/prompt/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("German")),
+            "reply-language instruction must survive a refused steer"
+        );
+        assert_eq!(
+            retry.pointer("/params/prompt/1/text"),
+            Some(&json!("Edited retry"))
+        );
+    }
+
+    #[test]
+    fn agy_runs_inline_shell_commands_and_passes_output_to_next_prompt() {
+        let mut translator = opened();
+        let started = translator.window_said(&said(&Command::Shell {
+            command: "echo hi <ok>".to_owned(),
+        }));
+        assert_eq!(
+            window_lines(&started)
+                .first()
+                .and_then(|line| line.pointer("/message/content"))
+                .and_then(Value::as_str),
+            Some("<bash-input>echo hi &lt;ok&gt;</bash-input>")
+        );
+        let shell_id = started
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::RunShell { id, command } if command == "echo hi <ok>" => Some(*id),
+                Effect::ToAgent(_)
+                | Effect::ToWindow(_)
+                | Effect::Named(_)
+                | Effect::Send { .. }
+                | Effect::List(_)
+                | Effect::StartSession { .. }
+                | Effect::AnswerTool { .. }
+                | Effect::Subagents { .. }
+                | Effect::Quotas { .. }
+                | Effect::RunShell { .. }
+                | Effect::CancelShell => None,
+            })
+            .expect("RunShell effect emitted");
+
+        let finished = translator.shell_done(shell_id, "hi <ok>\n", "", 0);
+        assert_eq!(
+            window_lines(&finished)
+                .first()
+                .and_then(|line| line.pointer("/message/content"))
+                .and_then(Value::as_str),
+            Some(
+                "<bash-stdout>hi &lt;ok&gt;\n</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>0</bash-exit-code>"
+            )
+        );
+
+        // Next prompt carries collected shell rows as context before the user's text.
+        let next = translator.window_said(&said(&Command::Prompt {
+            id: crate::ids::PromptId::new_random(),
+            shell: vec![
+                "<bash-input>echo hi</bash-input>".to_owned(),
+                "<bash-stdout>hi</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>0</bash-exit-code>".to_owned(),
+            ],
+            images: Vec::new(),
+            text: "What did that print?".to_owned(),
+        }));
+        let blocks = agent_lines(&next)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .and_then(|line| line.pointer("/params/prompt").cloned())
+            .expect("prompt blocks");
+        assert!(
+            blocks
+                .pointer("/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("<bash-input>echo hi</bash-input>"))
+        );
+        assert_eq!(
+            blocks.pointer("/1/text").and_then(Value::as_str),
+            Some("What did that print?")
+        );
+
+        // Interrupt cancels an active shell command.
+        let running = translator.window_said(&said(&Command::Shell {
+            command: "sleep 60".to_owned(),
+        }));
+        assert!(running.iter().any(|e| matches!(e, Effect::RunShell { .. })));
+        let cancelled = translator.window_said(&asks("i1", ControlRequest::Interrupt));
+        assert!(cancelled.iter().any(|e| matches!(e, Effect::CancelShell)));
+        assert!(window_lines(&cancelled).iter().any(|line| {
+            line.pointer("/message/content")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("[interrupted]"))
+        }));
+    }
+
+    #[test]
+    fn agy_passes_reply_language_in_session_meta_system_prompt() {
+        let mut t = translator(Start::New);
+        t.set_reply_language(Some(crate::tts::SpeechLanguage::Japanese));
+        let init = t.start();
+        let init_id = agent_lines(&init)
+            .first()
+            .and_then(|line| line.get("id"))
+            .and_then(Value::as_u64)
+            .expect("init id");
+        let open = t.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{init_id},"result":{{"protocolVersion":1}}}}"#
+        ));
+        let open_req = agent_lines(&open)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/new")))
+            .expect("session/new");
+        assert!(
+            open_req
+                .pointer("/params/_meta/antigravity/systemPrompt/append")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("Japanese"))
+        );
+        let open_id = open_req.get("id").and_then(Value::as_u64).expect("open id");
+        let _ready = t.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{open_id},"result":{{"sessionId":"s1"}}}}"#
+        ));
+        // Because systemPrompt.append already announced Japanese, the first user prompt is clean.
+        let first = t.window_said(&prompt("Hello"));
+        let sent = agent_lines(&first)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("prompted");
+        assert_eq!(
+            sent.pointer("/params/prompt"),
+            Some(&json!([{"type": "text", "text": "Hello"}]))
+        );
+    }
+
+    #[test]
+    fn foreign_session_updates_permissions_and_forms_fail_closed() {
+        let mut adapter = opened();
+
+        let update = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"stale-fork-99","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"leaked"}}}}"#,
+        );
+        assert!(update.is_empty());
+
+        let perm = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","id":"fp-foreign","method":"session/request_permission","params":{"sessionId":"stale-fork-99","toolCall":{"toolCallId":"fc1","title":"rm -rf"},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}}"#,
+        );
+        assert!(window_lines(&perm).is_empty());
+        assert_eq!(
+            agent_lines(&perm)
+                .first()
+                .and_then(|line| line.pointer("/result/outcome/outcome")),
+            Some(&json!("cancelled"))
+        );
+
+        let form = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","id":"ff-foreign","method":"elicitation/create","params":{"sessionId":"stale-fork-99","mode":"form","message":"Approve?","requestedSchema":{"type":"object","properties":{"ok":{"type":"string"}}}}}"#,
+        );
+        assert!(window_lines(&form).is_empty());
+        assert_eq!(
+            agent_lines(&form)
+                .first()
+                .and_then(|line| line.pointer("/result/action")),
+            Some(&json!("cancel"))
+        );
+    }
+
+    #[test]
+    fn steer_limits_unacknowledged_steers_to_one_and_drains_queued_on_handoff() {
+        let mut adapter = opened();
+        let first = adapter.window_said(&prompt("Turn 1"));
+        let rpc_1 = prompt_id(&first);
+
+        // First steer enters Steering { previous: rpc_1, owner: rpc_2 }.
+        let id_a = crate::ids::PromptId::new_random();
+        let steer_a = adapter.window_said(&said(&Command::Prompt {
+            id: id_a,
+            shell: Vec::new(),
+            images: Vec::new(),
+            text: "Steer A".to_owned(),
+        }));
+        let rpc_2 = prompt_id(&steer_a);
+        assert_ne!(rpc_2, rpc_1);
+
+        // Second prompt while Steering queues instead of stacking another unacked steer.
+        let id_b = crate::ids::PromptId::new_random();
+        let queued_b = adapter.window_said(&said(&Command::Prompt {
+            id: id_b,
+            shell: Vec::new(),
+            images: Vec::new(),
+            text: "Steer B".to_owned(),
+        }));
+        assert!(agent_lines(&queued_b).is_empty());
+        assert!(queued_b.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Queued,
+            }) if *prompt == id_b
+        )));
+
+        // Handoff ack on rpc_1 commits Started for A, transitions to Running { owner: rpc_2 },
+        // and immediately steers B (without marking B Started until rpc_2 hands off).
+        let handoff = adapter.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{rpc_1},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        let rpc_3 = prompt_id(&handoff);
+        assert_ne!(rpc_3, rpc_2);
+        assert!(handoff.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Started,
+            }) if *prompt == id_a
+        )));
+        assert!(!handoff.iter().any(|effect| matches!(
+            effect,
+            Effect::ToWindow(Event::CommandLifecycle {
+                prompt,
+                state: wire::CommandState::Started,
+            }) if *prompt == id_b
+        )));
+
+        // If rpc_3 is refused, turn reverts to Running { owner: rpc_2 } and B is re-queued cleanly.
+        let refused_b = adapter.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{rpc_3},"error":{{"code":-32000,"message":"busy"}}}}"#
+        ));
+        assert!(refused_b.is_empty());
+        assert_eq!(adapter.status(), LiveStatus::Busy);
+
+        // Ending rpc_2 now dispatches re-queued B as the next turn.
+        let ended_2 = adapter.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{rpc_2},"result":{{"stopReason":"end_turn"}}}}"#
+        ));
+        let next = agent_lines(&ended_2)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .expect("re-queued B runs after rpc_2 ends");
+        assert_eq!(
+            next.pointer("/params/prompt/0/text"),
+            Some(&json!("Steer B"))
+        );
+    }
+
+    #[test]
+    fn peer_inbox_caps_waiting_queued_and_coalesced_bytes() {
+        let mut adapter = opened_with(Agent::Opencode);
+        let _busy = adapter.window_said(&prompt("work"));
+
+        // Cap unapproved waiting peers at MAX_WAITING_PEERS.
+        for i in 0..(peers::MAX_WAITING_PEERS + 5) {
+            let env = format!(
+                "<cross-session-message from-name=\"stranger-{i}\" from-mode=\"prompting\">\nhi\n</cross-session-message>"
+            );
+            let effects = adapter.peer(
+                env,
+                Some(&format!("stranger-{i}")),
+                PeerMessages::AskEachSender,
+            );
+            if i < peers::MAX_WAITING_PEERS {
+                assert_eq!(effects.len(), 1);
+            } else {
+                assert!(effects.is_empty());
+            }
+        }
+        assert_eq!(adapter.waiting.len(), peers::MAX_WAITING_PEERS);
+
+        // Cap approved queued peers at MAX_QUEUED_PEERS; overflow is shown as Cancelled rather
+        // than vanishing silently.
+        for i in 0..(peers::MAX_QUEUED_PEERS + 5) {
+            let env = format!(
+                "<cross-session-message from-name=\"peer-{i}\" from-mode=\"prompting\">\nmsg {i}\n</cross-session-message>"
+            );
+            let effects = adapter.peer(env, Some("peer"), PeerMessages::LetAllIn);
+            let expected_state = if i < peers::MAX_QUEUED_PEERS {
+                wire::CommandState::Queued
+            } else {
+                wire::CommandState::Cancelled
+            };
+            assert!(effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ToWindow(Event::CommandLifecycle { state, .. })
+                    if *state == expected_state
+            )));
+        }
+        assert_eq!(adapter.queued_peer_count(), peers::MAX_QUEUED_PEERS);
+
+        // Drain coalescing caps bytes per batch so huge peer messages split cleanly across calls.
+        let mut big_adapter = opened_with(Agent::Opencode);
+        let _busy = big_adapter.window_said(&prompt("work"));
+        let big_body = "x".repeat(peers::MAX_COALESCED_PEER_BYTES * 2 / 3);
+        let big_env = format!(
+            "<cross-session-message from-name=\"big\" from-mode=\"prompting\">\n{big_body}\n</cross-session-message>"
+        );
+        assert!(
+            !big_adapter
+                .peer(big_env.clone(), Some("big"), PeerMessages::LetAllIn)
+                .is_empty()
+        );
+        assert!(
+            !big_adapter
+                .peer(big_env, Some("big"), PeerMessages::LetAllIn)
+                .is_empty()
+        );
+        assert_eq!(big_adapter.queued_peer_count(), 2);
+
+        let first_drain = big_adapter.check_messages_asked(CallId(1));
+        assert!(!first_drain.is_empty());
+        assert_eq!(big_adapter.queued_peer_count(), 1);
+
+        let second_drain = big_adapter.check_messages_asked(CallId(2));
+        assert!(!second_drain.is_empty());
+        assert_eq!(big_adapter.queued_peer_count(), 0);
     }
 }

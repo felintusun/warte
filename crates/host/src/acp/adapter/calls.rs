@@ -1,25 +1,17 @@
 //! Tool calls: kept until they have their arguments, then shown as the window knows them.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::acp::Agent;
 use crate::agent::Event;
 use crate::call::{AcpCall, AcpKind, AcpStatus, Call, Diff};
-use crate::external::acp::{
-    self, AgyArguments, Chunk, OpencodeArguments, OpencodeQuestionOption, ToolCall, ToolContent,
-    ToolStatus,
-};
-use crate::external::tool_input::{
-    AgentInput, CheckMessagesInput, KnownCall, ListSessionsInput, SendMessageInput,
-    StartSessionInput,
-};
-use crate::external::wire::{
-    ContentBlock, DENIED, Question, QuestionOption, Questions, ToolName, UserContent, UserLine,
-};
+use crate::external::acp::{self, Chunk, ToolCall, ToolContent, ToolStatus};
+use crate::external::tool_input::{KnownCall, StartSessionInput};
+use crate::external::wire::{ContentBlock, DENIED, ToolName, UserContent, UserLine};
 use crate::ids::ToolUseId;
 use crate::warte_tool::WarteTool;
 
-use super::{CallId, Effect, Translator, plan_todos};
+use super::{Adapter, CallId, Effect, plan_todos};
 
 /// A tool call the agent announced, kept until it has its arguments and then shown.
 #[derive(Debug, Clone)]
@@ -41,7 +33,7 @@ pub(super) struct Shown {
     told: Option<String>,
 }
 
-impl Translator {
+impl Adapter {
     /// Sends a message from the agent's messaging tool without asking, as a Claude Code
     /// session's own messages go.
     pub(in crate::acp) fn tool_called(
@@ -371,7 +363,7 @@ pub(super) fn drawn(agent: Agent, call: &ToolCall) -> Call {
 pub(in crate::acp) fn named(agent: Agent, call: &ToolCall) -> Option<(ToolName, Value)> {
     let input = call.raw_input.clone().unwrap_or(Value::Null);
     if let Some(name) = normalized_tool_name(call)
-        && let Some(mapped) = extra_tool(agent, &name, call, &input)
+        && let Some(mapped) = agent.extra_tool(&name, call, &input, as_known, plan_todos)
     {
         return Some(mapped);
     }
@@ -428,137 +420,6 @@ fn normalized_tool_name(call: &ToolCall) -> Option<String> {
     let title = call.title.as_deref()?.trim();
     (!title.is_empty() && !title.contains(char::is_whitespace) && !title.contains('/'))
         .then(|| title.to_ascii_lowercase())
-}
-
-fn parse_args<Arguments: serde::de::DeserializeOwned + Default>(call: &ToolCall) -> Arguments {
-    let Some(input) = call.raw_input.clone() else {
-        return Arguments::default();
-    };
-    serde_json::from_value::<Option<Arguments>>(input)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
-fn encode_tool(name: ToolName, value: &impl serde::Serialize, raw: &Value) -> (ToolName, Value) {
-    let encoded = serde_json::to_value(value).unwrap_or_else(|error| {
-        tracing::warn!(%error, tool = %name, "a tool's input that can't be written");
-        raw.clone()
-    });
-    (name, encoded)
-}
-
-fn extra_tool(agent: Agent, name: &str, call: &ToolCall, raw: &Value) -> Option<(ToolName, Value)> {
-    match agent {
-        Agent::Agy => agy_extra_tool(name, call, raw),
-        Agent::Opencode => opencode_extra_tool(name, call, raw),
-        // Its tools are drawn from ACP's tool kinds alone, until a run shows names of its own.
-        Agent::Cursor => None,
-    }
-}
-
-fn agy_extra_tool(name: &str, call: &ToolCall, raw: &Value) -> Option<(ToolName, Value)> {
-    let given: AgyArguments = parse_args(call);
-    let title = || call.title.clone().unwrap_or_default();
-    match name {
-        "invoke_subagent" => Some(as_known(
-            &KnownCall::Agent(AgentInput {
-                description: given
-                    .role
-                    .or_else(|| given.subagent_name.clone())
-                    .unwrap_or_else(title),
-                prompt: given.prompt.unwrap_or_default(),
-                subagent_type: given.subagent_name,
-            }),
-            raw.clone(),
-        )),
-        _ => None,
-    }
-}
-
-fn opencode_extra_tool(name: &str, call: &ToolCall, raw: &Value) -> Option<(ToolName, Value)> {
-    let given: OpencodeArguments = parse_args(call);
-    let title = || call.title.clone().unwrap_or_default();
-    match name {
-        "todowrite" | "todo_write" => Some(encode_tool(
-            ToolName::TodoWrite,
-            &plan_todos(&given.todos),
-            raw,
-        )),
-        "task" | "agent" => Some(as_known(
-            &KnownCall::Agent(AgentInput {
-                description: given.description.unwrap_or_else(title),
-                prompt: given.prompt.unwrap_or_default(),
-                subagent_type: given.subagent_type,
-            }),
-            raw.clone(),
-        )),
-        "warte_send_message" | "mcp__warte__send_message" => Some(as_known(
-            &KnownCall::SendMessage(SendMessageInput {
-                to: given.to.unwrap_or_default(),
-                message: given.message.unwrap_or_default(),
-            }),
-            raw.clone(),
-        )),
-        "warte_list_sessions" | "mcp__warte__list_sessions" => Some(as_known(
-            &KnownCall::ListSessions(ListSessionsInput {}),
-            raw.clone(),
-        )),
-        "warte_check_messages" | "mcp__warte__check_messages" => Some(as_known(
-            &KnownCall::CheckMessages(CheckMessagesInput {}),
-            raw.clone(),
-        )),
-        "warte_start_session" | "mcp__warte__start_session" => given.backend.map(|backend| {
-            as_known(
-                &KnownCall::StartSession(StartSessionInput {
-                    backend,
-                    cwd: given.cwd,
-                    model: given.model,
-                    prompt: given.prompt,
-                }),
-                raw.clone(),
-            )
-        }),
-        "question" => {
-            let questions = Questions {
-                questions: given
-                    .questions
-                    .into_iter()
-                    .map(|asked| Question {
-                        question: asked.question,
-                        header: asked.header,
-                        options: asked
-                            .options
-                            .into_iter()
-                            .map(|option| match option {
-                                OpencodeQuestionOption::Detailed { label, description } => {
-                                    QuestionOption {
-                                        label,
-                                        description,
-                                        preview: String::new(),
-                                        rest: Map::new(),
-                                    }
-                                }
-                                OpencodeQuestionOption::Plain(label) => QuestionOption {
-                                    label,
-                                    description: String::new(),
-                                    preview: String::new(),
-                                    rest: Map::new(),
-                                },
-                            })
-                            .collect(),
-                        multi_select: asked.multiple,
-                        rest: Map::new(),
-                    })
-                    .collect(),
-                answers: std::collections::BTreeMap::new(),
-                annotations: std::collections::BTreeMap::new(),
-                rest: Map::new(),
-            };
-            Some(as_known(&KnownCall::Questions(questions), raw.clone()))
-        }
-        _ => None,
-    }
 }
 
 /// Returns a known call's name and input for the window. Where the input can't be written (a

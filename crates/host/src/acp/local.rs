@@ -7,6 +7,8 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(super) use unix::{Contained, Ending, Own, ToolListener, ToolWrite};
+pub(super) use unix::{Contained, Ending, Own, ToolListener, ToolWrite, spawn_shell};
 #[cfg(windows)]
-pub(super) use windows::{Contained, Ending, Own, PrivatePipe, ToolListener, ToolWrite};
+pub(super) use windows::{
+    Contained, Ending, Own, PrivatePipe, ToolListener, ToolWrite, spawn_shell,
+};

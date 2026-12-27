@@ -135,11 +135,11 @@ impl Backend {
                 transcripts: true,
                 fork: true,
                 side_questions: false,
-                inline_shell: false,
+                inline_shell: true,
                 plan_limits: true,
                 folder_trust: true,
                 api_key_sign_in: false,
-                terminal_sign_in: false,
+                terminal_sign_in: true,
                 plan_comments: false,
                 fixed_modes: false,
                 deferred_mode_switch: true,
@@ -209,7 +209,7 @@ impl Backend {
             ),
             Self::Agy => (
                 "Try again. If it keeps failing, sign in with this in a terminal.",
-                "agy",
+                "agy acp --login",
             ),
             Self::Opencode => (
                 "Try again. If it keeps failing, sign in with this in a terminal.",
@@ -381,7 +381,8 @@ mod tests {
         assert!(agy.fork);
         assert!(agy.effort);
         assert!(!agy.side_questions);
-        assert!(!agy.inline_shell);
+        assert!(agy.inline_shell);
+        assert!(agy.terminal_sign_in);
         assert!(agy.plan_limits);
         assert!(agy.folder_trust);
         assert!(agy.delete_session);

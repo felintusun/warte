@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use serde::de::DeserializeOwned;
 
 use super::Agent;
-use super::translate::named;
+use super::adapter::named;
 use crate::external::acp::ToolCall;
 use crate::external::agy::{
     self, AgyTask, BoardPost, MemberRole, Step, StepKind, StepStatus, Subagent, SubagentState,

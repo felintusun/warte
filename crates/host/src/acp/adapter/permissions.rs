@@ -10,7 +10,7 @@ use crate::ids::{RequestId, ToolUseId};
 use crate::warte_tool::WarteTool;
 
 use super::calls::{Entry, drawn, merged};
-use super::{Effect, Translator};
+use super::{Adapter, Effect};
 
 /// A permission request of the agent's that the window was asked.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +20,7 @@ pub(super) struct Permission {
     tool: String,
 }
 
-impl Translator {
+impl Adapter {
     /// Answers the agent with the option you chose. An id the agent didn't offer cancels the
     /// request rather than pick another.
     pub(super) fn window_chose(&mut self, request: &RequestId, option: &OptionId) -> Vec<Effect> {
@@ -53,10 +53,12 @@ impl Translator {
                 acp::Outcome::Cancelled
             }
         };
-        vec![Self::answer(
+        let mut effects = vec![Self::answer(
             permission.id,
             acp::Reply::Result(acp::PermissionAnswer { outcome }),
-        )]
+        )];
+        effects.extend(self.steer_queued());
+        effects
     }
 
     /// Takes the window's answer to a permission request, the agent's or the messaging tool's.
@@ -67,7 +69,9 @@ impl Translator {
             }
         };
         if let Some(form) = self.forms.remove(request) {
-            return vec![Self::form_answered(form, reply)];
+            let mut effects = vec![Self::form_answered(form, reply)];
+            effects.extend(self.steer_queued());
+            return effects;
         }
         if let Some(waiting) = self.waiting.remove(request) {
             return match reply {
@@ -136,10 +140,12 @@ impl Translator {
             permission.id,
             acp::Reply::Result(acp::PermissionAnswer { outcome }),
         )];
-        if let Verdict::Deny { interrupt: true } = verdict
-            && let Some(session) = self.acp_session()
-        {
-            effects.push(Self::cancel(session.to_owned()));
+        if let Verdict::Deny { interrupt: true } = verdict {
+            if let Some(session) = self.acp_session() {
+                effects.push(Self::cancel(session.to_owned()));
+            }
+        } else {
+            effects.extend(self.steer_queued());
         }
         effects
     }
@@ -160,29 +166,12 @@ impl Translator {
             Some(Entry::Shown(shown)) => shown.drawn.clone(),
             Some(Entry::Kept(_)) | None => drawn(self.agent, &asked.tool_call),
         };
-        let auto_review_note = asked
-            .permission_meta()
-            .and_then(|meta| meta.antigravity)
-            .and_then(|ag| ag.auto_review)
-            .and_then(|review| {
-                review
-                    .reason
-                    .as_deref()
-                    .or_else(|| {
-                        review
-                            .trigger
-                            .as_ref()
-                            .and_then(acp::AutoReviewTrigger::label)
-                    })
-                    .map(str::trim)
-                    .filter(|note| !note.is_empty())
-                    .map(str::to_owned)
-            });
+        let review_note = self.agent.permission_note(&asked);
         let (name, input) = match drawn {
             Call::Named { name, input } => (name, input),
             // Asked about as the agent asks: the call, and the agent's choices.
             Call::Acp(mut call) => {
-                if let Some(note) = &auto_review_note
+                if let Some(note) = &review_note
                     && !call.title.contains(note.as_str())
                 {
                     call.title = format!("{} ({note})", call.title);
@@ -251,7 +240,7 @@ impl Translator {
             },
         );
         let mut description = asked.tool_call.title.unwrap_or_default();
-        if let Some(note) = auto_review_note
+        if let Some(note) = review_note
             && !description.contains(&note)
         {
             if description.is_empty() {

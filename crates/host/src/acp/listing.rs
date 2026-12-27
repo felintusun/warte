@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -12,11 +11,10 @@ use crate::external::acp::{
     FileCapabilities, FormCapabilities, Incoming, InitializeParams, JsonRpc, ListSessionsParams,
     ListSessionsResult, Request as AcpRequest, RpcError,
 };
-use crate::external::agy;
 use crate::ids::SessionId;
 use crate::sessions;
 
-use super::agents::{Agent, on_path};
+use super::agents::{Agent, agy as agy_agent, on_path};
 use super::write_line;
 
 /// How long a `session/list` or `session/fork` asked of a program outside a session may take.
@@ -231,7 +229,7 @@ pub(crate) enum DeleteError {
 }
 
 /// Deletes the saved session `id` through `agent`'s own clean deletion path: `agy conversations
-/// clean --yes <id>` for agy, and ACP `session/delete` for opencode.
+/// clean --yes -- <id>` for agy, and ACP `session/delete` for opencode.
 ///
 /// # Errors
 ///
@@ -242,36 +240,7 @@ pub(crate) async fn delete_session(agent: Agent, id: &SessionId) -> Result<(), D
         return Err(DeleteError::NotInstalled(agent));
     };
     match agent {
-        Agent::Agy => {
-            let mut command = crate::spawn::command(&program);
-            command
-                .args(["conversations", "clean", "--yes", id.as_str()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            let output = tokio::time::timeout(DELETE_WAIT, command.output())
-                .await
-                .map_err(|_late| DeleteError::TimedOut)?
-                .map_err(DeleteError::Start)?;
-            if output.status.success() {
-                return Ok(());
-            }
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let detail = stderr.trim();
-            let detail = if detail.is_empty() {
-                stdout.trim()
-            } else {
-                detail
-            };
-            let detail = if detail.is_empty() {
-                format!("agy exited with {}", output.status)
-            } else {
-                detail.to_owned()
-            };
-            Err(DeleteError::CliFailed(detail))
-        }
+        Agent::Agy => agy_agent::delete_session(&program, id, DELETE_WAIT).await,
         Agent::Opencode => {
             let cwd = dirs::home_dir().ok_or(DeleteError::NoHome)?;
             let mut process = agent.start(&program, &cwd).map_err(DeleteError::Start)?;
@@ -364,12 +333,7 @@ pub(super) async fn resolve_conversation(
     id: &SessionId,
 ) -> Result<Option<String>, ListingError> {
     match agent {
-        Agent::Agy => Ok(agy::brain().and_then(|brain| {
-            brain
-                .join(id.as_str())
-                .is_dir()
-                .then(|| id.as_str().to_owned())
-        })),
+        Agent::Agy => Ok(agy_agent::resolve_conversation(id)),
         Agent::Opencode | Agent::Cursor => Ok(list_sessions(agent)
             .await?
             .into_iter()

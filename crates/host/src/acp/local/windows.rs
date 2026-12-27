@@ -7,10 +7,12 @@
 )]
 
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, IntoRawHandle as _, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::NamedPipeServer;
+use tokio::process::Child;
 use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, CtrlShutdown};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
@@ -275,6 +277,72 @@ fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Holds a `KILL_ON_JOB_CLOSE` job object around a `!` shell command so aborting the task kills
+/// `cmd.exe` and everything it started. Disarmed once `cmd.exe` exits normally.
+#[derive(Debug)]
+pub(in crate::acp) struct ShellGuard {
+    job: Option<OwnedHandle>,
+}
+
+impl ShellGuard {
+    /// Clears `KILL_ON_JOB_CLOSE` once the shell has exited normally so intentionally
+    /// backgrounded processes aren't killed when the guard drops.
+    pub(in crate::acp) fn disarm(&mut self) {
+        if let Some(job) = self.job.take()
+            && let Err(error) = limit(&job, 0)
+        {
+            tracing::debug!(%error, "couldn't release the shell job object");
+        }
+    }
+}
+
+/// Starts a user-typed `!` shell command in `cwd` via `cmd /D /S /C "<command>"`, passing the
+/// command verbatim so internal quotes are preserved, and places it in a job object that ends
+/// its process tree on cancel.
+pub(in crate::acp) fn spawn_shell(
+    cwd: &Path,
+    command: &str,
+) -> std::io::Result<(Child, ShellGuard)> {
+    let mut cmd = crate::spawn::command("cmd");
+    cmd.raw_arg(format!("/D /S /C \"{command}\""))
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd.spawn()?;
+    let job = child.raw_handle().and_then(|handle| {
+        // SAFETY: no attributes and no name are asked for.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            tracing::debug!(
+                error = %std::io::Error::last_os_error(),
+                "couldn't create a job object for ! shell command"
+            );
+            return None;
+        }
+        // SAFETY: CreateJobObjectW returned a fresh handle owned solely by us.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        if let Err(error) = limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) {
+            tracing::debug!(%error, "couldn't configure shell job object");
+            return None;
+        }
+        // SAFETY: both `raw` and `child`'s process handle are open.
+        if unsafe { AssignProcessToJobObject(raw, handle) } == 0 {
+            tracing::debug!(
+                error = %std::io::Error::last_os_error(),
+                "couldn't assign ! shell child to job object"
+            );
+            if let Err(error) = limit(&job, 0) {
+                tracing::debug!(%error, "couldn't clear failed shell job object limit");
+            }
+            return None;
+        }
+        Some(job)
+    });
+    Ok((child, ShellGuard { job }))
 }
 
 #[cfg(test)]

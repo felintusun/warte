@@ -5585,6 +5585,10 @@ mod tests {
         assert!(driven.app.view.composer().shell);
 
         driven.app.pane.status.backend = provider::Backend::Agy;
+        driven.write("!ls");
+        assert!(driven.app.view.composer().shell);
+
+        driven.app.pane.status.backend = provider::Backend::Opencode;
         driven.sent();
 
         driven.write("!ls");

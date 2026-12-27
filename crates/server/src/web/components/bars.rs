@@ -7,9 +7,6 @@ use warte_core::app::{PaneAction, WindowAction};
 use crate::web::View;
 use crate::web::widgets::{Button, Icon, IconButton, Lucide, take_focus};
 
-/// What signs in to Claude Code, run in a terminal.
-const SIGN_IN_COMMAND: &str = "claude auth login";
-
 /// In place of the composer while a session another process runs is shown: keep watching it or
 /// continue here as a copy.
 #[component]
@@ -114,26 +111,28 @@ pub fn TrustBar() -> Element {
     }
 }
 
-/// How to sign in: Claude Code behind a pipe can't, though it tells the user to run `/login`. It
-/// reads the sign-in as it starts, so trying again starts it again.
+/// How to sign in: the CLI behind a pipe can't sign in itself, so Warte shows the program's
+/// sign-in command to run in a terminal, and trying again restarts the session.
 #[component]
 pub fn SignInBar() -> Element {
     let view = use_context::<View>();
+    let session = view.session.read();
+    let command = session.sign_in_command.clone();
     rsx! {
         div { class: "dock-bar warned",
             div { class: "dock-bar-heading",
                 Icon { icon: Lucide::LogIn, class: "warning" }
-                div { class: "dock-bar-text strong", "Sign in to Claude Code" }
+                div { class: "dock-bar-text strong", "Sign in to {session.program}" }
             }
             div { class: "dock-bar-note",
-                "Run this in a terminal, then try again."
+                "{session.sign_in_help}"
             }
             div { class: "dock-bar-command",
-                code { "{SIGN_IN_COMMAND}" }
+                code { "{command}" }
                 IconButton {
                     icon: Lucide::Copy,
                     label: "Copy the command".to_owned(),
-                    onclick: move |_| view.act(WindowAction::Copy(SIGN_IN_COMMAND.to_owned())),
+                    onclick: move |_| view.act(WindowAction::Copy(command.clone())),
                 }
             }
             div { class: "dock-bar-actions",

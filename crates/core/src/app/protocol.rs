@@ -686,7 +686,7 @@ impl<F: Frontend> App<F> {
         if capabilities.terminal_sign_in {
             commands.push(CommandInfo {
                 name: "login".into(),
-                description: "Sign in to Claude Code".into(),
+                description: format!("Sign in to {}", self.pane.status.backend.program()),
                 argument_hint: String::new(),
             });
         }

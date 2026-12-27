@@ -2,10 +2,12 @@
 //! end it.
 
 use std::os::unix::fs::DirBuilderExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use tokio::net::UnixListener;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::process::Child;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use super::super::{Agent, Error};
@@ -100,4 +102,54 @@ impl Contained {
     }
 
     pub(in crate::acp) fn end_with_adapter(self) {}
+}
+
+/// Kills a `!` shell command's entire process group if dropped before [`Self::disarm`] (for
+/// example on user interrupt or adapter shutdown), so children started by `sh` don't outlive
+/// an interrupted command.
+#[derive(Debug)]
+pub(in crate::acp) struct ShellGuard {
+    pgid: Option<rustix::process::Pid>,
+}
+
+impl ShellGuard {
+    /// Marks the foreground shell as exited normally so any intentionally backgrounded process
+    /// isn't killed when the guard drops.
+    pub(in crate::acp) fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+impl Drop for ShellGuard {
+    fn drop(&mut self) {
+        let Some(pgid) = self.pgid.take() else {
+            return;
+        };
+        if let Err(error) = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::debug!(%error, "couldn't kill the interrupted shell process group");
+        }
+    }
+}
+
+/// Starts a user-typed `!` shell command in `cwd` in its own process group.
+pub(in crate::acp) fn spawn_shell(
+    cwd: &Path,
+    command: &str,
+) -> std::io::Result<(Child, ShellGuard)> {
+    let child = crate::spawn::command("sh")
+        .args(["-c", command])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let pgid = child
+        .id()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(rustix::process::Pid::from_raw);
+    Ok((child, ShellGuard { pgid }))
 }

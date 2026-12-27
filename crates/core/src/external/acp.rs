@@ -54,6 +54,8 @@ pub enum AgentMethod {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Elicitation {
+    #[serde(default)]
+    pub session_id: Option<String>,
     /// The tool call it asks for.
     #[serde(default)]
     pub tool_call_id: Option<String>,
@@ -138,7 +140,10 @@ impl RpcError {
 
 /// `session/update`'s parameters.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Notified {
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub update: Change,
 }
 
@@ -589,6 +594,8 @@ pub struct GenericArguments {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionAsked {
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub tool_call: ToolCall,
     pub options: Vec<PermissionOption>,
     /// Advisory agent metadata (`_meta`), decoded via [`Self::permission_meta`] so unknown
@@ -1011,10 +1018,20 @@ pub struct SessionMeta {
     pub antigravity: AntigravitySessionMeta,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravitySessionMeta {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eager_mcp_servers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<SystemPromptMeta>,
+}
+
+/// Supplemental instructions appended to agy's system prompt via `_meta.antigravity.systemPrompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemPromptMeta {
+    pub append: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

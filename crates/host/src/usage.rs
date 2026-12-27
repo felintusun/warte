@@ -75,7 +75,7 @@ pub(crate) async fn query(backend: Backend, cwd: Option<PathBuf>) -> ProviderUsa
 async fn query_agy(cwd: PathBuf) -> ProviderUsage {
     match crate::acp::agy_quotas(cwd).await {
         Ok(quotas) => {
-            let limits = crate::acp::translate::plan_limits(&quotas, None);
+            let limits = crate::acp::adapter::plan_limits(&quotas, None);
             ProviderUsage::reported(UsageReport {
                 rate_limits: RateLimitReport { limits },
                 ..UsageReport::default()

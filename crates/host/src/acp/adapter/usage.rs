@@ -5,7 +5,7 @@ use crate::external::agy::{self, QuotaWindow};
 use crate::external::wire::{self, LimitKind};
 use crate::ids::RequestId;
 
-use super::{Effect, Translator, failure, success_as};
+use super::{Adapter, Effect, failure, success_as};
 
 /// How much of the model's context window the session uses, and the window's size, in tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub(super) struct ContextUsed {
     pub(super) size: u64,
 }
 
-impl Translator {
+impl Adapter {
     pub(super) fn active_model_name(&self) -> Option<&str> {
         self.model.as_deref().and_then(|id| {
             self.models
