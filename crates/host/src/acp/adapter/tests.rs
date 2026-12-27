@@ -3359,6 +3359,11 @@ mod cases {
 
         let interrupted = adapter.window_said(&asks("stop-1", ControlRequest::Interrupt));
         let to_agent = agent_lines(&interrupted);
+        assert_eq!(
+            to_agent.first().and_then(|line| line.get("method")),
+            Some(&json!("session/cancel")),
+            "session/cancel must precede cancelled replies to pending permissions/forms"
+        );
         assert!(to_agent.iter().any(|line| {
             line.get("id") == Some(&json!("f1"))
                 && line.pointer("/result/action") == Some(&json!("cancel"))
@@ -3367,11 +3372,6 @@ mod cases {
             line.get("id") == Some(&json!("p1"))
                 && line.pointer("/result/outcome/outcome") == Some(&json!("cancelled"))
         }));
-        assert!(
-            to_agent
-                .iter()
-                .any(|line| line.get("method") == Some(&json!("session/cancel")))
-        );
         let to_window = window_lines(&interrupted);
         assert!(to_window.iter().any(|line| {
             line.get("type") == Some(&json!("control_cancel_request"))

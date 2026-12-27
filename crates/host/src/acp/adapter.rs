@@ -1005,11 +1005,11 @@ impl Adapter {
                 let mut effects = vec![success(request_id, Value::Object(Map::new()))];
                 effects.extend(self.cancel_queued_prompts());
                 effects.extend(self.interrupt_shell());
-                effects.extend(self.cancel_pending_permissions());
-                effects.extend(self.cancel_pending_forms());
                 if self.is_busy() {
                     effects.push(Self::cancel(session));
                 }
+                effects.extend(self.cancel_pending_permissions());
+                effects.extend(self.cancel_pending_forms());
                 effects
             }
             wire::ControlRequest::SetModel { model } => {
