@@ -20,6 +20,10 @@ ignore = [
   # curve25519-dalek 5 is released. 4.x picks the faulty AVX-512 backend only when built on
   # nightly; Warte builds on stable, the advisory's workaround.
   "RUSTSEC-2026-0620",
+  # zbus 5 in Slint's accessibility and window code and keyring's Secret Service store, with no
+  # fixed release: a program on the desktop's bus can cut them off from it. Warte's own zbus is
+  # 6.9, which has the fix.
+  "RUSTSEC-2026-0724",
 
   # Unmaintained, with no maintained release to move to.
   # ttf-parser: winit's Wayland title bars (sctk-adwaita) and mermaid-rs-renderer read fonts with it.

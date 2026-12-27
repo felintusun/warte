@@ -65,7 +65,7 @@ libc.workspace = true
 
 # What runs on Linux: BlueZ Bluetooth RFCOMM client dialing and discovery over D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service"] }
 
 # What runs on Linux and Android: the confined image decoder (Landlock + seccomp).
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
