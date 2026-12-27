@@ -66,6 +66,21 @@ impl Adapter {
         ]
     }
 
+    /// Shows a `!` command as not run when the session failed to open.
+    pub(super) fn shell_failed(&self, command: &str) -> Vec<Effect> {
+        let agent = self.agent;
+        let row = |text: String| {
+            Effect::ToWindow(Event::User(UserLine::replayed(UserContent::Text(text))))
+        };
+        vec![
+            row(format!("<bash-input>{}</bash-input>", escaped(command))),
+            row(format!(
+                "<bash-stdout></bash-stdout><bash-stderr>Not run: {agent} isn't running.</bash-stderr>\
+                 <bash-exit-code>1</bash-exit-code>"
+            )),
+        ]
+    }
+
     /// Shows a `!` command as not run, in the rows shown for one: the agent has no shell
     /// beside the conversation.
     pub(super) fn shell_refused(&self, command: &str) -> Vec<Effect> {

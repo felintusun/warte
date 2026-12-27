@@ -37,6 +37,17 @@ enum Takes {
 }
 
 impl Adapter {
+    /// Cancels every pending elicitation form on turn interrupt, end, or failure: answers the
+    /// agent with `Cancel` and tells the window to dismiss the open question cards.
+    pub(super) fn cancel_pending_forms(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for (request_id, form) in std::mem::take(&mut self.forms) {
+            effects.push(Self::form_answer(form.id, acp::ElicitationAnswer::Cancel));
+            effects.push(Effect::ToWindow(Event::RequestCancelled { request_id }));
+        }
+        effects
+    }
+
     /// Answers a form of the agent's under the id it came with.
     pub(super) fn form_answer(id: Value, answer: acp::ElicitationAnswer) -> Effect {
         Effect::ToAgent(acp::ToAgent::Elicited(acp::Answer {

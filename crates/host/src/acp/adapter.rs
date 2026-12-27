@@ -851,6 +851,8 @@ impl Adapter {
         if self.shell_running.take().is_some() {
             effects.push(Effect::CancelShell);
         }
+        effects.extend(self.cancel_pending_permissions());
+        effects.extend(self.cancel_pending_forms());
         effects.extend(self.cancel_all_queued());
         effects
     }
@@ -926,11 +928,11 @@ impl Adapter {
                     prompt: id,
                     state: wire::CommandState::Cancelled,
                 })],
+                Command::Shell { command } => self.shell_failed(&command),
                 Command::ControlResponse { .. }
                 | Command::Choose { .. }
                 | Command::EditQueued { .. }
-                | Command::CancelQueued { .. }
-                | Command::Shell { .. } => Vec::new(),
+                | Command::CancelQueued { .. } => Vec::new(),
             },
             Phase::Connecting | Phase::Opening { .. } => match command {
                 Command::ControlRequest {
@@ -1003,6 +1005,8 @@ impl Adapter {
                 let mut effects = vec![success(request_id, Value::Object(Map::new()))];
                 effects.extend(self.cancel_queued_prompts());
                 effects.extend(self.interrupt_shell());
+                effects.extend(self.cancel_pending_permissions());
+                effects.extend(self.cancel_pending_forms());
                 if self.is_busy() {
                     effects.push(Self::cancel(session));
                 }

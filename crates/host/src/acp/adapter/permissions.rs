@@ -21,6 +21,22 @@ pub(super) struct Permission {
 }
 
 impl Adapter {
+    /// Cancels every pending permission request on turn interrupt, end, or failure: answers the
+    /// agent with `Cancelled` (as ACP requires) and tells the window to dismiss the open cards.
+    pub(super) fn cancel_pending_permissions(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for (request_id, permission) in std::mem::take(&mut self.permissions) {
+            effects.push(Self::answer(
+                permission.id,
+                acp::Reply::Result(acp::PermissionAnswer {
+                    outcome: acp::Outcome::Cancelled,
+                }),
+            ));
+            effects.push(Effect::ToWindow(Event::RequestCancelled { request_id }));
+        }
+        effects
+    }
+
     /// Answers the agent with the option you chose. An id the agent didn't offer cancels the
     /// request rather than pick another.
     pub(super) fn window_chose(&mut self, request: &RequestId, option: &OptionId) -> Vec<Effect> {

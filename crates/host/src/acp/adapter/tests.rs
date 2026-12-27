@@ -385,6 +385,7 @@ mod cases {
                 "agent_thought_chunk",
                 "assistant",
                 "command_lifecycle",
+                "control_cancel_request",
                 "control_response",
                 "permission_asked",
                 "result",
@@ -3299,5 +3300,115 @@ mod cases {
         let second_drain = big_adapter.check_messages_asked(CallId(2));
         assert!(!second_drain.is_empty());
         assert_eq!(big_adapter.queued_peer_count(), 0);
+    }
+
+    #[test]
+    fn shell_context_caps_large_output_sent_to_model_with_intact_tags() {
+        let mut adapter = opened();
+        let big_out = "a".repeat(200 * 1024);
+        let big_row = format!(
+            "<bash-stdout>{big_out}</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>0</bash-exit-code>"
+        );
+        let sent = adapter.window_said(&said(&Command::Prompt {
+            id: crate::ids::PromptId::new_random(),
+            shell: vec!["<bash-input>seq 1 50000</bash-input>".to_owned(), big_row],
+            images: Vec::new(),
+            text: "Summarize".to_owned(),
+        }));
+        let context = agent_lines(&sent)
+            .into_iter()
+            .find(|line| line.get("method") == Some(&json!("session/prompt")))
+            .and_then(|line| {
+                line.pointer("/params/prompt/0/text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .expect("shell context block");
+        assert!(
+            context.len() <= 20 * 1024,
+            "model shell context must be capped far below 256 KiB (was {} bytes)",
+            context.len()
+        );
+        assert!(context.contains("<bash-input>seq 1 50000</bash-input>"));
+        assert!(context.contains("</bash-stdout><bash-stderr>"));
+        assert!(context.contains("</bash-stderr><bash-exit-code>0</bash-exit-code>"));
+        assert!(context.contains("truncated for model"));
+    }
+
+    #[test]
+    fn interrupt_cancels_pending_forms_and_permissions_and_unblocks_steering() {
+        let mut adapter = opened();
+        let first = adapter.window_said(&prompt("Ask me"));
+        let _first_rpc = prompt_id(&first);
+
+        let form_asked = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","id":"f1","method":"elicitation/create","params":{"sessionId":"s","mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","title":"Choice","oneOf":[{"const":"a","title":"A"}]}}}}}"#,
+        );
+        let form_req = window_lines(&form_asked)
+            .first()
+            .and_then(|line| line.get("request_id"))
+            .and_then(Value::as_str)
+            .expect("form request id")
+            .to_owned();
+
+        let perm_asked = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c1","title":"run"},"options":[{"optionId":"a","name":"Allow","kind":"allow_once"}]}}"#,
+        );
+        let (perm_req, _, _) = permission_of(&window_lines(&perm_asked));
+        assert_eq!(adapter.status(), LiveStatus::Waiting);
+
+        let interrupted = adapter.window_said(&asks("stop-1", ControlRequest::Interrupt));
+        let to_agent = agent_lines(&interrupted);
+        assert!(to_agent.iter().any(|line| {
+            line.get("id") == Some(&json!("f1"))
+                && line.pointer("/result/action") == Some(&json!("cancel"))
+        }));
+        assert!(to_agent.iter().any(|line| {
+            line.get("id") == Some(&json!("p1"))
+                && line.pointer("/result/outcome/outcome") == Some(&json!("cancelled"))
+        }));
+        assert!(
+            to_agent
+                .iter()
+                .any(|line| line.get("method") == Some(&json!("session/cancel")))
+        );
+        let to_window = window_lines(&interrupted);
+        assert!(to_window.iter().any(|line| {
+            line.get("type") == Some(&json!("control_cancel_request"))
+                && line.get("request_id") == Some(&json!(form_req))
+        }));
+        assert!(to_window.iter().any(|line| {
+            line.get("type") == Some(&json!("control_cancel_request"))
+                && line.get("request_id") == Some(&json!(perm_req))
+        }));
+        // Pending maps are cleared so status is no longer stuck at Waiting and steering works.
+        assert_eq!(adapter.status(), LiveStatus::Busy);
+    }
+
+    #[test]
+    fn shell_command_in_failed_session_shows_error_row() {
+        let mut adapter = translator(Start::New);
+        let _started = adapter.start();
+        let _failed = adapter
+            .agent_said(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}"#);
+
+        let shell = adapter.window_said(&said(&Command::Shell {
+            command: "echo hi".to_owned(),
+        }));
+        let lines = window_lines(&shell);
+        assert_eq!(
+            lines
+                .first()
+                .and_then(|line| line.pointer("/message/content"))
+                .and_then(Value::as_str),
+            Some("<bash-input>echo hi</bash-input>")
+        );
+        assert!(
+            lines
+                .get(1)
+                .and_then(|line| line.pointer("/message/content"))
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("Not run: agy isn't running."))
+        );
     }
 }

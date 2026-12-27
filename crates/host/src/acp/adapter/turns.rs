@@ -20,6 +20,10 @@ use super::usage::is_quota_exhausted;
 use super::{Adapter, Asked, Effect, RpcId};
 use crate::acp::outbox::acp_peer_prompt;
 
+/// Maximum bytes of `!` shell rows included as context on the next model prompt (the window
+/// transcript keeps the full captured output).
+const MAX_MODEL_SHELL_BYTES: usize = 16 * 1024;
+
 /// Why a prompt's turn failed, as the window is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Failure<'a> {
@@ -351,10 +355,7 @@ impl Adapter {
                 }
                 if !shell_rows.is_empty() {
                     blocks.push(acp::PromptBlock::Text {
-                        text: format!(
-                            "[The user ran the following local shell command(s) in the working directory since the last message:]\n{}\n",
-                            shell_rows.join("\n")
-                        ),
+                        text: format_shell_context(shell_rows),
                     });
                 }
                 if !text.is_empty() {
@@ -456,6 +457,8 @@ impl Adapter {
                 }),
             }));
         }
+        effects.extend(self.cancel_pending_permissions());
+        effects.extend(self.cancel_pending_forms());
         // Calls the agent never answered for, or never gave arguments for, are done now.
         let open: Vec<String> = self
             .entries
@@ -648,4 +651,90 @@ fn command_image_blocks(images: &[wire::ImageBlock]) -> Vec<acp::PromptBlock> {
             data: image.data().to_owned(),
         })
         .collect()
+}
+
+/// Formats `!` shell rows as context for the next model prompt while bounding total size to
+/// [`MAX_MODEL_SHELL_BYTES`] and keeping every `<bash-…>` tag intact for transcript replay.
+fn format_shell_context(shell_rows: &[String]) -> String {
+    let mut out = String::from(crate::chat::ACP_SHELL_CONTEXT_PREFIX);
+    let mut used = 0_usize;
+    for row in shell_rows {
+        let remaining = MAX_MODEL_SHELL_BYTES.saturating_sub(used);
+        if row.len() <= remaining {
+            out.push_str(row);
+            out.push('\n');
+            used += row.len() + 1;
+            continue;
+        }
+        if let Some(shortened) = shorten_shell_output_row(row, remaining) {
+            out.push_str(&shortened);
+            out.push('\n');
+            used = used.saturating_add(shortened.len() + 1);
+            continue;
+        }
+        if row.starts_with("<bash-input>") {
+            // Keep the command header intact even if prior output filled the budget.
+            let capped = cap_escaped_tag(row, "<bash-input>", "</bash-input>", 512);
+            out.push_str(&capped);
+            out.push('\n');
+            used = used.saturating_add(capped.len() + 1);
+        }
+    }
+    out
+}
+
+/// Shortens a `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr><bash-exit-code>…</bash-exit-code>`
+/// row so its payload fits within `budget` bytes while keeping all closing XML tags intact.
+fn shorten_shell_output_row(row: &str, budget: usize) -> Option<String> {
+    let after_out = row.strip_prefix("<bash-stdout>")?;
+    let (stdout, rest) = after_out.split_once("</bash-stdout><bash-stderr>")?;
+    let (stderr, rest) = rest.split_once("</bash-stderr><bash-exit-code>")?;
+    let (code, trailing) = rest.split_once("</bash-exit-code>")?;
+    if !trailing.is_empty() {
+        return None;
+    }
+    let notice = "\n… (truncated for model)";
+    let overhead =
+        "<bash-stdout></bash-stdout><bash-stderr></bash-stderr><bash-exit-code></bash-exit-code>"
+            .len()
+            + code.len()
+            + notice.len() * 2;
+    let payload_budget = budget.saturating_sub(overhead);
+    // Preserve stderr when present (errors matter most to the model), giving the rest to stdout.
+    let err_budget = stderr.len().min(payload_budget / 2);
+    let out_budget = payload_budget.saturating_sub(err_budget);
+    let short_out = truncate_escaped(stdout, out_budget, notice);
+    let short_err = truncate_escaped(stderr, err_budget, notice);
+    Some(format!(
+        "<bash-stdout>{short_out}</bash-stdout><bash-stderr>{short_err}</bash-stderr><bash-exit-code>{code}</bash-exit-code>"
+    ))
+}
+
+fn cap_escaped_tag(row: &str, open: &str, close: &str, limit: usize) -> String {
+    let Some(inner) = row
+        .strip_prefix(open)
+        .and_then(|rest| rest.strip_suffix(close))
+    else {
+        return row.to_owned();
+    };
+    let short = truncate_escaped(inner, limit, "…");
+    format!("{open}{short}{close}")
+}
+
+/// Truncates HTML-escaped text to at most `max_bytes` on a UTF-8 char boundary without splitting
+/// an `&amp;` / `&lt;` / `&gt;` entity.
+fn truncate_escaped(text: &str, max_bytes: usize, suffix: &str) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut cut = text.floor_char_boundary(max_bytes);
+    if let Some(prefix) = text.get(..cut)
+        && let Some(amp) = prefix.rfind('&')
+        && !prefix.get(amp..).is_some_and(|tail| tail.contains(';'))
+    {
+        cut = amp;
+    }
+    let mut out = text.get(..cut).unwrap_or("").to_owned();
+    out.push_str(suffix);
+    out
 }
