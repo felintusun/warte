@@ -1218,7 +1218,7 @@ impl Adapter {
             return Vec::new();
         }
         let text = std::mem::take(&mut self.replay_user);
-        vec![Effect::ToWindow(Event::User(UserLine::replayed(
+        vec![Effect::ToWindow(Event::User(UserLine::from_history(
             UserContent::Text(text),
         )))]
     }

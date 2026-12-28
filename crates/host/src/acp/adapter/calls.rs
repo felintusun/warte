@@ -7,7 +7,9 @@ use crate::agent::Event;
 use crate::call::{AcpCall, AcpKind, AcpStatus, Call, Diff};
 use crate::external::acp::{self, Chunk, ToolCall, ToolContent, ToolStatus};
 use crate::external::tool_input::{KnownCall, StartSessionInput};
-use crate::external::wire::{ContentBlock, DENIED, ToolName, UserContent, UserLine};
+use crate::external::wire::{
+    CANCELLED_TOOL, ContentBlock, DENIED, ToolName, UserContent, UserLine,
+};
 use crate::ids::ToolUseId;
 use crate::warte_tool::WarteTool;
 
@@ -21,13 +23,24 @@ pub(super) enum Entry {
     Shown(Shown),
 }
 
+/// Lifecycle of a shown tool call until its final result is sent to the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallState {
+    Running,
+    /// Denied by the user while running; waiting for the agent's final update.
+    Denied,
+    /// Cancelled by a turn interrupt; waiting for the agent's final update.
+    Cancelled,
+    /// Final result already sent to the window.
+    Done,
+}
+
 /// A tool call as the window was shown it.
 #[derive(Debug, Clone)]
 pub(super) struct Shown {
     call: ToolCall,
     pub(super) drawn: Call,
-    pub(super) done: bool,
-    pub(super) denied: bool,
+    pub(super) state: CallState,
     /// What Warte's tool answered a call of it. The agent tells nothing of an MCP tool's
     /// result.
     told: Option<String>,
@@ -122,7 +135,7 @@ impl Adapter {
         self.entries.iter().find_map(|(id, entry)| match entry {
             Entry::Shown(Shown {
                 drawn: Call::Named { name, .. },
-                done: false,
+                state: CallState::Running | CallState::Denied | CallState::Cancelled,
                 ..
             }) if name == tool && !told.contains(&id) => Some(id.clone()),
             Entry::Kept(_) | Entry::Shown(_) => None,
@@ -171,8 +184,7 @@ impl Adapter {
             Entry::Shown(Shown {
                 call: call.clone(),
                 drawn: drawn.clone(),
-                done: false,
-                denied: false,
+                state: CallState::Running,
                 told: None,
             }),
         );
@@ -204,7 +216,7 @@ impl Adapter {
             let Some(Entry::Shown(shown)) = self.entries.get_mut(&call.tool_call_id) else {
                 return Vec::new();
             };
-            if shown.done {
+            if shown.state == CallState::Done {
                 return Vec::new();
             }
             shown.call = merged(&shown.call, call);
@@ -230,17 +242,24 @@ impl Adapter {
                 Some(ToolStatus::Pending | ToolStatus::InProgress) | None => None,
             };
             failed.map(|failed| {
-                shown.done = true;
+                let previous = std::mem::replace(&mut shown.state, CallState::Done);
                 // An ACP agent's call has its result in it, sent as it changed.
                 let Call::Named { .. } = shown.drawn else {
                     return None;
                 };
-                let text = match (&shown.told, shown.denied) {
-                    (_, true) => DENIED.to_owned(),
-                    (Some(told), false) => told.clone(),
-                    (None, false) => result_text(&shown.call, failed),
+                let (text, is_error) = match (previous, failed, &shown.told) {
+                    (CallState::Denied, _, _) => (DENIED.to_owned(), true),
+                    (CallState::Cancelled, true, _) => (CANCELLED_TOOL.to_owned(), true),
+                    (
+                        CallState::Running | CallState::Cancelled | CallState::Done,
+                        _,
+                        Some(told),
+                    ) => (told.clone(), failed),
+                    (CallState::Running | CallState::Cancelled | CallState::Done, _, None) => {
+                        (result_text(&shown.call, failed), failed)
+                    }
                 };
-                Some((text, failed || shown.denied))
+                Some((text, is_error))
             })
         };
         let id = ToolUseId::from(call.tool_call_id.clone());

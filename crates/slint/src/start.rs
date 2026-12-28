@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::folder::{Folder, FolderError};
-use crate::ids::SessionId;
+use crate::ids::{NotASessionId, SessionId};
 use crate::ipc::pairing::{Address, Endpoint, PairingError, Server};
 use crate::ipc::servers::Servers;
 use crate::ipc::{NotAShortCode, ShortCode};
@@ -32,9 +32,10 @@ struct Args {
     /// The permission mode to start in.
     #[arg(long = "permission-mode", value_name = "MODE", value_parser = permission_modes())]
     mode: Option<app::PermissionMode>,
-    /// A session to continue, by its id.
-    #[arg(short, long, value_name = "SESSION", value_parser = session_id)]
-    resume: Option<SessionId>,
+    /// A session to continue, by its id. Without a folder, Claude Code uses the session's own;
+    /// other programs use the current folder.
+    #[arg(short, long, value_name = "SESSION", value_parser = resume_id)]
+    resume: Option<String>,
     /// Run the sessions in this window's own process, without a background daemon: no socket,
     /// nothing on the network. They end as the window closes, and other windows don't show them.
     #[arg(long, conflicts_with = "daemon")]
@@ -139,6 +140,8 @@ enum WhereError {
     Folder(#[from] FolderError),
     #[error(transparent)]
     Dir(#[from] DirError),
+    #[error(transparent)]
+    InvalidSession(#[from] NotASessionId),
     #[error("There is no session {0}")]
     NoSession(SessionId),
     #[error(
@@ -148,36 +151,83 @@ enum WhereError {
 }
 
 impl Args {
+    /// Resolves `--resume` to a [`SessionId`] for `self.backend`: Claude Code and agy take UUIDs;
+    /// OpenCode and Cursor also accept their program-native ids (such as `ses_…`), mapped to
+    /// Warte's stable UUID via [`SessionId::for_external`].
+    fn resume_session(&self) -> Result<Option<SessionId>, NotASessionId> {
+        let Some(raw) = self.resume.as_deref() else {
+            return Ok(None);
+        };
+        match self.backend {
+            Backend::Claude | Backend::Agy => SessionId::try_from(raw.to_owned()).map(Some),
+            Backend::Opencode | Backend::Cursor => {
+                Ok(Some(SessionId::for_external(self.backend, raw)))
+            }
+        }
+    }
+
     /// Returns the folder to work in: the one named; else, continuing a session, the one it was
-    /// started in, or where Warte was started if its transcript names none; else none, which
-    /// opens the start page. A first prompt always comes after a folder.
+    /// started in (where Warte can read it), or where Warte was started; else none, which opens
+    /// the start page. A first prompt always comes after a folder.
     ///
     /// `claude --resume` goes on in whatever folder it is started from, and its tools work
-    /// there, so the session's own folder matters.
+    /// there, so a Claude Code session's own folder matters.
     ///
     /// # Errors
     ///
-    /// Refuses a session to continue that no transcript in `claude` has, or that can't be
-    /// looked for without a `claude`.
-    fn working_folder(&self, claude: Option<&ClaudeHome>) -> Result<Option<Folder>, WhereError> {
+    /// Refuses a session to continue that isn't valid or found in its program's saved sessions,
+    /// or a Claude Code session when `claude` isn't available.
+    fn working_folder(
+        &self,
+        claude: Option<&ClaudeHome>,
+        agy_brain: Option<&std::path::Path>,
+    ) -> Result<Option<Folder>, WhereError> {
         let dir = self.dir.as_deref().map(folder).transpose()?;
-        let Some(id) = &self.resume else {
+        let Some(id) = self.resume_session()? else {
             return Ok(dir);
         };
-        let claude = claude.ok_or(WhereError::NoClaudeHome)?;
-        match sessions::saved(claude, id) {
-            sessions::Saved::Nowhere => Err(WhereError::NoSession(id.clone())),
-            sessions::Saved::StartedIn(_) | sessions::Saved::Unplaced if dir.is_some() => Ok(dir),
-            sessions::Saved::StartedIn(started) => Ok(Some(Folder::at(started)?)),
-            sessions::Saved::Unplaced => Ok(Some(here()?)),
+        match self.backend {
+            Backend::Claude => {
+                let claude = claude.ok_or(WhereError::NoClaudeHome)?;
+                match sessions::saved(claude, &id) {
+                    sessions::Saved::Nowhere => Err(WhereError::NoSession(id)),
+                    sessions::Saved::StartedIn(_) | sessions::Saved::Unplaced if dir.is_some() => {
+                        Ok(dir)
+                    }
+                    sessions::Saved::StartedIn(started) => Ok(Some(Folder::at(started)?)),
+                    sessions::Saved::Unplaced => Ok(Some(here()?)),
+                }
+            }
+            Backend::Agy => {
+                if !agy_brain.is_some_and(|brain| brain.join(id.as_str()).is_dir()) {
+                    return Err(WhereError::NoSession(id));
+                }
+                match dir {
+                    Some(dir) => Ok(Some(dir)),
+                    None => Ok(Some(here()?)),
+                }
+            }
+            Backend::Opencode | Backend::Cursor => match dir {
+                Some(dir) => Ok(Some(dir)),
+                None => Ok(Some(here()?)),
+            },
         }
     }
 }
 
-/// Reads a session's id as Claude Code writes one, refusing anything else before it reaches
-/// claude's command line.
-fn session_id(id: &str) -> Result<SessionId, String> {
-    SessionId::try_from(id.to_owned()).map_err(|error| error.to_string())
+/// Reads a `--resume` id on the command line, refusing empty values, options (`-…`), paths, and
+/// control characters before the backend decides whether it must be a UUID.
+fn resume_id(id: &str) -> Result<String, String> {
+    if id.is_empty()
+        || id.starts_with('-')
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.chars().any(char::is_control)
+    {
+        return Err(format!("{id:?} isn't a session id"));
+    }
+    Ok(id.to_owned())
 }
 
 pub(crate) fn main() -> Result<std::process::ExitCode, slint::PlatformError> {
@@ -223,11 +273,19 @@ pub(crate) fn main() -> Result<std::process::ExitCode, slint::PlatformError> {
         },
         None => None,
     };
+    let resume = match args.resume_session() {
+        Ok(id) => id,
+        Err(error) => {
+            eprintln!("warten:{error}");
+            return Ok(std::process::ExitCode::from(2));
+        }
+    };
     let claude = ClaudeHome::of_user();
+    let agy_brain = crate::external::agy::brain();
     let cwd = if remote_server.is_some() {
         args.dir.clone().map(PathBuf::from)
     } else {
-        match args.working_folder(claude.as_ref()) {
+        match args.working_folder(claude.as_ref(), agy_brain.as_deref()) {
             Ok(folder) => folder.map(Folder::into_path),
             Err(error) => {
                 eprintln!("warten:{error}");
@@ -239,7 +297,6 @@ pub(crate) fn main() -> Result<std::process::ExitCode, slint::PlatformError> {
         backend,
         model,
         mode,
-        resume,
         prompt,
         standalone,
         demo,
@@ -521,7 +578,10 @@ mod tests {
         .expect("valid arguments");
         assert_eq!(parsed.mode, Some(app::PermissionMode::Plan));
         assert_eq!(parsed.model.as_deref(), Some("haiku"));
-        assert_eq!(parsed.resume, SessionId::try_from(id.to_owned()).ok());
+        assert_eq!(
+            parsed.resume_session().expect("a session id"),
+            SessionId::try_from(id.to_owned()).ok()
+        );
         assert_eq!(parsed.dir.as_deref(), Some(folder.as_str()));
         assert_eq!(parsed.prompt.as_deref(), Some("hello"));
         assert!(args(&format!("{folder} hello extra")).is_err());
@@ -553,7 +613,7 @@ mod tests {
         let said = |argument: &str| {
             Args::try_parse_from(["warten", argument])
                 .expect("the arguments read")
-                .working_folder(None)
+                .working_folder(None, None)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
                 .expect_err(argument)
@@ -591,18 +651,22 @@ mod tests {
         }
     }
 
-    fn folder_for(line: &str, claude: Option<&ClaudeHome>) -> Result<Option<PathBuf>, WhereError> {
+    fn folder_for(
+        line: &str,
+        claude: Option<&ClaudeHome>,
+        agy_brain: Option<&std::path::Path>,
+    ) -> Result<Option<PathBuf>, WhereError> {
         args(line)
             .expect("a command line")
-            .working_folder(claude)
+            .working_folder(claude, agy_brain)
             .map(|folder| folder.map(Folder::into_path))
     }
 
     #[test]
     fn a_folder_is_worked_in_as_named_and_none_opens_the_start_page() {
-        assert_eq!(folder_for("", None).expect("the start page"), None);
+        assert_eq!(folder_for("", None, None).expect("the start page"), None);
         assert_eq!(
-            folder_for(&a_folder(), None).expect("a folder"),
+            folder_for(&a_folder(), None, None).expect("a folder"),
             dunce::canonicalize(a_folder()).ok()
         );
     }
@@ -623,25 +687,107 @@ mod tests {
 
         let resume = format!("--resume {id}");
         assert_eq!(
-            folder_for(&resume, Some(&claude)).expect("a session"),
+            folder_for(&resume, Some(&claude), None).expect("a session"),
             dunce::canonicalize(&started).ok()
         );
         assert_eq!(
-            folder_for(&format!("{resume} {}", a_folder()), Some(&claude))
+            folder_for(&format!("{resume} {}", a_folder()), Some(&claude), None)
                 .expect("a session elsewhere"),
             dunce::canonicalize(a_folder()).ok()
         );
         assert!(matches!(
             folder_for(
                 "--resume 00000000-1111-4222-8333-444444444444",
-                Some(&claude)
+                Some(&claude),
+                None,
             ),
             Err(WhereError::NoSession(_))
         ));
         assert!(matches!(
-            folder_for(&resume, None),
+            folder_for(&resume, None, None),
             Err(WhereError::NoClaudeHome)
         ));
+        std::fs::remove_dir_all(&scratch).expect("the scratch folder goes");
+    }
+
+    #[test]
+    fn non_claude_backends_resume_without_claude_home() {
+        let scratch = std::env::temp_dir().join(format!("warte-resume-acp-{}", std::process::id()));
+        let brain = scratch.join("brain");
+        let id = "5d6e7f80-91a2-4b3c-8d4e-5f60718293a4";
+        std::fs::create_dir_all(brain.join(id)).expect("the agy conversation folder");
+
+        let agy_resume = format!("--backend agy --resume {id}");
+        assert_eq!(
+            folder_for(&agy_resume, None, Some(&brain)).expect("agy session in here()"),
+            Some(here().expect("here").into_path())
+        );
+        assert_eq!(
+            folder_for(&format!("{agy_resume} {}", a_folder()), None, Some(&brain))
+                .expect("agy session in named folder"),
+            dunce::canonicalize(a_folder()).ok()
+        );
+        assert!(matches!(
+            folder_for(
+                "--backend agy --resume 00000000-1111-4222-8333-444444444444",
+                None,
+                Some(&brain),
+            ),
+            Err(WhereError::NoSession(_))
+        ));
+        assert!(matches!(
+            folder_for(&agy_resume, None, None),
+            Err(WhereError::NoSession(_))
+        ));
+        assert_eq!(
+            folder_for(&format!("--backend opencode --resume {id}"), None, None)
+                .expect("opencode session resumes without ClaudeHome"),
+            Some(here().expect("here").into_path())
+        );
+        assert_eq!(
+            folder_for("--backend opencode --resume ses_abc123", None, None)
+                .expect("opencode native id resumes without ClaudeHome"),
+            Some(here().expect("here").into_path())
+        );
+        assert_eq!(
+            args("--backend opencode --resume ses_abc123")
+                .expect("opencode native id parses")
+                .resume_session()
+                .expect("resolves to external SessionId"),
+            Some(SessionId::for_external(Backend::Opencode, "ses_abc123"))
+        );
+        assert_eq!(
+            args("--backend cursor --resume cur_abc123")
+                .expect("cursor native id parses")
+                .resume_session()
+                .expect("resolves to external SessionId"),
+            Some(SessionId::for_external(Backend::Cursor, "cur_abc123"))
+        );
+        assert!(matches!(
+            folder_for("--resume ses_abc123", None, None),
+            Err(WhereError::InvalidSession(_))
+        ));
+        assert!(matches!(
+            folder_for("--backend agy --resume ses_abc123", None, Some(&brain)),
+            Err(WhereError::InvalidSession(_))
+        ));
+        assert!(Args::try_parse_from(["warten", "--backend", "opencode", "--resume", ""]).is_err());
+        assert!(
+            Args::try_parse_from(["warten", "--backend", "opencode", "--resume", "-flag"]).is_err()
+        );
+        assert!(
+            Args::try_parse_from(["warten", "--backend", "opencode", "--resume", "../etc/x"])
+                .is_err()
+        );
+        assert_eq!(
+            folder_for(
+                &format!("--backend cursor --resume {id} {}", a_folder()),
+                None,
+                None,
+            )
+            .expect("cursor session resumes in named folder"),
+            dunce::canonicalize(a_folder()).ok()
+        );
         std::fs::remove_dir_all(&scratch).expect("the scratch folder goes");
     }
 }

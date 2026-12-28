@@ -85,6 +85,7 @@ pub enum StepStatus {
     /// Still under way, or a command that went on in the background.
     Running,
     Error,
+    Canceled,
     #[serde(other)]
     Other,
 }

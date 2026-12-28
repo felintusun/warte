@@ -10,7 +10,7 @@ use crate::external::wire::{
     ApiMessage, CommandState, ContentBlock, Delta, MessageOrigin, ReceivedImage, StreamEvent,
     System, ToolName, TranscriptLine, UserContent, UserMessage,
 };
-use crate::external::wire::{DENIED, DENIED_SAYING, DENIED_STOP};
+use crate::external::wire::{CANCELLED_TOOL, DENIED, DENIED_SAYING, DENIED_STOP};
 use crate::ids::{MessageId, PromptId, ToolUseId};
 use crate::tools;
 
@@ -822,11 +822,13 @@ impl Chat {
     }
 
     /// Adds or updates an ACP agent's tool call, with its result once it ended. A call you
-    /// denied stays denied, however the agent ends it.
+    /// denied stays denied, and a cancelled call stays cancelled on failure while a successful
+    /// completion still wins.
     pub fn acp_call(&mut self, id: &ToolUseId, call: &AcpCall, parent: Option<&ToolUseId>) {
         let state_after = |state| match (call.status, state) {
             (_, ToolState::Denied) => ToolState::Denied,
             (AcpStatus::Completed, _) => ToolState::Done,
+            (_, ToolState::Cancelled) => ToolState::Cancelled,
             (AcpStatus::Failed, _) => ToolState::Failed,
             (AcpStatus::Pending | AcpStatus::InProgress, ToolState::Streaming) => {
                 ToolState::Running
@@ -1075,18 +1077,7 @@ impl Chat {
         let number = match previous {
             Some(previous) => previous + 1,
             None => {
-                let replayed = self
-                    .entries
-                    .iter()
-                    .filter(|entry| {
-                        !entry.nested
-                            && matches!(
-                                entry.body,
-                                Body::User { delivery: None, .. }
-                                    | Body::Peer { delivery: None, .. }
-                            )
-                    })
-                    .count();
+                let replayed = replayed_turns(&self.entries);
                 let has_live = self.entries.iter().any(|entry| {
                     !entry.nested
                         && matches!(
@@ -1418,18 +1409,22 @@ impl Chat {
             return;
         };
         let output = tools::result_text(content);
-        // A saved session has no answer of the window's to tell a denied call by, only the
-        // text Claude Code gave Claude for it.
+        // A saved session has no answer of the window's to tell a denied or cancelled call by,
+        // only the text written for it.
         let rejected = output.starts_with(DENIED);
-        // Of a denial, the card shows only what the user said with it.
+        let cancelled = output.starts_with(CANCELLED_TOOL);
+        // Of a denial, the card shows only what the user said with it; a cancellation shows
+        // only its state.
         tool.output = match output.strip_prefix(DENIED_SAYING) {
             Some(said) => said.to_owned(),
-            None if output == DENIED_STOP => String::new(),
+            None if output == DENIED_STOP || cancelled => String::new(),
             None => output,
         };
         tool.state = match (failed, tool.state) {
             (true, ToolState::Denied) => ToolState::Denied,
+            (true, ToolState::Cancelled) => ToolState::Cancelled,
             (true, _) if rejected => ToolState::Denied,
+            (true, _) if cancelled => ToolState::Cancelled,
             (true, _) => ToolState::Failed,
             (false, _) => ToolState::Done,
         };
@@ -1542,6 +1537,45 @@ impl Chat {
             }
         }
     }
+}
+
+/// Counts the turns in the replayed portion of `entries` (before the first live prompt),
+/// treating steered follow-ups and coalesced peer messages inside an unfinished turn as part of
+/// that turn.
+fn replayed_turns(entries: &[Entry]) -> usize {
+    let mut turns = 0;
+    let mut settled = true;
+    for entry in entries {
+        if entry.nested {
+            continue;
+        }
+        match &entry.body {
+            Body::User {
+                delivery: Some(_), ..
+            }
+            | Body::Peer {
+                delivery: Some(_), ..
+            } => break,
+            Body::User { delivery: None, .. } | Body::Peer { delivery: None, .. } => {
+                if settled {
+                    turns += 1;
+                    settled = false;
+                }
+            }
+            Body::Assistant(_) | Body::Error(_) | Body::Info(_) => {
+                settled = true;
+            }
+            Body::Tool { tool, .. } => {
+                settled = matches!(tool.state, ToolState::Cancelled | ToolState::Denied);
+            }
+            Body::Thinking { .. }
+            | Body::Shell { .. }
+            | Body::Image(_)
+            | Body::Compacted { .. }
+            | Body::TurnEnd(_) => {}
+        }
+    }
+    turns
 }
 
 /// Returns an image a message holds, if it holds its bytes rather than, say, a link.
@@ -2446,7 +2480,9 @@ mod tests {
     fn turns_are_numbered_and_take_their_changes() {
         let mut chat = Chat::default();
         chat.user("from the transcript");
+        chat.agent_message_chunk("first reply");
         chat.user("also from the transcript");
+        chat.agent_message_chunk("second reply");
         chat.user("now");
         chat.turn_ended(Some(1000), 10, 2);
         chat.user("again");
@@ -2482,7 +2518,320 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(3, None), (4, Some(summary))]
         );
-        assert_eq!(chat.take_changes(), [Change::Updated(5)]);
+        assert_eq!(chat.take_changes(), [Change::Updated(7)]);
+    }
+
+    #[test]
+    fn reopened_turn_count_ignores_steered_and_coalesced_messages() {
+        let user_line = |text: &str| TranscriptLine::User {
+            message: UserMessage {
+                content: UserContent::Text(text.to_owned()),
+            },
+            is_meta: false,
+            is_sidechain: false,
+            is_compact_summary: false,
+            origin: None,
+        };
+        let assistant_text = |id: &str, text: &str| TranscriptLine::Assistant {
+            message: ApiMessage {
+                id: MessageId::from(id.to_owned()),
+                content: vec![ContentBlock::Text {
+                    text: text.to_owned(),
+                }],
+                usage: crate::external::wire::Usage::default(),
+            },
+            is_sidechain: false,
+        };
+        let tool_call = |msg_id: &str, tool_id: &str, name: ToolName| TranscriptLine::Assistant {
+            message: ApiMessage {
+                id: MessageId::from(msg_id.to_owned()),
+                content: vec![ContentBlock::ToolUse {
+                    id: ToolUseId::from(tool_id.to_owned()),
+                    name,
+                    input: Value::Object(Map::new()),
+                }],
+                usage: crate::external::wire::Usage::default(),
+            },
+            is_sidechain: false,
+        };
+        let tool_res = |tool_id: &str, text: &str, is_error: bool| TranscriptLine::User {
+            message: UserMessage {
+                content: UserContent::Blocks(vec![ContentBlock::ToolResult {
+                    tool_use_id: ToolUseId::from(tool_id.to_owned()),
+                    content: Some(UserContent::Text(text.to_owned())),
+                    is_error,
+                }]),
+            },
+            is_meta: false,
+            is_sidechain: false,
+            is_compact_summary: false,
+            origin: None,
+        };
+        let steered_peers = format!(
+            "{ACP_PEER_PREFIX}<cross-session-message from-name=\"peer-a\" from-mode=\"prompting\">\nSteer 1\n</cross-session-message>\n\n<cross-session-message from-name=\"peer-b\" from-mode=\"prompting\">\nSteer 2\n</cross-session-message>"
+        );
+
+        let lines = vec![
+            // Turn 1: normal prompt and reply.
+            user_line("Turn one"),
+            assistant_text("m1", "Reply one"),
+            // Turn 2: question interrupted by Stop.
+            user_line("Ask a question"),
+            tool_call("m2", "t-ask", ToolName::AskUserQuestion),
+            tool_res("t-ask", CANCELLED_TOOL, true),
+            // Turn 3: prompt, tool call, steered follow-up + 2 coalesced peers, then final reply.
+            user_line("Turn three"),
+            tool_call("m3", "t-run", ToolName::Bash),
+            tool_res("t-run", "ok", false),
+            user_line("Steered follow-up"),
+            user_line(&steered_peers),
+            assistant_text("m4", "Reply three"),
+            // Turn 4: normal prompt and reply.
+            user_line("Turn four"),
+            assistant_text("m5", "Reply four"),
+        ];
+        let mut chat = Chat::from_transcript(&lines);
+
+        // Live Turn 5 starts and ends: must be numbered Turn 5 (not Turn 8).
+        let live_id = PromptId::new_random();
+        chat.send_user(live_id, "Turn five");
+        chat.prompt_lifecycle(live_id, CommandState::Started);
+        chat.turn_ended(None, 10, 5);
+
+        let numbers: Vec<usize> = chat
+            .entries
+            .iter()
+            .filter_map(|entry| match entry.body {
+                Body::TurnEnd(turn) => Some(turn.number),
+                Body::User { .. }
+                | Body::Assistant(_)
+                | Body::Thinking { .. }
+                | Body::Tool { .. }
+                | Body::Shell { .. }
+                | Body::Image(_)
+                | Body::Peer { .. }
+                | Body::Info(_)
+                | Body::Compacted { .. }
+                | Body::Error(_) => None,
+            })
+            .collect();
+        assert_eq!(numbers, [5]);
+    }
+
+    #[test]
+    fn cancelled_tool_stays_cancelled_live_and_on_reopen() {
+        let mut chat = Chat::default();
+        let named_id = ToolUseId::from("t-question".to_owned());
+        chat.assistant_message(
+            &ApiMessage {
+                id: MessageId::from("m1".to_owned()),
+                content: vec![ContentBlock::ToolUse {
+                    id: named_id.clone(),
+                    name: ToolName::AskUserQuestion,
+                    input: Value::Object(Map::new()),
+                }],
+                usage: crate::external::wire::Usage::default(),
+            },
+            None,
+        );
+        // Live interrupt cancels the tool; a later failed or completed result must not overwrite it.
+        chat.set_tool_state(&named_id, ToolState::Cancelled);
+        chat.user_message(
+            &UserMessage {
+                content: UserContent::Blocks(vec![ContentBlock::ToolResult {
+                    tool_use_id: named_id.clone(),
+                    content: Some(UserContent::Text(CANCELLED_TOOL.to_owned())),
+                    is_error: true,
+                }]),
+            },
+            Origin::Live,
+        );
+        assert!(matches!(
+            chat.entries.first().map(|entry| &entry.body),
+            Some(Body::Tool { tool, .. })
+                if tool.state == ToolState::Cancelled && tool.output.is_empty()
+        ));
+
+        // Live ACP call also keeps Cancelled when the agent later reports Failed.
+        let acp_id = ToolUseId::from("t-acp".to_owned());
+        chat.acp_call(
+            &acp_id,
+            &AcpCall {
+                title: "check".to_owned(),
+                kind: Some(crate::call::AcpKind::Execute),
+                status: AcpStatus::InProgress,
+                locations: Vec::new(),
+                input: None,
+                output: None,
+                diffs: Vec::new(),
+            },
+            None,
+        );
+        chat.set_tool_state(&acp_id, ToolState::Cancelled);
+        chat.acp_call(
+            &acp_id,
+            &AcpCall {
+                title: "check".to_owned(),
+                kind: Some(crate::call::AcpKind::Execute),
+                status: AcpStatus::Failed,
+                locations: Vec::new(),
+                input: None,
+                output: Some("aborted".to_owned()),
+                diffs: Vec::new(),
+            },
+            None,
+        );
+        assert!(matches!(
+            chat.entries.get(1).map(|entry| &entry.body),
+            Some(Body::Tool { tool, .. }) if tool.state == ToolState::Cancelled
+        ));
+
+        // Reopened transcript with CANCELLED_TOOL renders as Cancelled with empty output.
+        let replayed = Chat::from_transcript(&[
+            TranscriptLine::Assistant {
+                message: ApiMessage {
+                    id: MessageId::from("m1".to_owned()),
+                    content: vec![ContentBlock::ToolUse {
+                        id: named_id.clone(),
+                        name: ToolName::AskUserQuestion,
+                        input: Value::Object(Map::new()),
+                    }],
+                    usage: crate::external::wire::Usage::default(),
+                },
+                is_sidechain: false,
+            },
+            TranscriptLine::User {
+                message: UserMessage {
+                    content: UserContent::Blocks(vec![ContentBlock::ToolResult {
+                        tool_use_id: named_id,
+                        content: Some(UserContent::Text(CANCELLED_TOOL.to_owned())),
+                        is_error: true,
+                    }]),
+                },
+                is_meta: false,
+                is_sidechain: false,
+                is_compact_summary: false,
+                origin: None,
+            },
+        ]);
+        assert!(matches!(
+            replayed.entries.first().map(|entry| &entry.body),
+            Some(Body::Tool { tool, .. })
+                if tool.state == ToolState::Cancelled && tool.output.is_empty()
+        ));
+    }
+
+    #[test]
+    fn successful_tool_result_beats_cancelled_live_and_in_transcript() {
+        // 1. Live named tool marked Cancelled still becomes Done on a successful result.
+        let mut chat = Chat::default();
+        let named_id = ToolUseId::from("t-bg".to_owned());
+        chat.assistant_message(
+            &ApiMessage {
+                id: MessageId::from("m1".to_owned()),
+                content: vec![ContentBlock::ToolUse {
+                    id: named_id.clone(),
+                    name: ToolName::Bash,
+                    input: Value::Object(Map::new()),
+                }],
+                usage: crate::external::wire::Usage::default(),
+            },
+            None,
+        );
+        chat.set_tool_state(&named_id, ToolState::Cancelled);
+        chat.user_message(
+            &UserMessage {
+                content: UserContent::Blocks(vec![ContentBlock::ToolResult {
+                    tool_use_id: named_id.clone(),
+                    content: Some(UserContent::Text("ok".to_owned())),
+                    is_error: false,
+                }]),
+            },
+            Origin::Live,
+        );
+        assert!(matches!(
+            chat.entries.first().map(|entry| &entry.body),
+            Some(Body::Tool { tool, .. }) if tool.state == ToolState::Done && tool.output == "ok"
+        ));
+
+        // 2. Live ACP tool marked Cancelled still becomes Done on AcpStatus::Completed.
+        let acp_id = ToolUseId::from("t-acp-bg".to_owned());
+        chat.acp_call(
+            &acp_id,
+            &AcpCall {
+                title: "build".to_owned(),
+                kind: Some(crate::call::AcpKind::Execute),
+                status: AcpStatus::InProgress,
+                locations: Vec::new(),
+                input: None,
+                output: None,
+                diffs: Vec::new(),
+            },
+            None,
+        );
+        chat.set_tool_state(&acp_id, ToolState::Cancelled);
+        chat.acp_call(
+            &acp_id,
+            &AcpCall {
+                title: "build".to_owned(),
+                kind: Some(crate::call::AcpKind::Execute),
+                status: AcpStatus::Completed,
+                locations: Vec::new(),
+                input: None,
+                output: Some("built".to_owned()),
+                diffs: Vec::new(),
+            },
+            None,
+        );
+        assert!(matches!(
+            chat.entries.get(1).map(|entry| &entry.body),
+            Some(Body::Tool { tool, .. })
+                if tool.state == ToolState::Done && tool.output == "built"
+        ));
+
+        // 3. Transcript with tool_use, intervening user text (calling end_turn), then successful
+        //    tool_result ends up Done.
+        let replayed = Chat::from_transcript(&[
+            TranscriptLine::Assistant {
+                message: ApiMessage {
+                    id: MessageId::from("m1".to_owned()),
+                    content: vec![ContentBlock::ToolUse {
+                        id: named_id.clone(),
+                        name: ToolName::Bash,
+                        input: Value::Object(Map::new()),
+                    }],
+                    usage: crate::external::wire::Usage::default(),
+                },
+                is_sidechain: false,
+            },
+            TranscriptLine::User {
+                message: UserMessage {
+                    content: UserContent::Text("While that runs".to_owned()),
+                },
+                is_meta: false,
+                is_sidechain: false,
+                is_compact_summary: false,
+                origin: None,
+            },
+            TranscriptLine::User {
+                message: UserMessage {
+                    content: UserContent::Blocks(vec![ContentBlock::ToolResult {
+                        tool_use_id: named_id,
+                        content: Some(UserContent::Text("finished".to_owned())),
+                        is_error: false,
+                    }]),
+                },
+                is_meta: false,
+                is_sidechain: false,
+                is_compact_summary: false,
+                origin: None,
+            },
+        ]);
+        assert!(matches!(
+            replayed.entries.first().map(|entry| &entry.body),
+            Some(Body::Tool { tool, .. })
+                if tool.state == ToolState::Done && tool.output == "finished"
+        ));
     }
 
     #[test]

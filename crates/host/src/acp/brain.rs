@@ -15,8 +15,8 @@ use crate::external::agy::{
     Swarm,
 };
 use crate::external::wire::{
-    ApiMessage, BackgroundTask, ContentBlock, TaskKind, ToolName, TranscriptLine, Usage,
-    UserContent, UserMessage,
+    ApiMessage, BackgroundTask, CANCELLED_TOOL, ContentBlock, TaskKind, ToolName, TranscriptLine,
+    Usage, UserContent, UserMessage,
 };
 use crate::ids::{MessageId, SessionId, ToolUseId};
 use crate::sessions;
@@ -132,9 +132,25 @@ pub(crate) fn step_lines(lines: &[String]) -> Vec<TranscriptLine> {
         match step.kind {
             StepKind::Generic if !pending_tools.is_empty() => {
                 if let Some(tool_use_id) = pending_tools.pop_front() {
-                    let is_error = step.status == StepStatus::Error;
-                    let text = step.error.or(step.content).unwrap_or_default();
-                    let content = (!text.trim().is_empty()).then_some(UserContent::Text(text));
+                    let (is_error, content) = match step.status {
+                        StepStatus::Canceled => {
+                            (true, Some(UserContent::Text(CANCELLED_TOOL.to_owned())))
+                        }
+                        StepStatus::Error => {
+                            let text = step.error.or(step.content).unwrap_or_default();
+                            (
+                                true,
+                                (!text.trim().is_empty()).then_some(UserContent::Text(text)),
+                            )
+                        }
+                        StepStatus::Done | StepStatus::Running | StepStatus::Other => {
+                            let text = step.error.or(step.content).unwrap_or_default();
+                            (
+                                false,
+                                (!text.trim().is_empty()).then_some(UserContent::Text(text)),
+                            )
+                        }
+                    };
                     out.push(TranscriptLine::User {
                         message: UserMessage {
                             content: UserContent::Blocks(vec![ContentBlock::ToolResult {
@@ -181,7 +197,26 @@ pub(crate) fn step_line(line: &str) -> Option<TranscriptLine> {
         .inspect_err(|error| tracing::debug!(%error, "an agy step Warte can't read"))
         .ok()?;
     match step.kind {
-        StepKind::SystemMessage | StepKind::UserInput => {
+        StepKind::SystemMessage => {
+            let text = step.content?;
+            if is_internal_system_notice(&text) {
+                return None;
+            }
+            let text = unwrapped(&text);
+            if text.is_empty() {
+                return None;
+            }
+            Some(TranscriptLine::User {
+                message: UserMessage {
+                    content: UserContent::Text(text),
+                },
+                is_meta: false,
+                is_sidechain: false,
+                is_compact_summary: false,
+                origin: None,
+            })
+        }
+        StepKind::UserInput => {
             let text = step.content?;
             let text = unwrapped(&text);
             if text.is_empty() {
@@ -316,6 +351,28 @@ fn strip_tag_blocks<'a>(text: &'a str, open: &str, close: &str) -> Cow<'a, str> 
     }
     kept.push_str(rest);
     Cow::Owned(kept)
+}
+
+/// Returns whether an agy `SYSTEM_MESSAGE` step is an internal background-task or runtime
+/// notice rather than a subagent/swarm brief or message.
+fn is_internal_system_notice(raw: &str) -> bool {
+    let inner = raw
+        .rsplit_once("<SYSTEM_MESSAGE>")
+        .map_or(raw.trim(), |(_, after)| {
+            after
+                .split_once("</SYSTEM_MESSAGE>")
+                .map_or(after, |(inside, _)| inside)
+                .trim()
+        });
+    let Some(rest) = inner.strip_prefix("[Message] ") else {
+        return false;
+    };
+    let (fields, message) = rest.split_once(" content=").unwrap_or((rest, ""));
+    let sender = fields
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("sender="));
+    sender.is_some_and(|sender| sender == "system" || sender.contains("/task-"))
+        || message.starts_with("Task id \"")
 }
 
 /// Takes the wrappers off a message agy puts to the model (`<SYSTEM_MESSAGE>`,
@@ -611,6 +668,54 @@ mod tests {
                                 if tool_use_id.to_string() == "agy-2-0"
                         )
                 )
+        ));
+    }
+
+    #[test]
+    fn step_lines_marks_canceled_tool_results_as_cancelled() {
+        let lines = vec![
+            r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"ask_question","args":{"questions":[{"question":"Pick one"}]}}]}"#.to_owned(),
+            r#"{"step_index":3,"source":"MODEL","type":"GENERIC","status":"CANCELED","content":"Created At: 2026-12-28T10:00:00Z\nStep was canceled"}"#.to_owned(),
+        ];
+        let parsed = step_lines(&lines);
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(
+            parsed.get(1),
+            Some(TranscriptLine::User { message, .. })
+                if matches!(
+                    &message.content,
+                    UserContent::Blocks(blocks)
+                        if matches!(
+                            blocks.first(),
+                            Some(ContentBlock::ToolResult {
+                                tool_use_id,
+                                content: Some(UserContent::Text(text)),
+                                is_error: true,
+                            }) if tool_use_id.to_string() == "agy-2-0" && text == CANCELLED_TOOL
+                        )
+                )
+        ));
+        let chat = crate::chat::Chat::from_transcript(&parsed);
+        assert!(matches!(
+            chat.entries.first().map(|entry| &entry.body),
+            Some(crate::chat::Body::Tool { tool, .. })
+                if tool.state == crate::chat::ToolState::Cancelled && tool.output.is_empty()
+        ));
+    }
+
+    #[test]
+    fn system_task_and_runtime_notices_are_dropped_while_subagent_briefs_stay() {
+        let task_notice = r#"{"step_index":10,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-28T10:00:00Z sender=e0325866-e005-4eb1-96ab-8d4c0127f00b/task-18 priority=MESSAGE_PRIORITY_HIGH content=Task id \"e0325866-e005-4eb1-96ab-8d4c0127f00b/task-18\" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"}"#;
+        assert!(step_line(task_notice).is_none());
+
+        let restart_notice = r#"{"step_index":11,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-28T10:01:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>"}"#;
+        assert!(step_line(restart_notice).is_none());
+
+        let user_quoting_task = r#"{"step_index":12,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nTask id \"x\" finished with result:\n</USER_REQUEST>"}"#;
+        assert!(matches!(
+            step_line(user_quoting_task),
+            Some(TranscriptLine::User { message, .. })
+                if matches!(&message.content, UserContent::Text(text) if text == "Task id \"x\" finished with result:")
         ));
     }
 

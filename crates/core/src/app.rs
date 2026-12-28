@@ -1733,8 +1733,9 @@ pub struct App<F: Frontend> {
     machines: devices::MachinesState,
     /// A Claude Code session to continue once the user picks what it signs in with.
     choosing_sign_in: Option<SessionId>,
-    /// The command line's session to continue, held until the keyring was asked for a key.
-    resume_after_key_check: Option<SessionId>,
+    /// The command line's session to continue (and its `--backend`), held until the keyring was
+    /// asked for a key.
+    resume_after_key_check: Option<(SessionId, provider::Backend)>,
     /// Sessions let go of to pop out into windows of their own, each until no window shows it.
     popping_out: Vec<PoppingOut>,
     link: Link,
@@ -2021,7 +2022,7 @@ impl<F: Frontend> App<F> {
         // A Claude Code session to continue asks what it signs in with when an API key is
         // kept: it waits for the keyring's answer.
         match resume {
-            Some(id) => self.resume_after_key_check = Some(id),
+            Some(id) => self.resume_after_key_check = Some((id, self.pane.status.backend)),
             None if starting_in_session => {
                 self.new_session(self.pane.status.backend, self.pane.status.sign_in_with);
             }
@@ -8942,5 +8943,66 @@ mod tests {
         // Slot 0 is distant off-screen left (beyond live_buffer) -> stays parked right from startup.
         let slot0_id = restarted.app.strip.slots().first().expect("slot 0").id;
         assert!(restarted.app.pane_parked(slot0_id));
+    }
+
+    #[test]
+    fn replayed_acp_history_user_prompts_show_in_chat() {
+        let mut driven = in_trusted_project();
+        driven.take(Event::Action(WindowAction::NewSession(
+            provider::Backend::Opencode,
+            provider::SignInWith::Account,
+        )));
+        let generation = driven.app.pane.process.as_ref().expect("a process").key();
+        driven.take(Event::Agent {
+            generation,
+            output: Output::Event(crate::agent::Event::User(wire::UserLine::from_history(
+                wire::UserContent::Text("Explain this module".to_owned()),
+            ))),
+        });
+        driven.take(Event::Agent {
+            generation,
+            output: Output::Event(crate::agent::Event::AgentMessageChunk {
+                text: "It handles replay.".to_owned(),
+            }),
+        });
+        assert!(matches!(
+            driven
+                .app
+                .pane
+                .chat
+                .entries
+                .first()
+                .map(|entry| &entry.body),
+            Some(crate::chat::Body::User {
+                text,
+                delivery: None,
+                ..
+            }) if text == "Explain this module"
+        ));
+        assert!(matches!(
+            driven
+                .app
+                .pane
+                .chat
+                .entries
+                .get(1)
+                .map(|entry| &entry.body),
+            Some(crate::chat::Body::Assistant(text)) if text == "It handles replay."
+        ));
+    }
+
+    #[test]
+    fn command_line_resume_keeps_requested_backend_before_sessions_are_listed() {
+        let mut driven = Driven::new();
+        driven.app.settings.trusted_folders.push(driven.cwd.clone());
+        driven.app.pane.status.backend = provider::Backend::Opencode;
+        let id = SessionId::new_random();
+        driven
+            .app
+            .begin(Vec::new(), Vec::new(), Some(id.clone()), None, None);
+        // Simulate keyring check returning before async session/list populates `self.sessions`.
+        driven.app.api_key_stored(Ok(false));
+        assert_eq!(driven.app.pane.status.backend, provider::Backend::Opencode);
+        assert_eq!(driven.app.pane.status.session_id.as_ref(), Some(&id));
     }
 }

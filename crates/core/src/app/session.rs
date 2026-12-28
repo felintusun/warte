@@ -299,25 +299,44 @@ impl<F: Frontend> App<F> {
 
     /// Shows a saved session and continues it; one running elsewhere is only watched.
     pub(super) fn open_session(&mut self, id: SessionId) {
-        let folder = self
-            .hosted
+        let folder = self.resume_folder_for(&id);
+        self.open_session_in_folder(folder, id);
+    }
+
+    /// Continues a session named on the command line with `--resume`, keeping `--backend` when
+    /// `session/list` hasn't populated the session's record yet.
+    pub(super) fn resume_from_command_line(&mut self, id: SessionId, backend: provider::Backend) {
+        let folder = self.resume_folder_for(&id);
+        self.open_session_in_folder_with_fallback(folder, id, Some(backend));
+    }
+
+    fn resume_folder_for(&self, id: &SessionId) -> PathBuf {
+        self.hosted
             .iter()
-            .find(|hosted| hosted.session == id)
+            .find(|hosted| &hosted.session == id)
             .map(|hosted| hosted.cwd.clone())
             .or_else(|| {
                 self.live
                     .iter()
-                    .find(|session| session.id == id)
+                    .find(|session| &session.id == id)
                     .map(|session| session.cwd.clone())
             })
             .or_else(|| self.active_folder().map(Path::to_path_buf))
-            .unwrap_or_default();
-        self.open_session_in_folder(folder, id);
+            .unwrap_or_default()
     }
 
     /// Opens session `id` in `folder`: focuses its pane if already open, attaches to a hosted
     /// session, watches a live session, or continues a saved session.
     pub(super) fn open_session_in_folder(&mut self, folder: PathBuf, id: SessionId) {
+        self.open_session_in_folder_with_fallback(folder, id, None);
+    }
+
+    fn open_session_in_folder_with_fallback(
+        &mut self,
+        folder: PathBuf,
+        id: SessionId,
+        fallback: Option<provider::Backend>,
+    ) {
         if let Some(pane_id) = self.pane_of_session(&id)
             && !self.pane_is_watched(pane_id)
         {
@@ -344,7 +363,7 @@ impl<F: Frontend> App<F> {
         if folder.as_os_str().is_empty() {
             return;
         }
-        let backend = self.backend_of(&id);
+        let backend = self.backend_of_or(&id, fallback);
         // With a key kept, you pick what the session signs in with. We go to the session at once,
         // as the choice is asked there, not on the project page.
         if backend
@@ -370,6 +389,14 @@ impl<F: Frontend> App<F> {
     /// Returns the program session `id` ran, as the list, the running records or its
     /// transcript says.
     pub(super) fn backend_of(&self, id: &SessionId) -> provider::Backend {
+        self.backend_of_or(id, None)
+    }
+
+    fn backend_of_or(
+        &self,
+        id: &SessionId,
+        fallback: Option<provider::Backend>,
+    ) -> provider::Backend {
         self.sessions
             .iter()
             .find(|session| &session.id == id)
@@ -393,10 +420,12 @@ impl<F: Frontend> App<F> {
             })
             .or_else(|| sessions::is_agy_brain_session(id).then_some(provider::Backend::Agy))
             .unwrap_or_else(|| {
-                // A session in a folder that nothing lists is Claude Code's, whose transcript is
-                // written as its first turn ends.
-                self.active_folder()
-                    .map_or(self.pane.status.backend, |_| provider::Backend::Claude)
+                fallback.unwrap_or_else(|| {
+                    // A session in a folder that nothing lists is Claude Code's, whose transcript
+                    // is written as its first turn ends.
+                    self.active_folder()
+                        .map_or(self.pane.status.backend, |_| provider::Backend::Claude)
+                })
             })
     }
 

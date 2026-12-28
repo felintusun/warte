@@ -7,6 +7,7 @@ use crate::external::acp;
 use crate::external::wire::{self, IncomingRequest, ToolName};
 use crate::ids::ToolUseId;
 
+use super::calls::{CallState, Entry};
 use super::{Adapter, Effect};
 
 /// A form of the agent's, asked in the window as Claude Code's questions are.
@@ -15,6 +16,7 @@ pub(super) struct Form {
     /// The agent's request, answered with the form filled in.
     id: Value,
     questions: Vec<FormQuestion>,
+    tool: Option<String>,
 }
 
 /// A question of a form, and the fields its answer goes to.
@@ -42,6 +44,12 @@ impl Adapter {
     pub(super) fn cancel_pending_forms(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         for (request_id, form) in std::mem::take(&mut self.forms) {
+            if let Some(tool) = form.tool.as_deref()
+                && let Some(Entry::Shown(shown)) = self.entries.get_mut(tool)
+                && shown.state == CallState::Running
+            {
+                shown.state = CallState::Cancelled;
+            }
             effects.push(Self::form_answer(form.id, acp::ElicitationAnswer::Cancel));
             effects.push(Effect::ToWindow(Event::RequestCancelled { request_id }));
         }
@@ -97,7 +105,15 @@ impl Adapter {
             }
         };
         let request = self.local_request(crate::ids::RequestKind::AcpForm);
-        self.forms.insert(request.clone(), Form { id, questions });
+        let tool = form.tool_call_id;
+        self.forms.insert(
+            request.clone(),
+            Form {
+                id,
+                questions,
+                tool: tool.clone(),
+            },
+        );
         vec![Effect::ToWindow(Event::ControlRequest {
             request_id: request,
             request: IncomingRequest::CanUseTool {
@@ -105,7 +121,7 @@ impl Adapter {
                 input,
                 permission_suggestions: Vec::new(),
                 description: form.message,
-                tool_use_id: form.tool_call_id.map(ToolUseId::from),
+                tool_use_id: tool.map(ToolUseId::from),
                 suppress_always_allow_rule: false,
             },
         })]

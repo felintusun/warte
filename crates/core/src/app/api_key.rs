@@ -29,8 +29,8 @@ impl<F: Frontend> App<F> {
                 ApiKeyKept::Absent
             }
         };
-        if let Some(id) = self.resume_after_key_check.take() {
-            self.open_session(id);
+        if let Some((id, backend)) = self.resume_after_key_check.take() {
+            self.resume_from_command_line(id, backend);
         }
     }
 

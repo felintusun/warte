@@ -195,6 +195,10 @@ impl<F: Frontend> App<F> {
                         .chat
                         .peer_message(&line.message, name, body, prompt)
                 }
+                Sender::History => self
+                    .pane
+                    .chat
+                    .user_message(&line.message, Origin::Transcript),
                 Sender::Replayed => {}
                 Sender::Synthetic(text) => self.pane.chat.synthetic(text),
                 Sender::Session => {

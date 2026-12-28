@@ -14,7 +14,7 @@ use crate::external::wire::{
 use crate::ids::{MessageId, PromptId};
 use crate::sessions::LiveStatus;
 
-use super::calls::Entry;
+use super::calls::{CallState, Entry};
 use super::peers::MAX_COALESCED_PEER_BYTES;
 use super::usage::is_quota_exhausted;
 use super::{Adapter, Asked, Effect, RpcId};
@@ -459,12 +459,33 @@ impl Adapter {
         }
         effects.extend(self.cancel_pending_permissions());
         effects.extend(self.cancel_pending_forms());
+        let turn_cancelled =
+            prompted.is_some_and(|prompted| prompted.stop_reason == acp::StopReason::Cancelled);
         // Calls the agent never answered for, or never gave arguments for, are done now.
         let open: Vec<String> = self
             .entries
-            .iter()
+            .iter_mut()
             .filter_map(|(id, entry)| match entry {
-                Entry::Shown(shown) if !shown.done => Some(id.clone()),
+                Entry::Shown(shown) if shown.state != CallState::Done => {
+                    if turn_cancelled {
+                        match shown.drawn {
+                            crate::call::Call::Named { .. } => {
+                                if shown.state == CallState::Running {
+                                    shown.state = CallState::Cancelled;
+                                }
+                                Some(id.clone())
+                            }
+                            // Leave open ACP calls for `Event::Result` -> `Chat::end_turn()` to
+                            // mark cancelled rather than failed.
+                            crate::call::Call::Acp(_) => {
+                                shown.state = CallState::Done;
+                                None
+                            }
+                        }
+                    } else {
+                        Some(id.clone())
+                    }
+                }
                 Entry::Kept(_) => Some(id.clone()),
                 Entry::Shown(_) => None,
             })

@@ -132,6 +132,10 @@ pub const DENIED_SAYING: &str = "The user doesn't want to proceed with this tool
      use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To \
      tell you how to proceed, the user said:\n";
 
+/// How Claude Code marks a tool call cut short by an interrupt; the ACP adapter and agy's
+/// transcript reader write it for cancelled tool calls as well.
+pub const CANCELLED_TOOL: &str = "[Request interrupted by user for tool use]";
+
 /// A tool Claude calls, as the CLI names it; an MCP tool (`mcp__<server>__<tool>`) or one this
 /// window doesn't know keeps its name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, strum::EnumString)]
@@ -512,6 +516,17 @@ impl UserLine {
         }
     }
 
+    /// Makes a user message from a saved session's history, as an ACP agent replays it on
+    /// `session/load`.
+    pub fn from_history(content: UserContent) -> Self {
+        Self {
+            message: UserMessage { content },
+            is_replay: true,
+            is_synthetic: false,
+            origin: Some(MessageOrigin::History),
+        }
+    }
+
     /// Makes another session's message: `content` in its envelope, the sender's `name`,
     /// the `body` without the envelope, and an optional `prompt` id for tracking queued delivery.
     pub fn from_peer(
@@ -547,6 +562,8 @@ pub enum MessageOrigin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<PromptId>,
     },
+    /// A saved session's user prompt replayed by an ACP agent during `session/load`.
+    History,
     #[serde(other)]
     Other,
 }
@@ -560,6 +577,8 @@ pub enum Sender<'a> {
         body: Option<&'a str>,
         prompt: Option<PromptId>,
     },
+    /// A saved session's user prompt replayed by an ACP agent on `session/load`.
+    History,
     /// A message Claude Code took in, echoed: the window's own, shown as it was sent, or a
     /// background task's notice, which the task list shows.
     Replayed,
@@ -578,6 +597,7 @@ impl UserLine {
                 body: body.as_deref(),
                 prompt: *prompt,
             },
+            (Some(MessageOrigin::History), _) => Sender::History,
             // A `!` command's rows come marked as replays, but nothing else shows them.
             (Some(MessageOrigin::Other) | None, true) if !self.is_shell_row() => Sender::Replayed,
             (Some(MessageOrigin::Other) | None, false) if self.is_synthetic => {
@@ -2258,6 +2278,8 @@ mod tests {
             "isReplay": true,
         }));
         assert_eq!(own.sender(), Sender::Replayed);
+        let history = UserLine::from_history(UserContent::Text("Hi".to_owned()));
+        assert_eq!(history.sender(), Sender::History);
         let notice = user_line(json!({
             "type": "user",
             "message": { "role": "user", "content": "<task-notification>done</task-notification>" },

@@ -2255,9 +2255,9 @@ mod cases {
         assert!(matches!(
             a.as_slice(),
             [
-                Effect::ToWindow(Event::User(_)),
+                Effect::ToWindow(Event::User(user)),
                 Effect::ToWindow(Event::AgentMessageChunk { text }),
-            ] if text == "Hello!"
+            ] if user.sender() == wire::Sender::History && text == "Hello!"
         ));
     }
 
@@ -3383,6 +3383,38 @@ mod cases {
         }));
         // Pending maps are cleared so status is no longer stuck at Waiting and steering works.
         assert_eq!(adapter.status(), LiveStatus::Busy);
+    }
+
+    #[test]
+    fn interrupted_form_tool_reports_cancelled_result_instead_of_failed() {
+        let mut adapter = opened();
+        let first = adapter.window_said(&prompt("Ask me"));
+        let first_rpc = prompt_id(&first);
+
+        let _call = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"q1","name":"ask_question","title":"ask_question","rawInput":{"questions":[{"question":"Pick one"}]}}}}"#,
+        );
+        let _form = adapter.agent_said(
+            r#"{"jsonrpc":"2.0","id":"f1","method":"elicitation/create","params":{"sessionId":"s","mode":"form","toolCallId":"q1","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","title":"Choice","oneOf":[{"const":"a","title":"A"}]}}}}}"#,
+        );
+        let _interrupted = adapter.window_said(&asks("stop-1", ControlRequest::Interrupt));
+        let ended = adapter.agent_said(&format!(
+            r#"{{"jsonrpc":"2.0","id":{first_rpc},"result":{{"stopReason":"cancelled"}}}}"#
+        ));
+        let tool_result = window_lines(&ended)
+            .into_iter()
+            .find_map(|line| {
+                line.pointer("/message/content/0")
+                    .filter(|block| block.get("type") == Some(&json!("tool_result")))
+                    .cloned()
+            })
+            .expect("cancelled tool result");
+        assert_eq!(tool_result.get("tool_use_id"), Some(&json!("q1")));
+        assert_eq!(tool_result.get("is_error"), Some(&json!(true)));
+        assert_eq!(
+            tool_result.get("content"),
+            Some(&json!(wire::CANCELLED_TOOL))
+        );
     }
 
     #[test]

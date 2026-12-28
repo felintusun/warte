@@ -9,7 +9,7 @@ use crate::external::wire::{self, IncomingRequest, Rule, RuleDestination, Sugges
 use crate::ids::{RequestId, ToolUseId};
 use crate::warte_tool::WarteTool;
 
-use super::calls::{Entry, drawn, merged};
+use super::calls::{CallState, Entry, drawn, merged};
 use super::{Adapter, Effect};
 
 /// A permission request of the agent's that the window was asked.
@@ -26,6 +26,11 @@ impl Adapter {
     pub(super) fn cancel_pending_permissions(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         for (request_id, permission) in std::mem::take(&mut self.permissions) {
+            if let Some(Entry::Shown(shown)) = self.entries.get_mut(&permission.tool)
+                && shown.state == CallState::Running
+            {
+                shown.state = CallState::Cancelled;
+            }
             effects.push(Self::answer(
                 permission.id,
                 acp::Reply::Result(acp::PermissionAnswer {
@@ -53,9 +58,11 @@ impl Adapter {
                     chosen.kind,
                     OptionKind::RejectOnce | OptionKind::RejectAlways
                 );
-                if rejects && let Some(Entry::Shown(shown)) = self.entries.get_mut(&permission.tool)
+                if rejects
+                    && let Some(Entry::Shown(shown)) = self.entries.get_mut(&permission.tool)
+                    && shown.state != CallState::Done
                 {
-                    shown.denied = true;
+                    shown.state = CallState::Denied;
                 }
                 acp::Outcome::Selected {
                     option_id: chosen.option_id.clone(),
@@ -149,8 +156,9 @@ impl Adapter {
         };
         if let Verdict::Deny { .. } = verdict
             && let Some(Entry::Shown(shown)) = self.entries.get_mut(&permission.tool)
+            && shown.state != CallState::Done
         {
-            shown.denied = true;
+            shown.state = CallState::Denied;
         }
         let mut effects = vec![Self::answer(
             permission.id,
