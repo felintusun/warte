@@ -44,8 +44,33 @@ pub(super) async fn notify(summary: &str, body: &str) -> Result<(), crate::toast
     crate::toast::show(summary, body)
 }
 
-/// Reads the clipboard's image via `arboard`, encodes as PNG, and passes it to the helper.
+/// Returns the PNG on the clipboard as the program that copied it wrote it, or `None` if it offers
+/// no PNG.
+fn clipboard_png() -> Result<Option<Vec<u8>>, PasteFailure> {
+    // Another program may hold the clipboard open for a moment.
+    const OPEN_ATTEMPTS: usize = 10;
+    let failure = |error: clipboard_win::ErrorCode| PasteFailure::Clipboard(error.to_string());
+    let format = clipboard_win::register_format("PNG")
+        .ok_or_else(|| PasteFailure::Clipboard(std::io::Error::last_os_error().to_string()))?
+        .get();
+    let _open = clipboard_win::Clipboard::new_attempts(OPEN_ATTEMPTS).map_err(failure)?;
+    if !clipboard_win::is_format_avail(format) {
+        return Ok(None);
+    }
+    if clipboard_win::raw::size(format).is_some_and(|size| size.get() > decode::MAX_INPUT_BYTES) {
+        return Err(PasteFailure::Refused(Refusal::TooManyBytes));
+    }
+    let mut png = Vec::new();
+    clipboard_win::raw::get_vec(format, &mut png).map_err(failure)?;
+    Ok(Some(png))
+}
+
+/// Has the helper decode the clipboard's image. A PNG goes to it undecoded: `arboard` would decode
+/// it here, outside the sandbox. Only a bitmap, offered without a PNG, is read here.
 pub(super) async fn paste_image() -> Pasted {
+    if let Some(png) = clipboard_png()? {
+        return decoded(&png).await;
+    }
     let clipboard_failure = |error: arboard::Error| {
         if matches!(error, arboard::Error::ContentNotAvailable) {
             PasteFailure::NoImage

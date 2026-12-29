@@ -63,8 +63,10 @@ webbrowser = "1.2"
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-# Notifications as toasts and taskbar AppUserModelID on Windows.
+# Notifications as toasts and taskbar AppUserModelID on Windows, and the clipboard's PNG as it was
+# copied, which arboard (which uses clipboard-win too) only gives decoded.
 [target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5.5", features = ["std"] }
 windows = { version = "0.101", features = [
     "UI_Notifications",
     "Data_Xml_Dom",

@@ -90,8 +90,8 @@ Cursor CLI sessions, a leading `!` is sent as ordinary text.
 When you paste an image with `Ctrl+V`, Warte strips its metadata and scales it to at most 2,576 px
 on the long edge and 4,784 visual tokens. Animated images send only their first frame. On Linux and
 Windows, Warte decodes images in a separate helper process that has no network access and cannot
-read your files. On Windows, the window itself still reads the image that you paste from the
-clipboard.
+read your files. On Windows, the window itself reads a pasted image only if the program that you
+copied it from offers a bitmap and no PNG.
 
 The Windows helper runs in an AppContainer. Windows keeps the container's profile, which is named
 `Warte.ImageDecoder`, after the first image is decoded. You can delete the profile at any time, and

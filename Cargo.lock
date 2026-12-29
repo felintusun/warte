@@ -12017,6 +12017,7 @@ dependencies = [
  "async-channel",
  "clap",
  "clap_mangen",
+ "clipboard-win",
  "dirs 7.0.0",
  "dunce",
  "embed-resource",
