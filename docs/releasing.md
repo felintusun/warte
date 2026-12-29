@@ -5,35 +5,49 @@ A release is a signed tag `v<version>` on main. You make it on your machine with
 [git-cliff](https://git-cliff.org); `.github/workflows/release.yml` builds the packages from it
 into a draft release, and you publish that.
 
-1. On main, with a clean tree, see what would happen, then do it:
+1. Write the user-facing release notes in `CHANGELOG.md` under `## <version> (<YYYY-MM-DD>)` before
+   running `cargo release`. Use `git cliff --unreleased --tag v<version>` to review the raw commits
+   since the last tag, then edit them for someone upgrading from the previous release:
+
+   - Group related commits into one bullet per user-visible change under `### Highlights`,
+     `### Improvements`, and `### Fixes`.
+   - Drop fixes for bugs that were introduced and fixed in the same release cycle.
+   - Omit CI, test, and internal changes unless they directly affect users (for example, a security
+     fix or a new package format). Put internal notes under `### Internal` if you want them kept in
+     `CHANGELOG.md`.
+   - Write in plain user terms without function names, JSON-RPC methods, crate names, or protocol
+     acronyms.
+
+   `dist/build.nu prepare-release` keeps your `## <version>` section if it is already at the top of
+   `CHANGELOG.md`; otherwise it inserts the raw `git-cliff` output as a draft.
+
+2. On main, with a clean tree (commit your `CHANGELOG.md` notes first, or amend them before
+   pushing), preview the release and then create the signed release commit and tag:
 
    ```sh
-   cargo release 0.2.0
-   cargo release 0.2.0 --execute
+   cargo release 0.4.0
+   cargo release 0.4.0 --execute
    ```
 
-   This sets the version of every crate, puts the release with today's date first in
-   `dist/releases.json`, writes the files generated from it, adds the commits since the last tag to
-   `CHANGELOG.md`, and makes one signed commit, "Release 0.2.0", and the signed tag `v0.2.0`.
-   Nothing is pushed. The changelog sorts the commits into Features, Fixes, Performance,
-   Packaging and CI, and Internal by the words of their titles (`cliff.toml`); read the section
-   before `--execute` with `git cliff --unreleased --tag v0.2.0`.
+   This updates every crate version, adds the release with today's date to `dist/releases.json`,
+   regenerates the tracked packaging files, and creates one signed commit (`Release 0.4.0`) and the
+   signed tag `v0.4.0`. Nothing is pushed automatically.
 
-2. Push main and the tag: `git push origin main v0.2.0`. The release workflow checks that the tag
-   is signed by a key in `.github/allowed_signers`, builds and tests the packages, and drafts the
-   release with them, their `SHA256SUMS`, and the release's section of `CHANGELOG.md` without
-   Internal as its text.
+3. Push main and the tag: `git push origin main v0.4.0`. The release workflow verifies that the tag
+   is signed by a key in `.github/allowed_signers`, builds and tests the packages, and creates a
+   draft GitHub release containing the packages, `SHA256SUMS`, and the release's `CHANGELOG.md`
+   section (excluding `### Internal` and `### Packaging and CI`).
 
-3. Once the tag is pushed, `just release-checksum` puts the source tarball's checksum into
-   `dist/releases.json` and writes the AUR's `dist/aur/warte/PKGBUILD`.
+4. Once the tag is pushed, run `just release-checksum` to record the source tarball SHA-256 in
+   `dist/releases.json` and update `dist/aur/warte/PKGBUILD`.
 
-4. Once the draft is built, `just windows-checksum` puts the Windows zip's checksum into
-   `dist/releases.json` and writes the Scoop manifest, `bucket/warte.json`.
+5. Once the draft release is built, run `just windows-checksum` to record the Windows zip SHA-256 in
+   `dist/releases.json` and update the Scoop manifest (`bucket/warte.json`).
 
-5. Read the draft, publish it, then commit and push what steps 3 and 4 changed. With the manifest
-   on main, `scoop bucket add warte https://github.com/felintusun/warte` and `scoop install warte`
-   install the release on Windows, for the user alone; so does the release's `-setup.exe`,
-   without Scoop.
+6. Review the draft release, publish it, and then commit and push the files updated in steps 4 and
+   5. Once the Scoop manifest is on main, Windows users can install the release with
+   `scoop bucket add warte https://github.com/felintusun/warte` and `scoop install warte`, or use
+   the `-setup.exe` installer from the release page.
 
 You can build the Windows installer from a Windows build in `target/release` with
 `just package installer`. It runs Inno Setup under Wine in a podman container, from the `wine`

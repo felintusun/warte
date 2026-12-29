@@ -1,8 +1,8 @@
-# git-cliff: a release's section of CHANGELOG.md, its commit titles, oldest first, in groups
-# (dist/build.nu prepare-release). The titles are sentences, not Conventional Commits, so a
-# commit's group comes from its title's words; one that matches nothing is a feature. The
-# `<!-- n -->` in a group's name orders the groups and is stripped from the heading. The release's
-# text on GitHub is its section without Internal (.github/workflows/release.yml).
+# git-cliff: drafts a release's section of CHANGELOG.md from commit titles, oldest first, in
+# groups (dist/build.nu prepare-release). Edit the draft into plain user-facing release notes
+# before tagging (see docs/releasing.md). The `<!-- n -->` prefix orders the groups and is
+# stripped from the heading. The GitHub release excludes Internal and Packaging and CI
+# (.github/workflows/release.yml).
 
 [changelog]
 body = """
@@ -22,6 +22,7 @@ filter_unconventional = false
 # The first that matches the title wins.
 commit_parsers = [
   { message = '^Release [0-9]', skip = true },
+  { message = '^Add the AUR package and Scoop manifest for [0-9]', skip = true },
   { message = '^(CI\b|Pin |Bump |Package |Packag|Ship |Release |Rebuild |Dependabot)|^[^\n]*\b(CI|CI images?|PKGBUILDs?|AUR|Scoop|installer|\.deb|\.rpm|rpmlint|lintian|namcap|piuparts|workflows?|Containerfile|Dependabot|cargo-release|git-cliff|zizmor|Flatpak|tarball)\b', group = '<!-- 3 -->Packaging and CI' },
   { message = '^(Split |Move |Rename |Refactor|Docs|Document |Test |Tests |Lint |Format |Clean |Check )|^[^\n]*\b(README|docs|tests?|lints?|clippy|ast-grep|rustfmt|AGENTS\.md|CLAUDE\.md|refactor)\b', group = '<!-- 4 -->Internal' },
   { message = '^[^\n]*\b([Ff]aster|[Qq]uicker|[Ss]peed|[Cc]ache[sd]?|[Cc]heaper|less memory|fewer allocations|lazily|[Pp]erformance)\b', group = '<!-- 2 -->Performance' },

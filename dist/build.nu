@@ -137,10 +137,15 @@ def "main prepare-release" []: nothing -> nothing {
     | $in + "\n"
     | save --force dist/releases.json
     main write-kept
+    # Keep a curated section if CHANGELOG.md already starts with this version; otherwise draft
+    # one from commit titles with git-cliff (see docs/releasing.md).
+    let changelog = open --raw CHANGELOG.md
+    if ($changelog | str contains $"\n## ($version) ") {
+        return
+    }
     # git-cliff's --prepend writes its header again when the file holds no release yet, so we
     # place the section under the file's own header ourselves.
     let section = ^git cliff --unreleased --tag $"v($version)" --strip all | str trim
-    let changelog = open --raw CHANGELOG.md
     let first_release = $changelog | str index-of "\n## "
     let header = if $first_release == -1 {
         $changelog | str trim

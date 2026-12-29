@@ -571,8 +571,8 @@ jobs:
         with:
           persist-credentials: false
           path: source
-      # The release's text is its section of CHANGELOG.md, which the release commit wrote with
-      # git-cliff (cliff.toml), without its Internal group.
+      # The release's text is its section of CHANGELOG.md without the Internal and
+      # Packaging and CI groups.
       - name: The release's text
         env:
           TAG: ${{ github.ref_name }}
@@ -581,8 +581,8 @@ jobs:
           awk -v heading="## ${TAG#v} " '
             index($0, heading) == 1 { inside = 1; next }
             inside && /^## / { exit }
-            inside && /^### / { internal = ($0 == "### Internal") }
-            inside && !internal { print }
+            inside && /^### / { skip = ($0 == "### Internal" || $0 == "### Packaging and CI") }
+            inside && !skip { print }
           ' source/CHANGELOG.md > notes.md
           grep -q '^- ' notes.md
       - env:

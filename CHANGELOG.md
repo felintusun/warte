@@ -4,47 +4,48 @@ What changed in each release of Warte, newest first.
 
 ## 0.3.0 (2026-12-29)
 
-### Features
+### Highlights
 
-- Open a session's memory in the Markdown preview and confine reads by reach
-- Show a diff line's comment button only where you are, and review by keyboard
-- Show a Markdown part's note controls only where you are, and review by keyboard
-- Send your notes with your next message, from one tray above the composer
-- Show the mic at rest, tell the composer's two size buttons apart, and let the heron look back
-- List the keys of Changes and the Markdown review with ?
-- Show an Enter key on the send button
-- Send notes on their own through send_notes, and leave your draft
-- Bring the keyboard to the diff as Changes opens
-- Add side-by-side session panes with scrollable strip, parking, and persistence
-- Inspect Cursor project config before trusting a folder
-- Name .cursor/ on the trust card even beside its hooks
-- Add mid-turn steering, inline ! shell, and native agy capabilities
+- **Side-by-side session panes:** Open multiple sessions next to each other in a scrollable strip,
+  resize or maximize panes, and restore your open panes when you restart Warte. This is off by
+  default under tiling window managers (niri, Sway, Hyprland, and i3), where **Pop out** keeps each
+  session in its own window.
+- **Keyboard-driven review and unified notes:** Comment and note controls in Changes and Markdown
+  review now appear only on the line or section you are on. Opening Changes moves keyboard focus
+  directly to the first diff, `?` lists the shortcuts (single-key shortcuts can be turned off in
+  Settings), and all notes wait in one tray above the composer to go with your next message or on
+  their own.
+- **Expanded `agy` support:** `agy` sessions now support inline `!` shell commands, mid-turn
+  follow-ups and peer messages without waiting for the current turn to finish, `/login` guidance,
+  and `agy` 1.6 permission prompts.
+
+### Improvements
+
+- **Keep your draft when recalling prompts:** Pressing `Up` in the composer recalls earlier prompts
+  without losing what you already typed, and restores your draft after sending the recalled prompt.
+- **Cursor folder trust:** Trust prompts now inspect `.cursor/` hooks, MCP servers, and
+  `.cursorrules` before starting a session in a new folder.
+- **Faster peer messaging:** Queued messages from other sessions arrive sooner in `agy`, opencode,
+  and Cursor sessions and show their delivery status in the conversation.
+- **CLI `--resume` for every program:** `warten --backend <agy|opencode|cursor> --resume <id>` now
+  works with each program's own session IDs (including OpenCode's `ses_…` IDs).
+- **Memory files in Markdown preview:** Open a session's memory files directly in the Markdown
+  preview.
+- **Lower image memory use:** Warte keeps only the most recently viewed conversation images decoded
+  in memory.
+- **UI polish:** Clearer composer send, resize, and microphone buttons, and steadier text selection
+  in Markdown review.
 
 ### Fixes
 
-- Show no model of the session before in a new session
-- Keep only the most recently shown conversation images decoded
-- Fix agy Auto mode on resume and support agy 1.6 and Claude Code 2.1.354
-- Keep the text still while you select it in the Markdown review
-- Keep what you wrote when Up brings back an earlier prompt
-- Give your draft back after sending an earlier prompt
-- Ignore leading ! in sessions without inline shell
-- Handle structured agy autoReview permission metadata
-- Update zbus so a stray D-Bus message can't cut Warte off
-- Send session/cancel before cancelling open ACP permissions and forms
-- Cap ! shell prompt context, cancel open ACP cards on Stop, and fix replay and turn numbers
-- Keep prompts, turn numbers, cancelled cards, and CLI resume working across reopened ACP sessions
-
-### Performance
-
-- Deliver queued peer messages faster in ACP sessions and show their delivery status
-
-### Packaging and CI
-
-- Add the AUR package and Scoop manifest for 0.2.1
-- CI images: take each image's digest from the push, not a lookup after it
-- Run wartend's tests in CI
-- Bump actions/upload-pages-artifact from 5.0.0 to 5.0.1
+- Fixed reopened OpenCode and Cursor sessions missing your own prompts.
+- Fixed reopened `agy` sessions showing internal background-task notices as user messages,
+  displaying cancelled questions as completed, and miscounting turns.
+- Fixed stopping a turn while an `agy` question or permission prompt is open leaving the card stuck
+  on screen.
+- Fixed `agy` Auto mode on resume and updated compatibility for `agy` 1.6 and Claude Code 2.1.354.
+- Fixed new sessions occasionally displaying the previous session's model name.
+- Updated `zbus` to address a D-Bus disconnect vulnerability (`RUSTSEC-2026-0724`).
 
 ### Internal
 
