@@ -2,6 +2,67 @@
 
 What changed in each release of Warte, newest first.
 
+## 0.3.0 (2026-12-29)
+
+### Features
+
+- Open a session's memory in the Markdown preview and confine reads by reach
+- Show a diff line's comment button only where you are, and review by keyboard
+- Show a Markdown part's note controls only where you are, and review by keyboard
+- Send your notes with your next message, from one tray above the composer
+- Show the mic at rest, tell the composer's two size buttons apart, and let the heron look back
+- List the keys of Changes and the Markdown review with ?
+- Show an Enter key on the send button
+- Send notes on their own through send_notes, and leave your draft
+- Bring the keyboard to the diff as Changes opens
+- Add side-by-side session panes with scrollable strip, parking, and persistence
+- Inspect Cursor project config before trusting a folder
+- Name .cursor/ on the trust card even beside its hooks
+- Add mid-turn steering, inline ! shell, and native agy capabilities
+
+### Fixes
+
+- Show no model of the session before in a new session
+- Keep only the most recently shown conversation images decoded
+- Fix agy Auto mode on resume and support agy 1.6 and Claude Code 2.1.354
+- Keep the text still while you select it in the Markdown review
+- Keep what you wrote when Up brings back an earlier prompt
+- Give your draft back after sending an earlier prompt
+- Ignore leading ! in sessions without inline shell
+- Handle structured agy autoReview permission metadata
+- Update zbus so a stray D-Bus message can't cut Warte off
+- Send session/cancel before cancelling open ACP permissions and forms
+- Cap ! shell prompt context, cancel open ACP cards on Stop, and fix replay and turn numbers
+- Keep prompts, turn numbers, cancelled cards, and CLI resume working across reopened ACP sessions
+
+### Performance
+
+- Deliver queued peer messages faster in ACP sessions and show their delivery status
+
+### Packaging and CI
+
+- Add the AUR package and Scoop manifest for 0.2.1
+- CI images: take each image's digest from the push, not a lookup after it
+- Run wartend's tests in CI
+- Bump actions/upload-pages-artifact from 5.0.0 to 5.0.1
+
+### Internal
+
+- Drop the old 0.1.x releases' lines from the 0.2.0 changelog
+- Remove built design docs and add post-work review guidance to AGENTS.md
+- Shrink daemon hub Step::Answer to its three direct replies
+- Show one project in the demo
+- Describe in the manual only what the window doesn't show
+- Broaden metadata-then-read TOCTOU lint and flag silent serde fallbacks
+- Check tao's X11 advisory as one that can't reach Warte
+- Test a diff's hunk links as a table of cases
+- Test tables of inputs as cases
+- Cut AGENTS.md to what no check catches
+- Expand just feedback to server and speech and trim stale lint rule comments
+- Enforce unreachable_pub in library crates and forbid sleeps in tests
+- Keep the pairing tests from failing at random
+- Rewrite docs/features.md in plain technical prose and tighten README and AGENTS.md
+
 ## 0.2.1 (2026-12-18)
 
 ### Packaging and CI
