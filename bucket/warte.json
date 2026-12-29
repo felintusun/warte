@@ -1,9 +1,9 @@
 {
     "architecture": {
         "64bit": {
-            "extract_dir": "warte-0.2.1-x86_64-windows",
-            "hash": "76c91d83d6e7c48c0a39d5ec19bd632d120fe4fb965743017ee690f83e0de7f3",
-            "url": "https://github.com/felintusun/warte/releases/download/v0.2.1/warte-0.2.1-x86_64-windows.zip"
+            "extract_dir": "warte-0.3.0-x86_64-windows",
+            "hash": "78250fc52e456a854ead9a707d4b96cf027b135c3195e6d8f064a51e698d5fd0",
+            "url": "https://github.com/felintusun/warte/releases/download/v0.3.0/warte-0.3.0-x86_64-windows.zip"
         }
     },
     "autoupdate": {
@@ -31,5 +31,5 @@
             "Warte"
         ]
     ],
-    "version": "0.2.1"
+    "version": "0.3.0"
 }
