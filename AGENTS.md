@@ -46,7 +46,15 @@ no longer true.
 
 ## Text
 
-- Docs, interface text and comments are short, plain English, to "you". No selling.
-- A comment says why, or names a trap. It doesn't restate the code or tell what changed.
-- `docs/features.md` says only what the window doesn't show. Correct it when a change makes it untrue.
-  The README stays short.
+- Write docs, interface text, and comments in ordinary, direct English, addressing the reader as
+  "you". No marketing language.
+- Use plain Subject-Verb-Object sentences with explicit nouns and one idea per sentence. Avoid
+  clipped phrasing, dropped "that", semicolon antitheses, `"one that…"`, or inversions like
+  `"keeps no copy"`.
+  - Avoid: `"A session no window shows ends after an idle hour; one you only read ends when you leave it."`
+  - Prefer: `"A background session with no open window stops after 60 minutes of inactivity. If you open a session only to read it, it closes when you leave it."`
+  - Avoid: `"Warte keeps no copy of any program's sessions. Closing a review keeps your notes; switching sessions drops them."`
+  - Prefer: `"Warte does not copy your sessions or transcripts. Your notes stay saved if you close a review, but they are cleared when you switch to another session."`
+- A comment explains why or warns of a trap. It does not restate the code or describe what changed.
+- `docs/features.md` covers only behavior, paths, keys, and limits that the window does not show.
+  Update it when a change makes it untrue. Keep the README short.

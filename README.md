@@ -13,9 +13,6 @@ There is an [in-browser demo](https://felintusun.github.io/warte/) with a script
 
 ## Install
 
-Linux (Wayland) and Windows are supported. On macOS, Warte builds from source; there is no
-package yet.
-
 The [latest release](https://github.com/felintusun/warte/releases/latest) has packages for
 Debian and Ubuntu (`.deb`), Fedora (`.rpm`), other Linux (`.tar.gz`) and Windows (`-setup.exe`
 or `.zip`). On Arch, run `makepkg -si` in [`dist/aur/warte`](dist/aur/warte), or in
@@ -26,14 +23,14 @@ scoop bucket add warte https://github.com/felintusun/warte
 scoop install warte
 ```
 
-Otherwise, build main from source:
+If there is no package available use cargo to install from source:
 
 ```sh
 cargo install --locked --git https://github.com/felintusun/warte warten
 ```
 
-To paste images on Linux, install `wl-clipboard`. For remote access from a browser or Android
-phone, install `wartend` too (see [docs/remote.md](docs/remote.md)).
+To paste images on Linux, install `wl-clipboard`.
+For remote access from a browser or Android phone, install `wartend` too (see [docs/remote.md](docs/remote.md)).
 
 ## CLI usage
 
@@ -53,8 +50,8 @@ Windows.
 
 ## Features
 
-[docs/features.md](docs/features.md) describes each feature, and [docs/remote.md](docs/remote.md)
-how to reach the daemon from a browser or an Android phone.
+See [docs/features.md](docs/features.md) for keyboard shortcuts, configuration files, and limits,
+and [docs/remote.md](docs/remote.md) for remote access from a browser or Android phone.
 
 ## Limits
 
@@ -62,11 +59,14 @@ how to reach the daemon from a browser or an Android phone.
 - On Windows image decoding isn't sandboxed.
 - No `@` file mentions yet. Images can be pasted, not dropped.
 - opencode doesn't report usage.
-- Slint is built from a fork until the changes Warte needs are released.
 
 ## Dev and Build
 
-`just run` builds and starts the app and its daemon.
+This repo uses [just](https://github.com/casey/just) for recurring development tasks
+
+- `just run` builds and starts the app and its daemon.
+- `just try` starts a temporary instance for testing
+
 Run `just` to see the other recipes.
 
 ## License
