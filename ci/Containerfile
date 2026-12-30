@@ -13,7 +13,7 @@
 # Base images are written out in each FROM, which Dependabot updates, in one pull request with
 # rust-toolchain.toml (.github/dependabot.yml).
 
-FROM docker.io/library/rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS tools
+FROM docker.io/library/rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS tools
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential pkg-config
 RUN cargo install --locked --root /tools \
@@ -29,7 +29,7 @@ RUN cargo install --locked --root /tools --features cli cargo-about@0.9.3
 # The image's Rust, which the Arch stage installs too.
 RUN echo "$RUST_VERSION" > /tools/rust-version
 
-FROM docker.io/library/rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS debian
+FROM docker.io/library/rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS debian
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates git build-essential pkg-config libfontconfig-dev libssl-dev \
@@ -71,7 +71,7 @@ COPY --from=tools /tools/bin/ /usr/local/bin/
 
 # Inno Setup under Wine, for `just package installer` on your machine; CI compiles the installer
 # on Windows, with the same pinned Inno Setup version installed here.
-FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS wine
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS wine
 # Inno Setup is a 32-bit program.
 RUN dpkg --add-architecture i386 \
     && apt-get update \
